@@ -1,6 +1,7 @@
+use crate::{eval_cli_time, load_scene, parent_dir};
 use anyhow::{anyhow, Context, Result};
 use kino_backend_ultrafast::UltrafastBackend;
-use kino_core::{resolve_scene, Backend, FrameOptions, MarkerTable, Scene, TimeSpec};
+use kino_core::{resolve_scene, Backend, FrameOptions};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::BufWriter;
@@ -23,8 +24,14 @@ pub fn render_compare(
     out_path: &Path,
 ) -> Result<CompareResult> {
     if scene_paths.len() < 2 {
-        return Err(anyhow!("compare requires at least 2 scene files"));
+        return Err(anyhow!(
+            "compare needs at least 2 scene files, got {}",
+            scene_paths.len()
+        ));
     }
+    let target_h = parse_target_height(size).ok_or_else(|| {
+        anyhow!("invalid size `{size}`: use WIDTHxHEIGHT (`640x360`) or a height (`360`, `360p`)")
+    })?;
     let started = Instant::now();
     let backend = UltrafastBackend::discover();
     let stamp = SystemTime::now()
@@ -36,26 +43,13 @@ pub fn render_compare(
     let mut temp_files = Vec::new();
 
     for (idx, path) in scene_paths.iter().enumerate() {
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("failed to read {}", path.display()))?;
-        let scene: Scene = serde_json::from_str(&text)
-            .with_context(|| format!("failed to parse {}", path.display()))?;
-        let markers = MarkerTable::resolve_all(&scene.markers)
-            .map_err(|(m, e)| anyhow!("marker `{m}` error: {e}"))?;
-        let spec = if let Ok(v) = at_raw.parse::<f64>() {
-            TimeSpec::Seconds(v)
-        } else {
-            TimeSpec::Expr(at_raw.to_string())
-        };
-        let t = markers.eval(&spec).map_err(|e| anyhow!("{e}"))?;
-        let resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
-        let base_dir = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
+        let scene = load_scene(path)?;
+        let t = eval_cli_time(at_raw, &scene)
+            .with_context(|| format!("--at for {}", path.display()))?;
+        let resolved = resolve_scene(&scene)
+            .map_err(|e| anyhow!("{}: {e}", path.display()))?;
+        let base_dir = parent_dir(path);
 
-        let target_h = parse_target_height(size).unwrap_or(360);
         let cw = scene.canvas.width.max(1) as f64;
         let ch = scene.canvas.height.max(1) as f64;
         let scale = target_h as f64 / ch;
@@ -138,10 +132,15 @@ pub fn render_compare(
 }
 
 fn parse_target_height(size: &str) -> Option<u32> {
-    if let Some((_, h)) = size.split_once('x') {
-        return h.parse::<u32>().ok();
-    }
-    size.trim_end_matches('p').parse::<u32>().ok()
+    let size = size.trim().to_ascii_lowercase();
+    let h = match size.split_once('x') {
+        Some((w, h)) => {
+            w.trim().parse::<u32>().ok()?;
+            h.trim().parse::<u32>().ok()?
+        }
+        None => size.trim_end_matches('p').parse::<u32>().ok()?,
+    };
+    (16..=4320).contains(&h).then_some(h)
 }
 
 fn decode_rgba(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
@@ -164,4 +163,20 @@ fn decode_rgba(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
         _ => return Err(anyhow!("unsupported PNG color type {:?}", info.color_type)),
     };
     Ok((info.width, info.height, rgba))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_target_height;
+
+    #[test]
+    fn parses_sizes() {
+        assert_eq!(parse_target_height("640x360"), Some(360));
+        assert_eq!(parse_target_height("360p"), Some(360));
+        assert_eq!(parse_target_height(" 720 "), Some(720));
+        assert_eq!(parse_target_height("1920X1080"), Some(1080));
+        assert_eq!(parse_target_height("foo"), None);
+        assert_eq!(parse_target_height("axb"), None);
+        assert_eq!(parse_target_height("0"), None);
+    }
 }
