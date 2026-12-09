@@ -1,0 +1,510 @@
+use crate::curve::{Ease, ResolvedAnim};
+use crate::expand::resolve_scene;
+use crate::layout::{apply_transform_to_box, compute_layout, strip_text_markup, LayoutMap, RectBox};
+use crate::scene::{FillSpec, ResolvedContent, ResolvedNode, ResolvedScene, Scene};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Error,
+    Warning,
+    Info,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Diagnostic {
+    pub severity: Severity,
+    pub code: String,
+    pub message: String,
+    pub json_pointer: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CheckReport {
+    pub ok: bool,
+    pub errors: usize,
+    pub warnings: usize,
+    pub requires_gpu: bool,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+pub fn check_scene(scene: &Scene) -> CheckReport {
+    let mut diagnostics = Vec::new();
+
+    if scene.canvas.width == 0 || scene.canvas.height == 0 {
+        diagnostics.push(Diagnostic {
+            severity: Severity::Error,
+            code: "invalid_canvas_size".to_string(),
+            message: format!(
+                "canvas size {}x{} must be positive",
+                scene.canvas.width, scene.canvas.height
+            ),
+            json_pointer: "/canvas".to_string(),
+            node_id: None,
+            time: None,
+            fix_hint: Some("Set canvas.width and canvas.height to positive integers, e.g. 1920x1080.".to_string()),
+        });
+    }
+    if scene.canvas.fps <= 0.0 {
+        diagnostics.push(Diagnostic {
+            severity: Severity::Error,
+            code: "invalid_fps".to_string(),
+            message: format!("canvas.fps ({}) must be > 0", scene.canvas.fps),
+            json_pointer: "/canvas/fps".to_string(),
+            node_id: None,
+            time: None,
+            fix_hint: Some("Set canvas.fps to 30 or 60.".to_string()),
+        });
+    }
+    if scene.canvas.duration <= 0.0 {
+        diagnostics.push(Diagnostic {
+            severity: Severity::Error,
+            code: "invalid_duration".to_string(),
+            message: format!("canvas.duration ({}) must be > 0", scene.canvas.duration),
+            json_pointer: "/canvas/duration".to_string(),
+            node_id: None,
+            time: None,
+            fix_hint: Some("Set canvas.duration to a positive number of seconds.".to_string()),
+        });
+    }
+
+    let resolved = match resolve_scene(scene) {
+        Ok(r) => r,
+        Err(err) => {
+            diagnostics.push(Diagnostic {
+                severity: Severity::Error,
+                code: "resolve_failed".to_string(),
+                message: err.to_string(),
+                json_pointer: "/".to_string(),
+                node_id: None,
+                time: None,
+                fix_hint: Some("Check marker names, cyclic references, and def names.".to_string()),
+            });
+            return build_report(diagnostics, false);
+        }
+    };
+
+    let layout = compute_layout(&resolved);
+    let bg_rgb = resolved.canvas.background.as_ref().and_then(fill_primary_rgb);
+    let mut seen_ids = HashSet::new();
+
+    for node in &resolved.nodes {
+        lint_node(
+            node,
+            &resolved,
+            &layout,
+            bg_rgb,
+            &mut seen_ids,
+            &mut diagnostics,
+        );
+    }
+
+    if resolved.requires_gpu {
+        diagnostics.push(Diagnostic {
+            severity: Severity::Info,
+            code: "gpu_required".to_string(),
+            message: "Scene uses GPU-only nodes and requires the GPU backend (ultrafast).".to_string(),
+            json_pointer: "/nodes".to_string(),
+            node_id: None,
+            time: None,
+            fix_hint: Some("Replace `type: \"gpu\"` nodes with portable 2D primitives if CPU-only portability is required.".to_string()),
+        });
+    }
+
+    build_report(diagnostics, resolved.requires_gpu)
+}
+
+fn build_report(diagnostics: Vec<Diagnostic>, requires_gpu: bool) -> CheckReport {
+    let errors = diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .count();
+    let warnings = diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Warning)
+        .count();
+    CheckReport {
+        ok: errors == 0,
+        errors,
+        warnings,
+        requires_gpu,
+        diagnostics,
+    }
+}
+
+fn lint_node(
+    node: &ResolvedNode,
+    scene: &ResolvedScene,
+    layout: &LayoutMap,
+    inherited_bg: Option<[f64; 3]>,
+    seen_ids: &mut HashSet<String>,
+    out: &mut Vec<Diagnostic>,
+) {
+    if !seen_ids.insert(node.id.clone()) {
+        out.push(Diagnostic {
+            severity: Severity::Warning,
+            code: "duplicate_id".to_string(),
+            message: format!("duplicate node id `{}`", node.id),
+            json_pointer: node.pointer.clone(),
+            node_id: Some(node.id.clone()),
+            time: None,
+            fix_hint: Some("Give each node a unique `id` for stable diffs and inspect queries.".to_string()),
+        });
+    }
+
+    if node.time_in >= node.time_out {
+        out.push(Diagnostic {
+            severity: Severity::Error,
+            code: "empty_time_window".to_string(),
+            message: format!(
+                "node `{}` has in ({:.3}s) >= out ({:.3}s)",
+                node.id, node.time_in, node.time_out
+            ),
+            json_pointer: format!("{}/in", node.pointer),
+            node_id: Some(node.id.clone()),
+            time: Some(node.time_in),
+            fix_hint: Some("Ensure `in` is strictly less than `out`.".to_string()),
+        });
+    }
+
+    if node.time_out <= 0.0 || node.time_in >= scene.canvas.duration {
+        out.push(Diagnostic {
+            severity: Severity::Warning,
+            code: "outside_canvas_duration".to_string(),
+            message: format!(
+                "node `{}` window [{:.2}s, {:.2}s] never overlaps canvas [0, {:.2}s]",
+                node.id, node.time_in, node.time_out, scene.canvas.duration
+            ),
+            json_pointer: node.pointer.clone(),
+            node_id: Some(node.id.clone()),
+            time: Some(node.time_in),
+            fix_hint: Some("Adjust `in`/`out` or increase `canvas.duration`.".to_string()),
+        });
+    }
+
+    lint_anim_f64(&node.opacity, &format!("{}/opacity", node.pointer), &node.id, out);
+    if let Some(tr) = &node.transform {
+        if let Some(a) = &tr.scale {
+            lint_anim_vec2(a, &format!("{}/transform/scale", node.pointer), &node.id, out);
+        }
+        if let Some(a) = &tr.rotation {
+            lint_anim_f64(a, &format!("{}/transform/rotation", node.pointer), &node.id, out);
+        }
+        if let Some(a) = &tr.translate {
+            lint_anim_vec2(a, &format!("{}/transform/translate", node.pointer), &node.id, out);
+        }
+    }
+
+    let rect = layout.boxes.get(&node.id).copied();
+    let sample_times = sample_window_times(node.time_in, node.time_out, scene.canvas.duration);
+
+    if let Some(r) = rect {
+        if r.width > 0.0 && r.height > 0.0 {
+            let mut reported_oob = false;
+            for &t in &sample_times {
+                if node.opacity.eval(t) <= 0.05 {
+                    continue;
+                }
+                let vis = apply_transform_to_box(r, node.transform.as_ref(), t);
+                if vis.is_out_of_bounds(scene.canvas.width as f64, scene.canvas.height as f64)
+                    && !reported_oob
+                {
+                    reported_oob = true;
+                    let is_text = matches!(node.content, ResolvedContent::Text { .. });
+                    out.push(Diagnostic {
+                        severity: if is_text { Severity::Warning } else { Severity::Info },
+                        code: "out_of_bounds".to_string(),
+                        message: format!(
+                            "node `{}` extends outside canvas {}x{} at t={:.2}s (box {:.0},{:.0}..{:.0},{:.0})",
+                            node.id,
+                            scene.canvas.width,
+                            scene.canvas.height,
+                            t,
+                            vis.x,
+                            vis.y,
+                            vis.right(),
+                            vis.bottom()
+                        ),
+                        json_pointer: node.pointer.clone(),
+                        node_id: Some(node.id.clone()),
+                        time: Some(t),
+                        fix_hint: Some("Check container padding/width or animation translate offset.".to_string()),
+                    });
+                }
+            }
+        }
+    }
+
+    let next_bg = match &node.content {
+        ResolvedContent::Group { fill, .. } => {
+            fill.as_ref().and_then(fill_primary_rgb).or(inherited_bg)
+        }
+        _ => inherited_bg,
+    };
+
+    match &node.content {
+        ResolvedContent::Text {
+            text,
+            size,
+            color,
+            skim,
+            ..
+        } => {
+            let short_edge = scene.canvas.width.min(scene.canvas.height) as f64;
+            let min_legible = (short_edge * 0.016).max(16.0);
+            if *size < min_legible {
+                out.push(Diagnostic {
+                    severity: Severity::Warning,
+                    code: "tiny_text".to_string(),
+                    message: format!(
+                        "text `{}` size {:.1}px is smaller than recommended {:.0}px for {}p",
+                        node.id, size, min_legible, scene.canvas.height
+                    ),
+                    json_pointer: format!("{}/size", node.pointer),
+                    node_id: Some(node.id.clone()),
+                    time: Some(node.time_in),
+                    fix_hint: Some(format!("Increase `size` to at least {:.0}.", min_legible.ceil())),
+                });
+            }
+
+            if !skim {
+                let clean = strip_text_markup(text);
+                let words = clean.split_whitespace().count();
+                let visible_dur = estimate_visible_duration(node, scene.canvas.duration);
+                let needed = (0.6 + words as f64 * 0.22).min(4.0);
+                if words > 0 && visible_dur < needed {
+                    out.push(Diagnostic {
+                        severity: Severity::Warning,
+                        code: "too_brief".to_string(),
+                        message: format!(
+                            "text `{}` ({} words) is visible for {:.2}s; recommend at least {:.2}s",
+                            node.id, words, visible_dur, needed
+                        ),
+                        json_pointer: node.pointer.clone(),
+                        node_id: Some(node.id.clone()),
+                        time: Some(node.time_in),
+                        fix_hint: Some(format!(
+                            "Extend `out` by at least {:.2}s or mark `\"skim\": true` for ambient labels.",
+                            (needed - visible_dur).max(0.1)
+                        )),
+                    });
+                }
+            }
+
+            if let (Some(fg), Some(bg)) = (parse_hex_rgb(color), inherited_bg) {
+                let ratio = contrast_ratio(fg, bg);
+                if ratio < 3.0 {
+                    out.push(Diagnostic {
+                        severity: Severity::Warning,
+                        code: "low_contrast".to_string(),
+                        message: format!(
+                            "text `{}` contrast ratio {:.2}:1 against parent background is below 3.0:1",
+                            node.id, ratio
+                        ),
+                        json_pointer: format!("{}/color", node.pointer),
+                        node_id: Some(node.id.clone()),
+                        time: Some(node.time_in),
+                        fix_hint: Some("Use a higher-contrast text color or add a darker/lighter container fill.".to_string()),
+                    });
+                }
+            }
+        }
+        ResolvedContent::Group { children, .. } => {
+            for child in children {
+                lint_node(child, scene, layout, next_bg, seen_ids, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn lint_anim_f64(anim: &ResolvedAnim<f64>, pointer: &str, node_id: &str, out: &mut Vec<Diagnostic>) {
+    if let ResolvedAnim::Keys(keys) = anim {
+        if keys.is_empty() {
+            out.push(Diagnostic {
+                severity: Severity::Error,
+                code: "empty_keyframes".to_string(),
+                message: format!("empty keyframe array on `{node_id}`"),
+                json_pointer: pointer.to_string(),
+                node_id: Some(node_id.to_string()),
+                time: None,
+                fix_hint: Some("Provide a static value or at least one keyframe.".to_string()),
+            });
+            return;
+        }
+        for w in keys.windows(2) {
+            if w[1].t < w[0].t {
+                out.push(Diagnostic {
+                    severity: Severity::Error,
+                    code: "unsorted_keyframes".to_string(),
+                    message: format!(
+                        "keyframe time {:.3}s precedes previous {:.3}s on `{node_id}`",
+                        w[1].t, w[0].t
+                    ),
+                    json_pointer: pointer.to_string(),
+                    node_id: Some(node_id.to_string()),
+                    time: Some(w[1].t),
+                    fix_hint: Some("Sort keyframes by ascending `t`.".to_string()),
+                });
+            }
+            lint_ease(&w[0].ease, pointer, node_id, w[0].t, out);
+        }
+    }
+}
+
+fn lint_anim_vec2(
+    anim: &ResolvedAnim<[f64; 2]>,
+    pointer: &str,
+    node_id: &str,
+    out: &mut Vec<Diagnostic>,
+) {
+    if let ResolvedAnim::Keys(keys) = anim {
+        if keys.is_empty() {
+            out.push(Diagnostic {
+                severity: Severity::Error,
+                code: "empty_keyframes".to_string(),
+                message: format!("empty keyframe array on `{node_id}`"),
+                json_pointer: pointer.to_string(),
+                node_id: Some(node_id.to_string()),
+                time: None,
+                fix_hint: Some("Provide a static [x, y] value or keyframes.".to_string()),
+            });
+            return;
+        }
+        for w in keys.windows(2) {
+            if w[1].t < w[0].t {
+                out.push(Diagnostic {
+                    severity: Severity::Error,
+                    code: "unsorted_keyframes".to_string(),
+                    message: format!(
+                        "keyframe time {:.3}s precedes previous {:.3}s on `{node_id}`",
+                        w[1].t, w[0].t
+                    ),
+                    json_pointer: pointer.to_string(),
+                    node_id: Some(node_id.to_string()),
+                    time: Some(w[1].t),
+                    fix_hint: Some("Sort keyframes by ascending `t`.".to_string()),
+                });
+            }
+            lint_ease(&w[0].ease, pointer, node_id, w[0].t, out);
+        }
+    }
+}
+
+fn lint_ease(ease: &Ease, pointer: &str, node_id: &str, t: f64, out: &mut Vec<Diagnostic>) {
+    match ease {
+        Ease::Bezier { bezier } => {
+            if bezier[0] < 0.0 || bezier[0] > 1.0 || bezier[2] < 0.0 || bezier[2] > 1.0 {
+                out.push(Diagnostic {
+                    severity: Severity::Error,
+                    code: "invalid_bezier".to_string(),
+                    message: format!("cubic-bezier x1/x2 must be within [0, 1] on `{node_id}`"),
+                    json_pointer: pointer.to_string(),
+                    node_id: Some(node_id.to_string()),
+                    time: Some(t),
+                    fix_hint: Some("Keep x1 and x2 in [0.0, 1.0], e.g. [0.16, 1.0, 0.3, 1.0].".to_string()),
+                });
+            }
+        }
+        Ease::Spring { spring } => {
+            if spring[0] <= 0.0 || spring[1] <= 0.0 {
+                out.push(Diagnostic {
+                    severity: Severity::Error,
+                    code: "invalid_spring".to_string(),
+                    message: format!("spring [damping, cycles] must be positive on `{node_id}`"),
+                    json_pointer: pointer.to_string(),
+                    node_id: Some(node_id.to_string()),
+                    time: Some(t),
+                    fix_hint: Some("Use positive values like `{\"spring\": [0.45, 2.0]}`.".to_string()),
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+fn sample_window_times(t_in: f64, t_out: f64, duration: f64) -> Vec<f64> {
+    let start = t_in.max(0.0);
+    let end = t_out.min(duration);
+    if end <= start {
+        return Vec::new();
+    }
+    let steps = 8usize;
+    (0..=steps)
+        .map(|i| start + (end - start) * (i as f64 / steps as f64))
+        .collect()
+}
+
+fn estimate_visible_duration(node: &ResolvedNode, duration: f64) -> f64 {
+    let start = node.time_in.max(0.0);
+    let end = node.time_out.min(duration);
+    if end <= start {
+        return 0.0;
+    }
+    let samples = 24usize;
+    let dt = (end - start) / samples as f64;
+    let mut visible = 0.0;
+    for i in 0..samples {
+        let t = start + (i as f64 + 0.5) * dt;
+        if node.opacity.eval(t) >= 0.4 {
+            visible += dt;
+        }
+    }
+    visible
+}
+
+fn fill_primary_rgb(fill: &FillSpec) -> Option<[f64; 3]> {
+    match fill {
+        FillSpec::Color(c) => parse_hex_rgb(c),
+        FillSpec::Gradient(g) => g.stops.first().and_then(|s| parse_hex_rgb(&s.color)),
+    }
+}
+
+pub fn parse_hex_rgb(hex: &str) -> Option<[f64; 3]> {
+    let s = hex.trim().strip_prefix('#')?;
+    match s.len() {
+        6 | 8 => {
+            let r = u8::from_str_radix(&s[0..2], 16).ok()? as f64 / 255.0;
+            let g = u8::from_str_radix(&s[2..4], 16).ok()? as f64 / 255.0;
+            let b = u8::from_str_radix(&s[4..6], 16).ok()? as f64 / 255.0;
+            Some([r, g, b])
+        }
+        3 => {
+            let r = u8::from_str_radix(&s[0..1], 16).ok()? as f64 / 15.0;
+            let g = u8::from_str_radix(&s[1..2], 16).ok()? as f64 / 15.0;
+            let b = u8::from_str_radix(&s[2..3], 16).ok()? as f64 / 15.0;
+            Some([r, g, b])
+        }
+        _ => None,
+    }
+}
+
+fn rel_luminance([r, g, b]: [f64; 3]) -> f64 {
+    let lin = |c: f64| {
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+}
+
+fn contrast_ratio(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let la = rel_luminance(a);
+    let lb = rel_luminance(b);
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+pub fn check_rect_overlap(a: RectBox, b: RectBox) -> bool {
+    a.intersects(&b)
+}

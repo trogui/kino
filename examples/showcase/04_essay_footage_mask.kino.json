@@ -1,0 +1,141 @@
+{
+  "version": "0.2",
+  "canvas": {
+    "width": 1920,
+    "height": 804,
+    "fps": 60.0,
+    "duration": 6.0,
+    "background": "#0C0E11"
+  },
+  "markers": {
+    "curtain": "0.3s",
+    "title": "1.6s",
+    "caption": "2.9s"
+  },
+  "audio": [
+    {
+      "id": "drone_bed",
+      "src": "../../out/showcase/assets/ambient_drone.wav",
+      "in": 0.0,
+      "out": 6.0,
+      "volume": 0.85,
+      "fade_in": 1.0,
+      "fade_out": 1.2
+    }
+  ],
+  "camera": {
+    "zoom": [
+      { "t": 0.0, "v": 1.0, "ease": "in_out_sine" },
+      { "t": 6.0, "v": 1.055 }
+    ],
+    "pan": [
+      { "t": 0.0, "v": [-18.0, 0.0], "ease": "in_out_sine" },
+      { "t": 6.0, "v": [18.0, 0.0] }
+    ],
+    "effects": [
+      { "type": "vignette", "inner": "#00000000", "outer": "#000000c8" },
+      { "type": "grain", "amount": 0.055 }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "cinema_footage",
+      "type": "video",
+      "box": { "x": 0, "y": 0, "width": 1920, "height": 804 },
+      "src": "../../out/showcase/assets/essay_footage.mp4",
+      "fit": "cover",
+      "loop": true,
+      "mask": {
+        "mode": "alpha",
+        "node": {
+          "id": "aperture_matte",
+          "type": "rect",
+          "box": { "x": 0, "y": 0, "width": 1920, "height": 804 },
+          "fill": "#ffffff",
+          "transform": {
+            "anchor": [0.5, 0.5],
+            "scale": [
+              { "t": "@curtain", "v": 0.28, "ease": "heavy_settle" },
+              { "t": "@curtain + 1.8s", "v": 1.0 }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "dark_scrim",
+      "type": "rect",
+      "box": { "x": 0, "y": 0, "width": 980, "height": 804 },
+      "fill": {
+        "kind": "linear",
+        "angle": 90.0,
+        "stops": [
+          { "at": 0.0, "color": "#090B0Ebb" },
+          { "at": 1.0, "color": "#090B0E00" }
+        ]
+      }
+    },
+    {
+      "id": "essay_copy",
+      "type": "group",
+      "box": { "x": 112, "y": 140, "width": 760, "height": 524 },
+      "layout": {
+        "display": "flex",
+        "direction": "column",
+        "gap": 26,
+        "justify": "end"
+      },
+      "children": [
+        {
+          "id": "chapter",
+          "type": "text",
+          "in": "@title",
+          "text": "CHAPTER IV  ·  LIGHT OVER WATER",
+          "font": "ultrafast:mono",
+          "size": 21.0,
+          "color": "#D8C8A8",
+          "tracking": 4.0,
+          "opacity": [
+            { "t": "@title", "v": 0.0, "ease": "in_out_sine" },
+            { "t": "@title + 0.9s", "v": 1.0 }
+          ],
+          "skim": true
+        },
+        {
+          "id": "essay_title",
+          "type": "text",
+          "in": "@title + 0.25s",
+          "text": "Stillness is where the frame *breathes*.",
+          "font": "ultrafast:serif",
+          "size": 74.0,
+          "color": "#F4F1EA",
+          "em_color": "#E5C185",
+          "line_height": 1.12,
+          "opacity": [
+            { "t": "@title + 0.25s", "v": 0.0, "ease": "heavy_settle" },
+            { "t": "@title + 1.45s", "v": 1.0 }
+          ],
+          "transform": {
+            "translate": [
+              { "t": "@title + 0.25s", "v": [0.0, 22.0], "ease": "heavy_settle" },
+              { "t": "@title + 1.45s", "v": [0.0, 0.0] }
+            ]
+          }
+        },
+        {
+          "id": "essay_sub",
+          "type": "text",
+          "in": "@caption",
+          "text": "2.39:1 scope  /  embedded video  /  ambient score",
+          "font": "ultrafast:sans",
+          "size": 25.0,
+          "color": "#D8C8A8cc",
+          "opacity": [
+            { "t": "@caption", "v": 0.0, "ease": "in_out_sine" },
+            { "t": "@caption + 0.9s", "v": 1.0 }
+          ]
+        }
+      ]
+    }
+  ]
+}

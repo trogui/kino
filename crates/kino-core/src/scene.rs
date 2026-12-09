@@ -1,0 +1,765 @@
+use crate::curve::{Anim, ResolvedAnim};
+use crate::time::TimeSpec;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Scene {
+    #[serde(default = "default_version")]
+    pub version: String,
+    pub canvas: Canvas,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub markers: BTreeMap<String, TimeSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<CameraSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio: Vec<AudioTrack>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub defs: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub nodes: Vec<Node>,
+}
+
+fn default_version() -> String {
+    "0.2".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Canvas {
+    pub width: u32,
+    pub height: u32,
+    #[serde(default = "default_fps")]
+    pub fps: f64,
+    pub duration: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<FillSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_blur: Option<MotionBlurSpec>,
+}
+
+fn default_fps() -> f64 {
+    60.0
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MotionBlurSpec {
+    #[serde(default = "default_mb_samples")]
+    pub samples: u32,
+    #[serde(default = "default_mb_shutter")]
+    pub shutter: f64,
+}
+
+fn default_mb_samples() -> u32 {
+    6
+}
+
+fn default_mb_shutter() -> f64 {
+    0.5
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CameraSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pan: Option<Anim<[f64; 2]>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<Anim<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<Anim<f64>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<EffectSpec>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AudioTrack {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub src: String,
+    #[serde(rename = "in", default, skip_serializing_if = "Option::is_none")]
+    pub time_in: Option<TimeSpec>,
+    #[serde(rename = "out", default, skip_serializing_if = "Option::is_none")]
+    pub time_out: Option<TimeSpec>,
+    #[serde(default)]
+    pub trim_in: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<Anim<f64>>,
+    #[serde(default)]
+    pub fade_in: f64,
+    #[serde(default)]
+    pub fade_out: f64,
+    #[serde(default = "default_rate")]
+    pub rate: f64,
+}
+
+fn default_rate() -> f64 {
+    1.0
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum FillSpec {
+    Color(String),
+    Gradient(GradientSpec),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GradientSpec {
+    #[serde(default)]
+    pub kind: GradientKind,
+    pub stops: Vec<GradientStop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub center: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GradientKind {
+    #[default]
+    Linear,
+    Radial,
+    Conic,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GradientStop {
+    pub at: f64,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StrokeSpec {
+    pub color: String,
+    pub width: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GlassSpec {
+    #[serde(default = "default_glass_frost")]
+    pub frost: f64,
+    #[serde(default = "default_glass_bend")]
+    pub bend: f64,
+    #[serde(default = "default_glass_bevel")]
+    pub bevel: f64,
+    #[serde(default = "default_glass_lift")]
+    pub lift: f64,
+}
+
+fn default_glass_frost() -> f64 {
+    24.0
+}
+fn default_glass_bend() -> f64 {
+    32.0
+}
+fn default_glass_bevel() -> f64 {
+    30.0
+}
+fn default_glass_lift() -> f64 {
+    0.06
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BoxSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flex_grow: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align_self: Option<Align>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LayoutSpec {
+    #[serde(default)]
+    pub display: DisplayMode,
+    #[serde(default)]
+    pub direction: FlexDirection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub padding: Option<PaddingSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<Align>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub justify: Option<Justify>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DisplayMode {
+    #[default]
+    Flex,
+    Grid,
+    Absolute,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FlexDirection {
+    #[default]
+    Column,
+    Row,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum PaddingSpec {
+    Uniform(f64),
+    Axes([f64; 2]),
+    Sides([f64; 4]),
+}
+
+impl PaddingSpec {
+    pub fn to_sides(&self) -> [f64; 4] {
+        match self {
+            PaddingSpec::Uniform(v) => [*v, *v, *v, *v],
+            PaddingSpec::Axes([v, h]) => [*v, *h, *v, *h],
+            PaddingSpec::Sides(s) => *s,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Align {
+    Start,
+    Center,
+    End,
+    Stretch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Justify {
+    Start,
+    Center,
+    End,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ScaleValue {
+    Uniform(f64),
+    XY([f64; 2]),
+}
+
+impl ScaleValue {
+    pub fn to_xy(self) -> [f64; 2] {
+        match self {
+            ScaleValue::Uniform(v) => [v, v],
+            ScaleValue::XY(xy) => xy,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TransformSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translate: Option<Anim<[f64; 2]>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<Anim<ScaleValue>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<Anim<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skew: Option<Anim<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<[f64; 2]>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BlendMode {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    HardLight,
+    SoftLight,
+    Difference,
+    Add,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MaskMode {
+    #[default]
+    Alpha,
+    AlphaInverted,
+    Luma,
+    LumaInverted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MaskSpec {
+    #[serde(default)]
+    pub mode: MaskMode,
+    pub node: Node,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EffectSpec {
+    Blur {
+        radius: Anim<f64>,
+    },
+    DropShadow {
+        #[serde(default = "default_shadow_color")]
+        color: String,
+        #[serde(default = "default_shadow_offset")]
+        offset: [f64; 2],
+        #[serde(default = "default_shadow_opacity")]
+        opacity: f64,
+        #[serde(default = "default_shadow_radius")]
+        radius: f64,
+    },
+    Grain {
+        #[serde(default = "default_grain_amount")]
+        amount: f64,
+    },
+    Bloom {
+        #[serde(default = "default_bloom_threshold")]
+        threshold: f64,
+        #[serde(default = "default_bloom_intensity")]
+        intensity: f64,
+        #[serde(default = "default_bloom_radius")]
+        radius: f64,
+    },
+    Vignette {
+        #[serde(default = "default_vignette_inner")]
+        inner: String,
+        #[serde(default = "default_vignette_outer")]
+        outer: String,
+    },
+    Aberration {
+        amount: Anim<f64>,
+    },
+    Glow {
+        #[serde(default = "default_glow_intensity")]
+        intensity: f64,
+        #[serde(default = "default_glow_radius")]
+        radius: f64,
+    },
+}
+
+fn default_shadow_color() -> String {
+    "#000000".to_string()
+}
+fn default_shadow_offset() -> [f64; 2] {
+    [0.0, 12.0]
+}
+fn default_shadow_opacity() -> f64 {
+    0.45
+}
+fn default_shadow_radius() -> f64 {
+    24.0
+}
+fn default_grain_amount() -> f64 {
+    0.05
+}
+fn default_bloom_threshold() -> f64 {
+    0.72
+}
+fn default_bloom_intensity() -> f64 {
+    0.55
+}
+fn default_bloom_radius() -> f64 {
+    32.0
+}
+fn default_vignette_inner() -> String {
+    "#00000000".to_string()
+}
+fn default_vignette_outer() -> String {
+    "#000000b0".to_string()
+}
+fn default_glow_intensity() -> f64 {
+    1.0
+}
+fn default_glow_radius() -> f64 {
+    18.0
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TextAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageFit {
+    #[default]
+    Contain,
+    Cover,
+    Fill,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GlyphAnimSpec {
+    pub stagger: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<Anim<[f64; 2]>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<Anim<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<Anim<f64>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Node {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(rename = "in", default, skip_serializing_if = "Option::is_none")]
+    pub time_in: Option<TimeSpec>,
+    #[serde(rename = "out", default, skip_serializing_if = "Option::is_none")]
+    pub time_out: Option<TimeSpec>,
+    #[serde(rename = "box", default, skip_serializing_if = "Option::is_none")]
+    pub box_spec: Option<BoxSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<Anim<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<TransformSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend: Option<BlendMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<Box<MaskSpec>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<EffectSpec>,
+    #[serde(flatten)]
+    pub content: NodeContent,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum NodeContent {
+    Group {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layout: Option<LayoutSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<FillSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stroke: Option<StrokeSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        glass: Option<GlassSpec>,
+        #[serde(default)]
+        clip: bool,
+        #[serde(default)]
+        children: Vec<Node>,
+    },
+    Rect {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<FillSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stroke: Option<StrokeSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f64>,
+    },
+    Ellipse {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<FillSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stroke: Option<StrokeSpec>,
+    },
+    Path {
+        d: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stroke: Option<StrokeSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trim_start: Option<Anim<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trim_end: Option<Anim<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cap: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        join: Option<String>,
+    },
+    Text {
+        #[serde(default)]
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        font: Option<String>,
+        #[serde(default = "default_font_size")]
+        size: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        weight: Option<Anim<f64>>,
+        #[serde(default = "default_text_color")]
+        color: String,
+        #[serde(default)]
+        align: TextAlign,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line_height: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tracking: Option<Anim<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        em_color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        em_font: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        glyphs: Option<GlyphAnimSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reveal: Option<Anim<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path_offset: Option<Anim<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        number: Option<Anim<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decimals: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prefix: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suffix: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scramble: Option<Anim<f64>>,
+        #[serde(default)]
+        skim: bool,
+    },
+    Image {
+        src: String,
+        #[serde(default)]
+        fit: ImageFit,
+    },
+    Video {
+        src: String,
+        #[serde(default)]
+        fit: ImageFit,
+        #[serde(default)]
+        trim_in: f64,
+        #[serde(default = "default_rate")]
+        speed: f64,
+        #[serde(rename = "loop", default)]
+        loop_video: bool,
+    },
+    Use {
+        def: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        vars: BTreeMap<String, Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time_offset: Option<f64>,
+    },
+    Repeat {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        def: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        template: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<usize>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        items: Vec<Value>,
+        #[serde(default)]
+        stagger: f64,
+    },
+    Gpu {
+        op: String,
+        #[serde(default)]
+        params: BTreeMap<String, Value>,
+    },
+}
+
+fn default_font_size() -> f64 {
+    48.0
+}
+
+fn default_text_color() -> String {
+    "#ffffff".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedCamera {
+    pub pan: Option<ResolvedAnim<[f64; 2]>>,
+    pub zoom: Option<ResolvedAnim<f64>>,
+    pub rotation: Option<ResolvedAnim<f64>>,
+    pub effects: Vec<ResolvedEffect>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedAudioTrack {
+    pub id: String,
+    pub src: String,
+    pub time_in: f64,
+    pub duration: Option<f64>,
+    pub trim_in: f64,
+    pub volume: ResolvedAnim<f64>,
+    pub fade_in: f64,
+    pub fade_out: f64,
+    pub rate: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedTransform {
+    pub translate: Option<ResolvedAnim<[f64; 2]>>,
+    pub scale: Option<ResolvedAnim<[f64; 2]>>,
+    pub rotation: Option<ResolvedAnim<f64>>,
+    pub skew: Option<ResolvedAnim<f64>>,
+    pub anchor: [f64; 2],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ResolvedEffect {
+    Blur {
+        radius: ResolvedAnim<f64>,
+    },
+    DropShadow {
+        color: String,
+        offset: [f64; 2],
+        opacity: f64,
+        radius: f64,
+    },
+    Grain {
+        amount: f64,
+    },
+    Bloom {
+        threshold: f64,
+        intensity: f64,
+        radius: f64,
+    },
+    Vignette {
+        inner: String,
+        outer: String,
+    },
+    Aberration {
+        amount: ResolvedAnim<f64>,
+    },
+    Glow {
+        intensity: f64,
+        radius: f64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedGlyphAnim {
+    pub stagger: f64,
+    pub order: String,
+    pub offset: Option<ResolvedAnim<[f64; 2]>>,
+    pub opacity: Option<ResolvedAnim<f64>>,
+    pub rotation: Option<ResolvedAnim<f64>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedMask {
+    pub mode: MaskMode,
+    pub node: Box<ResolvedNode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedNode {
+    pub id: String,
+    pub pointer: String,
+    pub time_in: f64,
+    pub time_out: f64,
+    pub box_spec: BoxSpec,
+    pub opacity: ResolvedAnim<f64>,
+    pub transform: Option<ResolvedTransform>,
+    pub blend: BlendMode,
+    pub mask: Option<ResolvedMask>,
+    pub effects: Vec<ResolvedEffect>,
+    pub content: ResolvedContent,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ResolvedContent {
+    Group {
+        layout: Option<LayoutSpec>,
+        fill: Option<FillSpec>,
+        stroke: Option<StrokeSpec>,
+        radius: Option<f64>,
+        glass: Option<GlassSpec>,
+        clip: bool,
+        children: Vec<ResolvedNode>,
+    },
+    Rect {
+        fill: Option<FillSpec>,
+        stroke: Option<StrokeSpec>,
+        radius: Option<f64>,
+    },
+    Ellipse {
+        fill: Option<FillSpec>,
+        stroke: Option<StrokeSpec>,
+    },
+    Path {
+        d: String,
+        fill: Option<String>,
+        stroke: Option<StrokeSpec>,
+        trim_start: Option<ResolvedAnim<f64>>,
+        trim_end: Option<ResolvedAnim<f64>>,
+        cap: Option<String>,
+        join: Option<String>,
+    },
+    Text {
+        text: String,
+        font: Option<String>,
+        size: f64,
+        weight: Option<ResolvedAnim<f64>>,
+        color: String,
+        align: TextAlign,
+        line_height: f64,
+        tracking: Option<ResolvedAnim<f64>>,
+        em_color: Option<String>,
+        em_font: Option<String>,
+        glyphs: Option<ResolvedGlyphAnim>,
+        reveal: Option<ResolvedAnim<f64>>,
+        on_path: Option<String>,
+        path_offset: Option<ResolvedAnim<f64>>,
+        number: Option<ResolvedAnim<f64>>,
+        decimals: Option<u32>,
+        prefix: Option<String>,
+        suffix: Option<String>,
+        scramble: Option<ResolvedAnim<f64>>,
+        skim: bool,
+    },
+    Image {
+        src: String,
+        fit: ImageFit,
+    },
+    Video {
+        src: String,
+        fit: ImageFit,
+        trim_in: f64,
+        speed: f64,
+        loop_video: bool,
+    },
+    Gpu {
+        op: String,
+        params: BTreeMap<String, Value>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedScene {
+    pub version: String,
+    pub canvas: Canvas,
+    pub markers: BTreeMap<String, f64>,
+    pub camera: Option<ResolvedCamera>,
+    pub audio: Vec<ResolvedAudioTrack>,
+    pub nodes: Vec<ResolvedNode>,
+    pub requires_gpu: bool,
+}

@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/kino-core",
+  "crates/kino-backend-ultrafast",
+  "crates/kino-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+
+[workspace.dependencies]
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+png = "0.17"
+schemars = { version = "0.8", features = ["preserve_order"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+taffy = "0.7"
+thiserror = "2"
+kino-core = { path = "crates/kino-core" }
+kino-backend-ultrafast = { path = "crates/kino-backend-ultrafast" }

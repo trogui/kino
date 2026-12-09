@@ -1,0 +1,220 @@
+{
+  "version": "0.2",
+  "canvas": {
+    "width": 1080,
+    "height": 1350,
+    "fps": 60.0,
+    "duration": 6.0,
+    "background": "#EAE2D0"
+  },
+  "markers": {
+    "title": "0.2s",
+    "chart": "@title + 0.5s",
+    "curve": "@chart + 0.9s",
+    "stat": "@curve + 0.7s"
+  },
+  "camera": {
+    "effects": [
+      { "type": "grain", "amount": 0.09 },
+      { "type": "vignette", "inner": "#00000000", "outer": "#2c221438" }
+    ]
+  },
+  "defs": {
+    "bar_col": {
+      "type": "group",
+      "in": "@chart",
+      "box": { "height": 420, "flex_grow": 1.0 },
+      "layout": {
+        "display": "flex",
+        "direction": "column",
+        "gap": 12,
+        "justify": "end",
+        "align": "stretch"
+      },
+      "children": [
+        {
+          "id": "bar_val",
+          "type": "text",
+          "text": "{{item.val}}",
+          "font": "ultrafast:mono",
+          "size": 22.0,
+          "color": "#16386B",
+          "align": "center",
+          "opacity": [
+            { "t": "@chart + 0.55s", "v": 0.0, "ease": "on_twos" },
+            { "t": "@chart + 0.85s", "v": 1.0 }
+          ],
+          "skim": true
+        },
+        {
+          "id": "bar_fill",
+          "type": "rect",
+          "box": { "height": "{{item.h}}" },
+          "fill": "{{item.color}}",
+          "blend": "multiply",
+          "transform": {
+            "anchor": [0.5, 1.0],
+            "scale": [
+              { "t": "@chart", "v": [1.0, 0.02], "ease": { "steps": 7 } },
+              { "t": "@chart + 0.7s", "v": [1.0, 1.0] }
+            ]
+          }
+        },
+        {
+          "id": "bar_lbl",
+          "type": "text",
+          "text": "{{item.yr}}",
+          "font": "ultrafast:mono",
+          "size": 21.0,
+          "color": "#3A3226",
+          "align": "center",
+          "skim": true
+        }
+      ]
+    }
+  },
+  "nodes": [
+    {
+      "id": "stamp_circle",
+      "type": "ellipse",
+      "in": "@title",
+      "box": { "x": 760, "y": 82, "width": 220, "height": 220 },
+      "fill": "#C85A2844",
+      "stroke": { "color": "#C85A28", "width": 3.0 },
+      "blend": "multiply",
+      "transform": {
+        "rotation": [
+          { "t": "@title", "v": -18.0, "ease": "on_twos" },
+          { "t": 6.0, "v": 12.0 }
+        ]
+      }
+    },
+    {
+      "id": "print_frame",
+      "type": "group",
+      "box": { "x": 84, "y": 76, "width": 912, "height": 1198 },
+      "layout": {
+        "display": "flex",
+        "direction": "column",
+        "gap": 32
+      },
+      "children": [
+        {
+          "id": "kicker",
+          "type": "text",
+          "in": "@title",
+          "text": "FIG. 04  —  RISOGRAPH ARCHIVE  /  12 FPS ON TWOS",
+          "font": "ultrafast:mono",
+          "size": 21.0,
+          "color": "#C85A28",
+          "tracking": 2.5,
+          "skim": true
+        },
+        {
+          "id": "headline",
+          "type": "text",
+          "in": "@title",
+          "text": "Solar capacity *tripled* across six winters.",
+          "font": "ultrafast:serif",
+          "size": 78.0,
+          "color": "#16386B",
+          "em_color": "#C85A28",
+          "line_height": 1.05,
+          "transform": {
+            "translate": [
+              { "t": "@title", "v": [0.0, 36.0], "ease": "on_twos" },
+              { "t": "@title + 0.55s", "v": [0.0, 0.0] }
+            ]
+          }
+        },
+        {
+          "id": "divider_top",
+          "type": "rect",
+          "box": { "width": 912, "height": 3 },
+          "fill": "#16386B"
+        },
+        {
+          "id": "stat_row",
+          "type": "group",
+          "in": "@stat",
+          "box": { "width": 912, "height": 130 },
+          "layout": {
+            "display": "flex",
+            "direction": "row",
+            "gap": 40,
+            "align": "end",
+            "justify": "space_between"
+          },
+          "children": [
+            {
+              "id": "big_counter",
+              "type": "text",
+              "box": { "width": 440, "height": 116 },
+              "font": "ultrafast:serif",
+              "size": 106.0,
+              "color": "#C85A28",
+              "number": [
+                { "t": "@stat", "v": 100.0, "ease": { "steps": 14 } },
+                { "t": "@stat + 1.4s", "v": 318.4 }
+              ],
+              "decimals": 1,
+              "prefix": "+",
+              "suffix": "%",
+              "skim": true
+            },
+            {
+              "id": "stat_desc",
+              "type": "text",
+              "box": { "width": 420 },
+              "text": "Net installed gigawatts measured in stepped analog cadence.",
+              "font": "ultrafast:sans",
+              "size": 26.0,
+              "color": "#2E281F",
+              "line_height": 1.25
+            }
+          ]
+        },
+        {
+          "id": "bars_container",
+          "type": "group",
+          "box": { "width": 912, "height": 440 },
+          "layout": {
+            "display": "flex",
+            "direction": "row",
+            "gap": 24,
+            "align": "end"
+          },
+          "children": [
+            {
+              "id": "bar",
+              "type": "repeat",
+              "def": "bar_col",
+              "stagger": 0.14,
+              "items": [
+                { "yr": "2021", "val": "100", "h": 110, "color": "#16386B" },
+                { "yr": "2022", "val": "134", "h": 148, "color": "#16386B" },
+                { "yr": "2023", "val": "178", "h": 195, "color": "#16386B" },
+                { "yr": "2024", "val": "224", "h": 244, "color": "#16386B" },
+                { "yr": "2025", "val": "276", "h": 298, "color": "#C85A28" },
+                { "yr": "2026", "val": "318", "h": 344, "color": "#C85A28" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "trend_curve",
+      "type": "path",
+      "in": "@curve",
+      "box": { "x": 140, "y": 730, "width": 800, "height": 360 },
+      "d": "M 10 310 C 170 295, 290 250, 420 190 C 560 125, 670 72, 790 18",
+      "stroke": { "color": "#C85A28", "width": 6.0 },
+      "cap": "round",
+      "trim_end": [
+        { "t": "@curve", "v": 0.0, "ease": { "steps": 10 } },
+        { "t": "@curve + 1.1s", "v": 1.0 }
+      ]
+    }
+  ]
+}

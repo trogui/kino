@@ -1,0 +1,280 @@
+use crate::compile::compile_to_ultrafast;
+use anyhow::{anyhow, Context, Result};
+use kino_core::{
+    Backend, BackendInfo, FrameOptions, RenderOptions, RenderResult, ResolvedScene, SheetOptions,
+};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+pub struct UltrafastBackend {
+    binary: Option<PathBuf>,
+}
+
+impl UltrafastBackend {
+    pub fn discover() -> Self {
+        Self {
+            binary: find_uf_binary(),
+        }
+    }
+
+    pub fn with_binary(path: PathBuf) -> Self {
+        Self { binary: Some(path) }
+    }
+
+    fn require_binary(&self) -> Result<&Path> {
+        self.binary.as_deref().ok_or_else(|| {
+            anyhow!(
+                "ultrafast binary (`uf`) not found. Install ultrafast or set KINO_UF_BIN=/path/to/uf"
+            )
+        })
+    }
+
+    fn write_temp_doc(&self, scene: &ResolvedScene, base_dir: &Path) -> Result<TempDoc> {
+        let compiled = compile_to_ultrafast(scene);
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = if base_dir.is_dir() {
+            base_dir.to_path_buf()
+        } else {
+            std::env::temp_dir()
+        };
+        let path = dir.join(format!(".kino_uf_{}_{}.json", std::process::id(), stamp));
+        let text = serde_json::to_string(&compiled)?;
+        std::fs::write(&path, text)
+            .with_context(|| format!("failed to write compiled ultrafast graph to {}", path.display()))?;
+        Ok(TempDoc { path })
+    }
+}
+
+struct TempDoc {
+    path: PathBuf,
+}
+
+impl Drop for TempDoc {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+impl Backend for UltrafastBackend {
+    fn info(&self) -> BackendInfo {
+        let Some(bin) = &self.binary else {
+            return BackendInfo {
+                name: "ultrafast".to_string(),
+                available: false,
+                gpu: false,
+                detail: "uf binary not found (set KINO_UF_BIN or install ultrafast)".to_string(),
+            };
+        };
+
+        match Command::new(bin).arg("info").output() {
+            Ok(out) if out.status.success() => {
+                let text = String::from_utf8_lossy(&out.stdout).trim().replace('\n', ", ");
+                BackendInfo {
+                    name: "ultrafast".to_string(),
+                    available: true,
+                    gpu: true,
+                    detail: format!("{} ({})", bin.display(), text),
+                }
+            }
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                BackendInfo {
+                    name: "ultrafast".to_string(),
+                    available: false,
+                    gpu: false,
+                    detail: format!("{} failed info: {}", bin.display(), err),
+                }
+            }
+            Err(e) => BackendInfo {
+                name: "ultrafast".to_string(),
+                available: false,
+                gpu: false,
+                detail: format!("failed to execute {}: {e}", bin.display()),
+            },
+        }
+    }
+
+    fn render_frame(
+        &self,
+        scene: &ResolvedScene,
+        out: &Path,
+        opts: &FrameOptions,
+    ) -> Result<RenderResult> {
+        let bin = self.require_binary()?;
+        let doc = self.write_temp_doc(scene, &opts.base_dir)?;
+        let started = Instant::now();
+
+        let mut cmd = Command::new(bin);
+        cmd.arg("render")
+            .arg(&doc.path)
+            .arg("--at")
+            .arg(format!("{:.6}", opts.at))
+            .arg("--out")
+            .arg(out);
+        if let Some(size) = &opts.size {
+            cmd.arg("--size").arg(size);
+        }
+        if opts.alpha {
+            cmd.arg("--alpha");
+        }
+
+        let output = cmd.output().context("failed to invoke uf render")?;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            return Err(anyhow!("uf render failed: {stderr}{stdout}"));
+        }
+
+        Ok(RenderResult {
+            output: out.display().to_string(),
+            backend: "ultrafast".to_string(),
+            elapsed_ms,
+            detail: String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        })
+    }
+
+    fn render_sheet(
+        &self,
+        scene: &ResolvedScene,
+        out: &Path,
+        opts: &SheetOptions,
+    ) -> Result<RenderResult> {
+        let bin = self.require_binary()?;
+        let doc = self.write_temp_doc(scene, &opts.base_dir)?;
+        let started = Instant::now();
+
+        let mut cmd = Command::new(bin);
+        cmd.arg("sheet").arg(&doc.path).arg("--out").arg(out);
+        if let Some(times) = &opts.times {
+            let joined = times
+                .iter()
+                .map(|t| format!("{t:.4}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            cmd.arg("--at").arg(joined);
+        } else {
+            cmd.arg("--count").arg(opts.count.to_string());
+        }
+        if let Some(cols) = opts.columns {
+            cmd.arg("--columns").arg(cols.to_string());
+        }
+
+        let output = cmd.output().context("failed to invoke uf sheet")?;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            return Err(anyhow!("uf sheet failed: {stderr}{stdout}"));
+        }
+
+        Ok(RenderResult {
+            output: out.display().to_string(),
+            backend: "ultrafast".to_string(),
+            elapsed_ms,
+            detail: String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        })
+    }
+
+    fn render_video(
+        &self,
+        scene: &ResolvedScene,
+        out: &Path,
+        opts: &RenderOptions,
+    ) -> Result<RenderResult> {
+        let bin = self.require_binary()?;
+        let doc = self.write_temp_doc(scene, &opts.base_dir)?;
+        let started = Instant::now();
+
+        let mut cmd = Command::new(bin);
+        cmd.arg("export")
+            .arg(&doc.path)
+            .arg(out)
+            .arg("--quality")
+            .arg(&opts.quality);
+        if let Some(size) = &opts.size {
+            cmd.arg("--size").arg(size);
+        }
+        if let Some(fps) = opts.fps {
+            cmd.arg("--fps").arg(format!("{fps}"));
+        }
+        if let Some(codec) = &opts.codec {
+            cmd.arg("--codec").arg(codec);
+        }
+        if opts.alpha {
+            cmd.arg("--alpha");
+        }
+
+        let output = cmd.output().context("failed to invoke uf export")?;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            return Err(anyhow!("uf export failed: {stderr}{stdout}"));
+        }
+
+        Ok(RenderResult {
+            output: out.display().to_string(),
+            backend: "ultrafast".to_string(),
+            elapsed_ms,
+            detail: String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        })
+    }
+
+    fn extract_beats(&self, audio: &Path) -> Result<serde_json::Value> {
+        let bin = self.require_binary()?;
+        let output = Command::new(bin)
+            .arg("beats")
+            .arg(audio)
+            .output()
+            .context("failed to invoke uf beats")?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            return Err(anyhow!("uf beats failed: {stderr}{stdout}"));
+        }
+        let parsed: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .context("failed to parse uf beats JSON output")?;
+        Ok(parsed)
+    }
+}
+
+fn find_uf_binary() -> Option<PathBuf> {
+    if let Ok(env_path) = std::env::var("KINO_UF_BIN") {
+        let p = PathBuf::from(env_path);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for name in ["uf", "ultrafast"] {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+
+    if let Ok(home) = std::env::var("HOME") {
+        let home = PathBuf::from(home);
+        for rel in [
+            ".local/bin/uf",
+            ".local/share/ultrafast/uf",
+            ".ultrafast/bin/uf",
+        ] {
+            let candidate = home.join(rel);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    None
+}

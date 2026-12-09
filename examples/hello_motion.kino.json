@@ -1,0 +1,205 @@
+{
+  "version": "0.1",
+  "canvas": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 60.0,
+    "duration": 5.0,
+    "background": {
+      "kind": "linear",
+      "angle": 145.0,
+      "stops": [
+        { "at": 0.0, "color": "#090c14" },
+        { "at": 0.55, "color": "#111829" },
+        { "at": 1.0, "color": "#1a1330" }
+      ]
+    },
+    "motion_blur": {
+      "samples": 6,
+      "shutter": 0.5
+    }
+  },
+  "markers": {
+    "intro": "0.15s",
+    "headline": "@intro + 0.2s",
+    "cards": "@headline + 0.55s",
+    "line": "@cards + 0.55s"
+  },
+  "defs": {
+    "metric_card": {
+      "type": "group",
+      "in": "@cards",
+      "box": { "height": 250, "flex_grow": 1.0 },
+      "layout": {
+        "display": "flex",
+        "direction": "column",
+        "gap": 18,
+        "padding": [32, 34],
+        "justify": "space_between"
+      },
+      "fill": "#161d2fcc",
+      "stroke": { "color": "#ffffff22", "width": 2.0 },
+      "radius": 24.0,
+      "opacity": [
+        { "t": "@cards", "v": 0.0, "ease": "out_cubic" },
+        { "t": "@cards + 0.35s", "v": 1.0 }
+      ],
+      "transform": {
+        "translate": [
+          { "t": "@cards", "v": [0.0, 44.0], "ease": "spring" },
+          { "t": "@cards + 0.75s", "v": [0.0, 0.0] }
+        ],
+        "scale": [
+          { "t": "@cards", "v": 0.94, "ease": "spring" },
+          { "t": "@cards + 0.75s", "v": 1.0 }
+        ]
+      },
+      "effects": [
+        { "type": "drop_shadow", "color": "#000000", "offset": [0.0, 18.0], "opacity": 0.4, "radius": 32.0 }
+      ],
+      "children": [
+        {
+          "id": "tag",
+          "type": "text",
+          "text": "{{item.tag}}",
+          "font": "ultrafast:mono",
+          "size": 22.0,
+          "color": "{{item.accent}}",
+          "tracking": 2.5,
+          "skim": true
+        },
+        {
+          "id": "value",
+          "type": "text",
+          "text": "{{item.value}}",
+          "font": "ultrafast:display",
+          "size": 68.0,
+          "weight": 700.0,
+          "color": "#f8fafc",
+          "skim": true
+        },
+        {
+          "id": "caption",
+          "type": "text",
+          "text": "{{item.caption}}",
+          "font": "ultrafast:sans",
+          "size": 26.0,
+          "color": "#94a3b8"
+        }
+      ]
+    }
+  },
+  "nodes": [
+    {
+      "id": "ambient_glow",
+      "type": "ellipse",
+      "box": { "x": 1080, "y": -140, "width": 920, "height": 920 },
+      "fill": {
+        "kind": "radial",
+        "stops": [
+          { "at": 0.0, "color": "#ff5d3855" },
+          { "at": 0.55, "color": "#6366f122" },
+          { "at": 1.0, "color": "#00000000" }
+        ]
+      },
+      "transform": {
+        "translate": [
+          { "t": 0.0, "v": [40.0, -20.0], "ease": "in_out_sine" },
+          { "t": 5.0, "v": [-80.0, 50.0] }
+        ]
+      }
+    },
+    {
+      "id": "stage",
+      "type": "group",
+      "box": { "x": 140, "y": 110, "width": 1640, "height": 860 },
+      "layout": {
+        "display": "flex",
+        "direction": "column",
+        "gap": 42,
+        "justify": "center"
+      },
+      "children": [
+        {
+          "id": "kicker",
+          "type": "text",
+          "in": "@intro",
+          "text": "KINO ENGINE  //  TAFFY LAYOUT + GPU COMPILER",
+          "font": "ultrafast:mono",
+          "size": 24.0,
+          "color": "#ff7a45",
+          "tracking": 3.0,
+          "opacity": [
+            { "t": "@intro", "v": 0.0, "ease": "out_cubic" },
+            { "t": "@intro + 0.35s", "v": 1.0 }
+          ],
+          "skim": true
+        },
+        {
+          "id": "headline",
+          "type": "text",
+          "in": "@headline",
+          "text": "Motion scenes written by *agents*, rendered at native speed.",
+          "font": "ultrafast:display",
+          "size": 86.0,
+          "weight": [
+            { "t": "@headline", "v": 500.0, "ease": "out_expo" },
+            { "t": "@headline + 0.9s", "v": 750.0 }
+          ],
+          "color": "#f8fafc",
+          "em_color": "#ff7a45",
+          "em_font": "ultrafast:serif",
+          "line_height": 1.08,
+          "glyphs": {
+            "stagger": 0.015,
+            "order": "forward",
+            "offset": [
+              { "t": "@headline", "v": [0.0, 32.0], "ease": "out_expo" },
+              { "t": "@headline + 0.45s", "v": [0.0, 0.0] }
+            ],
+            "opacity": [
+              { "t": "@headline", "v": 0.0, "ease": "out_cubic" },
+              { "t": "@headline + 0.25s", "v": 1.0 }
+            ]
+          }
+        },
+        {
+          "id": "divider",
+          "type": "path",
+          "in": "@line",
+          "box": { "width": 1640, "height": 12 },
+          "d": "M 0 6 L 1640 6",
+          "stroke": { "color": "#ff7a45", "width": 4.0 },
+          "cap": "round",
+          "trim_end": [
+            { "t": "@line", "v": 0.0, "ease": "out_expo" },
+            { "t": "@line + 0.75s", "v": 1.0 }
+          ]
+        },
+        {
+          "id": "card_row",
+          "type": "group",
+          "box": { "width": 1640, "height": 260 },
+          "layout": {
+            "display": "flex",
+            "direction": "row",
+            "gap": 28
+          },
+          "children": [
+            {
+              "id": "card",
+              "type": "repeat",
+              "def": "metric_card",
+              "stagger": 0.14,
+              "items": [
+                { "tag": "01 / INSPECT", "value": "<5 ms", "caption": "Zero-GPU layout & temporal checks", "accent": "#38bdf8" },
+                { "tag": "02 / STORYBOARD", "value": "Sub-sec", "caption": "Contact sheets on Apple Silicon", "accent": "#ff7a45" },
+                { "tag": "03 / EXPORT", "value": "1080p60", "caption": "Zero-readback Metal GPU pipeline", "accent": "#a78bfa" }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
