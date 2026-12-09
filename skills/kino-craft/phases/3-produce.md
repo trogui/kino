@@ -1,0 +1,54 @@
+# Phase 3 — Pose-to-Pose Production
+
+Build the full timeline in two distinct passes — **Blocking** then **Splines** — the same discipline classical animators use to prevent uniform `ease-out` mush.
+
+## Pass 1 — Blocking (Timing Before Curves)
+
+1. **Set `vars`, `markers`, and `meta` first:**
+   - Translate Phase 1 `MATERIAL` into OKLCH-balanced `vars` (`ground`, `support`, `ink`, `accent`). Remember the **70 / 25 / 5 budget** (area AND time: the accent is spent on 1–3 key events, not plastered everywhere).
+   - Anchor `markers` to your `ARC` beats (or `kino beats track.wav` downbeats; lead audio transients by **1–2 frames@24 = 40–80 ms** at the *contact* frame, never behind).
+   - Save `meta.treatment` and `meta.spark`.
+2. **Block every beat using `hold` (stepped):**
+   - Place key poses at exact `markers` with `hold` first.
+   - Verify reading time for every `read`-role text: `T_hold >= L + chars/15 + 0.5s` (`L = 0.25s` if eye-trace continues, `0.5s` after a hard cut; minimum `0.83s`, single word `1.2s`).
+   - Enforce **one primary focus per beat** (≤2 primary moving nodes at once; chain next arrival at 20–50% of previous travel).
+   - First frame (`t = 0`) must already carry visual intent — never empty black fade-in.
+3. **Verify rhythm shape before smoothing:**
+   ```sh
+   kino check scene.kino.json
+   kino inspect scene.kino.json --rhythm
+   ```
+   Confirm energy peaks land at 60–85%, rest holds exist (20–40% of duration, ≥1 hold of ≥1.0s in clips ≥8s), and `arc_match` aligns with `ARC`.
+
+## Pass 2 — Intent-Based Splines & Material Finish
+
+Replace `hold` only where motion is physically motivated. **Never** assign one global ease to the whole file.
+
+| Intent | Curve / Technique | Typical Duration |
+|---|---|---|
+| Hard cut / punctuation | `hold` (1-frame cut, default transition) | 0 ms |
+| Arrival from off-frame / clip-box mask reveal | `snappy` (`out_expo`, fast entry, long settle) | 300–550 ms |
+| Heavy hero block / camera settle | `heavy_settle` (inertia start, long tail) | 800–1300 ms |
+| Exit off-frame | `whip_in` / `in_expo` (~2/3 of entry duration) | 180–320 ms |
+| Transfer / cut-on-peak whip-pan | `whip` (symmetric peak at `u=0.5`, cut at peak) | 250–450 ms |
+| Editorial snap with subtle life | `snap_overshoot` (~3% overshoot) or spring `ζ >= 0.72` | 250–400 ms |
+| Playful elastic mass (only if lens allows) | `spring` `ζ = 0.4–0.55` + `sx * sy = 1` squash | 400–750 ms |
+| Continuous drift / ticker / scroll | `linear` (never for arrivals) | segment |
+| Handcrafted / riso / zine cadence | `on_twos` (12 fps global) or `on_threes` (8 fps global) | segment |
+
+- **Follow Rule 1-3-1:** Apply the chosen kinetic motor consistently across scenes, varying at most 3 parameters, with 1 deliberate climax rupture (e.g., 1-frame polarity inversion on the downbeat).
+- **Avoid flat clip-art:** Load `reference/material-finish.md` for paper/concrete GPU noise, axonometric `defs`, `multiply` overprint, Slang shaders (`<12 lines`, `resolution: 0.5`), or optical depth when the lens calls for tangibility.
+- **Check typography craft:** Load `reference/motion-grammar.md` if animating variable axes (`opsz`, `GRAD`), glyph staggers (≤12 chars only, ≤0.5s total), or Gerstner/Swiss grids.
+
+## Pass 3 — Pre-Critique Verification
+
+```sh
+kino check scene.kino.json
+kino slop scene.kino.json        # or inspect taste/rhythm warnings
+kino inspect scene.kino.json --rhythm
+kino inspect scene.kino.json --at @anchor
+kino sheet scene.kino.json --frames 9 -o sheet.png
+kino frame scene.kino.json --at @anchor -o anchor.png
+```
+
+Fix all hard errors (`out_of_bounds`, `keyframe_outside_window`, >3 flashes/s WCAG 2.3.1, broken markers, unresolved `{{vars}}`) before handing off to Phase 4.
