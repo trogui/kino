@@ -1,5 +1,6 @@
 use crate::layout::{compute_layout, strip_text_markup, RectBox};
-use crate::scene::{ResolvedContent, ResolvedNode, ResolvedScene};
+use crate::scene::{ResolvedCamera, ResolvedContent, ResolvedNode, ResolvedScene};
+use serde_json::Value;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -15,10 +16,14 @@ pub struct NodeDiff {
 pub struct DiffReport {
     pub canvas_changed: bool,
     pub markers_changed: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub camera_changes: Vec<String>,
     pub audio_changed: bool,
     pub added: Vec<String>,
     pub removed: Vec<String>,
     pub modified: Vec<NodeDiff>,
+    #[serde(default)]
+    pub timing_cascades: usize,
 }
 
 pub fn diff_scenes(old: &ResolvedScene, new: &ResolvedScene) -> DiffReport {
@@ -41,6 +46,15 @@ pub fn diff_scenes(old: &ResolvedScene, new: &ResolvedScene) -> DiffReport {
             markers_changed.push(format!("@{k}: removed"));
         }
     }
+
+    let marker_deltas: Vec<f64> = new
+        .markers
+        .iter()
+        .filter_map(|(k, v)| old.markers.get(k).map(|ov| v - ov))
+        .filter(|d| d.abs() > 1e-6)
+        .collect();
+    let camera_changes = camera_diff(old.camera.as_ref(), new.camera.as_ref());
+    let mut timing_cascades = 0usize;
 
     let mut old_map = BTreeMap::new();
     flatten_nodes(&old.nodes, &mut old_map);
@@ -68,13 +82,17 @@ pub fn diff_scenes(old: &ResolvedScene, new: &ResolvedScene) -> DiffReport {
         };
         let mut changes = Vec::new();
 
-        if (old_node.time_in - new_node.time_in).abs() > 1e-4
-            || (old_node.time_out - new_node.time_out).abs() > 1e-4
-        {
-            changes.push(format!(
-                "timing [{:.2}s, {:.2}s] -> [{:.2}s, {:.2}s]",
-                old_node.time_in, old_node.time_out, new_node.time_in, new_node.time_out
-            ));
+        let din = new_node.time_in - old_node.time_in;
+        let dout = new_node.time_out - old_node.time_out;
+        if din.abs() > 1e-4 || dout.abs() > 1e-4 {
+            if is_marker_cascade(din, dout, &marker_deltas) {
+                timing_cascades += 1;
+            } else {
+                changes.push(format!(
+                    "timing [{:.2}s, {:.2}s] -> [{:.2}s, {:.2}s]",
+                    old_node.time_in, old_node.time_out, new_node.time_in, new_node.time_out
+                ));
+            }
         }
 
         if let (Some(ob), Some(nb)) = (old_layout.boxes.get(id), new_layout.boxes.get(id)) {
@@ -86,36 +104,23 @@ pub fn diff_scenes(old: &ResolvedScene, new: &ResolvedScene) -> DiffReport {
             }
         }
 
-        if let (
-            ResolvedContent::Text { text: ot, size: os, color: oc, .. },
-            ResolvedContent::Text { text: nt, size: ns, color: nc, .. },
-        ) = (&old_node.content, &new_node.content)
-        {
-            if ot != nt {
-                changes.push(format!(
-                    "text {:?} -> {:?}",
-                    strip_text_markup(ot),
-                    strip_text_markup(nt)
-                ));
-            }
-            if (os - ns).abs() > 0.1 {
-                changes.push(format!("size {os:.1} -> {ns:.1}"));
-            }
-            if oc != nc {
-                changes.push(format!("color {oc} -> {nc}"));
-            }
-        } else if node_signature(old_node) != node_signature(new_node) {
-            changes.push("properties updated".to_string());
-        }
+        changes.extend(content_changes(&old_node.content, &new_node.content));
 
+        if old_node.blend != new_node.blend {
+            changes.push(format!(
+                "blend {} -> {}",
+                compact(&serde_json::to_value(old_node.blend).unwrap_or(Value::Null)),
+                compact(&serde_json::to_value(new_node.blend).unwrap_or(Value::Null))
+            ));
+        }
         if old_node.opacity != new_node.opacity {
-            changes.push("opacity changed".to_string());
+            changes.push(value_change("opacity", &old_node.opacity, &new_node.opacity));
         }
         if old_node.transform != new_node.transform {
-            changes.push("transform changed".to_string());
+            changes.push(value_change("transform", &old_node.transform, &new_node.transform));
         }
         if old_node.effects != new_node.effects {
-            changes.push("effects changed".to_string());
+            changes.push(value_change("effects", &old_node.effects, &new_node.effects));
         }
         if old_node.mask != new_node.mask {
             changes.push("mask changed".to_string());
@@ -133,10 +138,12 @@ pub fn diff_scenes(old: &ResolvedScene, new: &ResolvedScene) -> DiffReport {
     DiffReport {
         canvas_changed,
         markers_changed,
+        camera_changes,
         audio_changed,
         added,
         removed,
         modified,
+        timing_cascades,
     }
 }
 
@@ -156,6 +163,237 @@ fn box_changed(a: RectBox, b: RectBox) -> bool {
         || (a.height - b.height).abs() > 0.5
 }
 
-fn node_signature(n: &ResolvedNode) -> String {
-    serde_json::to_string(&n.content).unwrap_or_default()
+fn is_marker_cascade(din: f64, dout: f64, deltas: &[f64]) -> bool {
+    deltas.iter().any(|d| {
+        let in_ok = (din - d).abs() < 1e-4 || din.abs() < 1e-4;
+        let out_ok = (dout - d).abs() < 1e-4 || dout.abs() < 1e-4;
+        in_ok && out_ok
+    })
+}
+
+fn camera_diff(old: Option<&ResolvedCamera>, new: Option<&ResolvedCamera>) -> Vec<String> {
+    match (old, new) {
+        (None, None) => Vec::new(),
+        (None, Some(_)) => vec!["camera added".to_string()],
+        (Some(_), None) => vec!["camera removed".to_string()],
+        (Some(o), Some(n)) => {
+            let mut out = Vec::new();
+            if o.pan != n.pan {
+                out.push(value_change("pan", &o.pan, &n.pan));
+            }
+            if o.zoom != n.zoom {
+                out.push(value_change("zoom", &o.zoom, &n.zoom));
+            }
+            if o.rotation != n.rotation {
+                out.push(value_change("rotation", &o.rotation, &n.rotation));
+            }
+            if o.effects != n.effects {
+                out.push(value_change("effects", &o.effects, &n.effects));
+            }
+            out
+        }
+    }
+}
+
+fn content_kind(c: &ResolvedContent) -> &'static str {
+    match c {
+        ResolvedContent::Group { .. } => "group",
+        ResolvedContent::Rect { .. } => "rect",
+        ResolvedContent::Ellipse { .. } => "ellipse",
+        ResolvedContent::Path { .. } => "path",
+        ResolvedContent::Text { .. } => "text",
+        ResolvedContent::Image { .. } => "image",
+        ResolvedContent::Video { .. } => "video",
+        ResolvedContent::Gpu { .. } => "gpu",
+    }
+}
+
+fn content_changes(old: &ResolvedContent, new: &ResolvedContent) -> Vec<String> {
+    let (ok, nk) = (content_kind(old), content_kind(new));
+    if ok != nk {
+        return vec![format!("kind {ok} -> {nk}")];
+    }
+    if node_signature_eq(old, new) {
+        return Vec::new();
+    }
+    let ov = inner_fields(old);
+    let nv = inner_fields(new);
+    let mut keys: Vec<&String> = ov.keys().chain(nv.keys()).collect();
+    keys.sort();
+    keys.dedup();
+    let mut out = Vec::new();
+    for key in keys {
+        if key == "children" {
+            continue;
+        }
+        let a = ov.get(key).unwrap_or(&Value::Null);
+        let b = nv.get(key).unwrap_or(&Value::Null);
+        if a == b {
+            continue;
+        }
+        let line = match (ok, key.as_str()) {
+            ("text", "text") => format!(
+                "text {:?} -> {:?}",
+                strip_text_markup(a.as_str().unwrap_or("")),
+                strip_text_markup(b.as_str().unwrap_or(""))
+            ),
+            ("path", "d") => format!(
+                "path.d {} -> {}",
+                truncate(a.as_str().unwrap_or(""), 40),
+                truncate(b.as_str().unwrap_or(""), 40)
+            ),
+            ("image", "src") | ("video", "src") => format!(
+                "{ok}.src {} -> {}",
+                a.as_str().unwrap_or("null"),
+                b.as_str().unwrap_or("null")
+            ),
+            ("text", "size") => format!(
+                "size {:.1} -> {:.1}",
+                a.as_f64().unwrap_or(0.0),
+                b.as_f64().unwrap_or(0.0)
+            ),
+            _ => format!("{key} {} -> {}", compact(a), compact(b)),
+        };
+        out.push(line);
+    }
+    out
+}
+
+fn node_signature_eq(a: &ResolvedContent, b: &ResolvedContent) -> bool {
+    match (a, b) {
+        (
+            ResolvedContent::Group {
+                layout: la,
+                fill: fa,
+                stroke: sa,
+                radius: ra,
+                glass: ga,
+                clip: ca,
+                ..
+            },
+            ResolvedContent::Group {
+                layout: lb,
+                fill: fb,
+                stroke: sb,
+                radius: rb,
+                glass: gb,
+                clip: cb,
+                ..
+            },
+        ) => la == lb && fa == fb && sa == sb && ra == rb && ga == gb && ca == cb,
+        _ => a == b,
+    }
+}
+
+fn inner_fields(c: &ResolvedContent) -> serde_json::Map<String, Value> {
+    match serde_json::to_value(c) {
+        Ok(Value::Object(outer)) => match outer.into_iter().next() {
+            Some((_, Value::Object(inner))) => inner,
+            _ => serde_json::Map::new(),
+        },
+        _ => serde_json::Map::new(),
+    }
+}
+
+fn value_change<T: Serialize>(label: &str, old: &T, new: &T) -> String {
+    let a = serde_json::to_value(old).unwrap_or(Value::Null);
+    let b = serde_json::to_value(new).unwrap_or(Value::Null);
+    format!("{label} {} -> {}", compact(&a), compact(&b))
+}
+
+fn compact(v: &Value) -> String {
+    let s = match v {
+        Value::String(s) => s.clone(),
+        Value::Null => "none".to_string(),
+        other => other.to_string(),
+    };
+    truncate(&s, 80)
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let head: String = s.chars().take(max.saturating_sub(1)).collect();
+        format!("{head}…")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::expand::resolve_scene;
+    use crate::scene::Scene;
+
+    fn scene(json: &str) -> ResolvedScene {
+        let s: Scene = serde_json::from_str(json).unwrap();
+        resolve_scene(&s).unwrap()
+    }
+
+    fn base(camera: &str, fill: &str, stroke: &str, intro: &str) -> String {
+        let mut nodes = String::new();
+        for i in 0..15 {
+            nodes.push_str(&format!(
+                r##"{{ "id": "label_{i}", "type": "text", "text": "Item {i}", "size": 24, "in": "@intro", "box": {{ "x": 40, "y": {} }} }},"##,
+                40 + i * 40
+            ));
+        }
+        format!(
+            r##"{{
+              "canvas": {{ "width": 1080, "height": 1080, "fps": 30, "duration": 6.0 }},
+              "markers": {{ "intro": "{intro}" }},
+              {camera}
+              "nodes": [
+                {nodes}
+                {{ "id": "card", "type": "rect", "box": {{ "x": 500, "y": 500, "width": 200, "height": 100 }}, "fill": "{fill}", "stroke": {{ "color": "{stroke}", "width": 2 }}, "radius": 12 }}
+              ]
+            }}"##
+        )
+    }
+
+    #[test]
+    fn reports_camera_changes() {
+        let old = scene(&base(r#""camera": { "zoom": 1.0 },"#, "#111111", "#ffffff", "0.5s"));
+        let new = scene(&base(r#""camera": { "zoom": 1.25 },"#, "#111111", "#ffffff", "0.5s"));
+        let report = diff_scenes(&old, &new);
+        assert_eq!(report.camera_changes.len(), 1, "{:?}", report.camera_changes);
+        assert!(report.camera_changes[0].starts_with("zoom"));
+        assert!(report.modified.is_empty());
+
+        let none = scene(&base("", "#111111", "#ffffff", "0.5s"));
+        let report = diff_scenes(&none, &new);
+        assert_eq!(report.camera_changes, vec!["camera added".to_string()]);
+    }
+
+    #[test]
+    fn reports_concrete_fill_and_stroke_changes() {
+        let old = scene(&base("", "#111111", "#ffffff", "0.5s"));
+        let new = scene(&base("", "#ff3300", "#000000", "0.5s"));
+        let report = diff_scenes(&old, &new);
+        let card = report.modified.iter().find(|m| m.id == "card").unwrap();
+        assert!(card.changes.contains(&"fill #111111 -> #ff3300".to_string()), "{:?}", card.changes);
+        assert!(card.changes.iter().any(|c| c.starts_with("stroke ") && c.contains("#000000")));
+        assert!(!card.changes.iter().any(|c| c.contains("properties updated")));
+    }
+
+    #[test]
+    fn collapses_marker_timing_cascades() {
+        let old = scene(&base("", "#111111", "#ffffff", "0.5s"));
+        let new = scene(&base("", "#111111", "#ffffff", "1.0s"));
+        let report = diff_scenes(&old, &new);
+        assert_eq!(report.markers_changed.len(), 1);
+        assert_eq!(report.timing_cascades, 15);
+        assert!(report.modified.is_empty(), "{:?}", report.modified);
+    }
+
+    #[test]
+    fn keeps_timing_changes_unrelated_to_markers() {
+        let old = scene(&base("", "#111111", "#ffffff", "0.5s"));
+        let mut new = old.clone();
+        new.nodes[0].time_in += 0.3;
+        let report = diff_scenes(&old, &new);
+        assert_eq!(report.timing_cascades, 0);
+        assert_eq!(report.modified.len(), 1);
+        assert!(report.modified[0].changes[0].starts_with("timing"));
+    }
 }
