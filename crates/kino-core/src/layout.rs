@@ -272,14 +272,6 @@ fn build_taffy_node(
         } => {
             let max_w = explicit_w.unwrap_or(avail_width);
             let track = tracking.as_ref().map(|a| a.eval(0.0)).unwrap_or(0.0).max(0.0);
-            let is_mono = font
-                .as_deref()
-                .map(|f| f.to_ascii_lowercase().contains("mono"))
-                .unwrap_or(false);
-            let is_display = font
-                .as_deref()
-                .map(|f| f.to_ascii_lowercase().contains("display"))
-                .unwrap_or(false);
             let w_val = weight.as_ref().map(|a| a.eval(1e9)).unwrap_or(400.0);
             let sample_text = if let Some(num) = number {
                 let v = num.eval(1e9);
@@ -292,14 +284,13 @@ fn build_taffy_node(
             } else {
                 text.clone()
             };
-            let (est_w, est_h) = estimate_text_bounds(
+            let (est_w, est_h) = estimate_text_bounds_for_font(
                 &sample_text,
+                font.as_deref(),
                 *size,
                 *line_height,
                 max_w,
                 track,
-                is_mono,
-                is_display,
                 w_val,
             );
             style.size = Size {
@@ -389,6 +380,169 @@ pub fn strip_text_markup(raw: &str) -> String {
     out
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FontInfo {
+    pub alias: String,
+    pub family: String,
+    pub style: String,
+    pub notes: String,
+}
+
+pub fn bundled_fonts() -> Vec<FontInfo> {
+    let entry = |alias: &str, family: &str, style: &str, notes: &str| FontInfo {
+        alias: alias.to_string(),
+        family: family.to_string(),
+        style: style.to_string(),
+        notes: notes.to_string(),
+    };
+    vec![
+        entry(
+            "ultrafast:sans",
+            "Geist",
+            "sans-serif",
+            "Geist Sans, variable weight. Measured advance per em: lowercase 0.515 at 400, 0.575 at 800; uppercase 0.647 to 0.695; digits 0.572 to 0.627.",
+        ),
+        entry(
+            "ultrafast:display",
+            "Fraunces",
+            "serif display",
+            "Fraunces, a soft high-contrast display serif with variable weight. Narrow lowercase (0.436 em at 400, 0.488 at 800) and wide capitals (0.624 to 0.674 em).",
+        ),
+        entry(
+            "ultrafast:serif",
+            "Instrument Serif",
+            "serif",
+            "Instrument Serif, condensed editorial serif with one regular weight: weight does not change width. Lowercase 0.388 em, uppercase 0.473 em. Italic available with style.",
+        ),
+        entry(
+            "ultrafast:mono",
+            "Geist Mono",
+            "monospace",
+            "Geist Mono, every glyph advances 0.6 em at every weight, including spaces and punctuation.",
+        ),
+        entry(
+            "ultrafast:wide",
+            "Unbounded",
+            "wide display sans",
+            "Unbounded, extended geometric display sans with variable weight. Widest face: lowercase 0.685 to 0.745 em, uppercase 0.853 to 0.901 em.",
+        ),
+    ]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FontClass {
+    Sans,
+    Serif,
+    Mono,
+    Display,
+    Wide,
+}
+
+pub fn font_class(font: Option<&str>) -> FontClass {
+    let Some(f) = font else {
+        return FontClass::Sans;
+    };
+    let f = f.to_ascii_lowercase();
+    if f.contains("mono") {
+        FontClass::Mono
+    } else if f.contains("display") || f.contains("fraunces") {
+        FontClass::Display
+    } else if f.contains("wide") || f.contains("unbounded") {
+        FontClass::Wide
+    } else if f.contains("sans") || f.contains("geist") {
+        FontClass::Sans
+    } else if f.contains("serif") || f.contains("instrument") {
+        FontClass::Serif
+    } else {
+        FontClass::Sans
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct GlyphRatios {
+    lower: f64,
+    upper: f64,
+    digit: f64,
+    space: f64,
+    punct: f64,
+}
+
+fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
+}
+
+fn glyph_ratios(class: FontClass, weight: f64) -> GlyphRatios {
+    let (light, heavy) = match class {
+        FontClass::Sans => (
+            [0.515, 0.647, 0.572, 0.250, 0.300],
+            [0.575, 0.695, 0.627, 0.224, 0.320],
+        ),
+        FontClass::Serif => (
+            [0.388, 0.473, 0.386, 0.170, 0.250],
+            [0.388, 0.473, 0.386, 0.170, 0.250],
+        ),
+        FontClass::Mono => ([0.6; 5], [0.6; 5]),
+        FontClass::Display => (
+            [0.436, 0.624, 0.510, 0.168, 0.250],
+            [0.488, 0.674, 0.569, 0.155, 0.270],
+        ),
+        FontClass::Wide => (
+            [0.685, 0.853, 0.773, 0.265, 0.320],
+            [0.745, 0.901, 0.826, 0.248, 0.340],
+        ),
+    };
+    let t = ((weight - 400.0) / 400.0).clamp(0.0, 1.0);
+    GlyphRatios {
+        lower: lerp(light[0], heavy[0], t),
+        upper: lerp(light[1], heavy[1], t),
+        digit: lerp(light[2], heavy[2], t),
+        space: lerp(light[3], heavy[3], t),
+        punct: lerp(light[4], heavy[4], t),
+    }
+}
+
+fn char_advance(c: char, r: &GlyphRatios, class: FontClass) -> f64 {
+    if class == FontClass::Mono {
+        return if is_wide_char(c) { 1.2 } else { 0.6 };
+    }
+    if c.is_whitespace() {
+        r.space
+    } else if c.is_ascii_digit() {
+        r.digit
+    } else if c.is_uppercase() {
+        r.upper
+    } else if c.is_alphabetic() {
+        if is_wide_char(c) {
+            1.0
+        } else {
+            r.lower
+        }
+    } else if is_wide_char(c) {
+        1.0
+    } else {
+        r.punct
+    }
+}
+
+fn is_wide_char(c: char) -> bool {
+    matches!(c as u32, 0x1100..=0x115F | 0x2E80..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0x1F300..=0x1FAFF)
+}
+
+const WIDTH_SAFETY: f64 = 1.03;
+
+pub fn measure_line_width(text: &str, font: Option<&str>, size: f64, weight: f64, tracking: f64) -> f64 {
+    let class = font_class(font);
+    let r = glyph_ratios(class, weight);
+    let clean = strip_text_markup(text);
+    let mut w = 0.0;
+    let mut n = 0usize;
+    for c in clean.chars() {
+        w += char_advance(c, &r, class) * size;
+        n += 1;
+    }
+    w * WIDTH_SAFETY + tracking * n.saturating_sub(1) as f64
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn estimate_text_bounds(
     text: &str,
@@ -400,58 +554,92 @@ pub fn estimate_text_bounds(
     is_display: bool,
     weight: f64,
 ) -> (f64, f64) {
-    let clean = strip_text_markup(text);
-    let alpha_count = clean.chars().filter(|c| c.is_alphabetic()).count();
-    let upper_count = clean.chars().filter(|c| c.is_uppercase()).count();
-    let upper_ratio = if alpha_count > 0 {
-        upper_count as f64 / alpha_count as f64
-    } else {
-        0.0
-    };
-    let mut base_ratio = if is_mono {
-        0.66
+    let font = if is_mono {
+        Some("ultrafast:mono")
     } else if is_display {
-        0.64
+        Some("ultrafast:display")
     } else {
-        0.58
+        Some("ultrafast:sans")
     };
-    if weight >= 650.0 {
-        base_ratio *= 1.12;
-    }
-    base_ratio *= 1.0 + upper_ratio * 0.20;
-    let char_w = size * base_ratio + tracking;
-    let max_chars = ((max_width / char_w).floor() as usize).max(1);
+    estimate_text_bounds_for_font(text, font, size, line_height, max_width, tracking, weight)
+}
+
+pub fn estimate_text_bounds_for_font(
+    text: &str,
+    font: Option<&str>,
+    size: f64,
+    line_height: f64,
+    max_width: f64,
+    tracking: f64,
+    weight: f64,
+) -> (f64, f64) {
+    let clean = strip_text_markup(text);
+    let class = font_class(font);
+    let r = glyph_ratios(class, weight);
+    let word_width = |w: &str| -> f64 {
+        let n = w.chars().count();
+        w.chars().map(|c| char_advance(c, &r, class) * size).sum::<f64>() * WIDTH_SAFETY
+            + tracking * n as f64
+    };
+    let space_w = char_advance(' ', &r, class) * size * WIDTH_SAFETY + tracking;
+
     let mut line_count = 0usize;
     let mut widest_line = 0.0_f64;
-
     for paragraph in clean.split('\n') {
         if paragraph.trim().is_empty() {
             line_count += 1;
             continue;
         }
-        let mut current_len = 0usize;
+        let mut current = 0.0_f64;
+        let mut has_word = false;
         for word in paragraph.split_whitespace() {
-            let wlen = word.chars().count();
-            if current_len == 0 {
-                current_len = wlen;
-            } else if current_len + 1 + wlen <= max_chars {
-                current_len += 1 + wlen;
+            let ww = word_width(word);
+            if !has_word {
+                current = ww;
+                has_word = true;
+            } else if current + space_w + ww <= max_width + 0.5 {
+                current += space_w + ww;
             } else {
-                widest_line = widest_line.max(current_len as f64 * char_w);
+                widest_line = widest_line.max(current);
                 line_count += 1;
-                current_len = wlen;
+                current = ww;
             }
         }
-        if current_len > 0 {
-            widest_line = widest_line.max(current_len as f64 * char_w);
+        if has_word {
+            widest_line = widest_line.max(current - tracking.max(0.0));
             line_count += 1;
         }
     }
 
     let lines = line_count.max(1);
-    let width = (widest_line * 1.14).min(max_width).max(size * 0.5);
+    let width = widest_line.min(max_width).max(size * 0.5);
     let height = (lines as f64) * size * line_height;
     (width, height)
+}
+
+pub fn estimate_line_count(
+    text: &str,
+    font: Option<&str>,
+    size: f64,
+    line_height: f64,
+    max_width: f64,
+    tracking: f64,
+    weight: f64,
+) -> usize {
+    let (_, h) = estimate_text_bounds_for_font(text, font, size, line_height, max_width, tracking, weight);
+    let line = (size * line_height).max(1e-6);
+    (h / line).round().max(1.0) as usize
+}
+
+pub fn text_ink_box(layout_box: RectBox, size: f64, line_height: f64) -> RectBox {
+    let leading = ((line_height - 1.0) * size * 0.5).max(0.0);
+    let trim = leading.min((layout_box.height * 0.5 - 1.0).max(0.0));
+    RectBox {
+        x: layout_box.x,
+        y: layout_box.y + trim,
+        width: layout_box.width,
+        height: (layout_box.height - 2.0 * trim).max(0.0),
+    }
 }
 
 pub fn apply_transform_to_box(rect: RectBox, transform: Option<&ResolvedTransform>, t: f64) -> RectBox {
@@ -517,5 +705,93 @@ fn map_justify(j: Justify) -> JustifyContent {
         Justify::SpaceBetween => JustifyContent::SpaceBetween,
         Justify::SpaceAround => JustifyContent::SpaceAround,
         Justify::SpaceEvenly => JustifyContent::SpaceEvenly,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn within(est: f64, real: f64, tol: f64) -> bool {
+        ((est - real) / real).abs() <= tol
+    }
+
+    #[test]
+    fn calibrated_widths_match_uf_measure() {
+        let cases = [
+            ("Entrada libre", "ultrafast:display", 58.0, 400.0, 336.0),
+            ("Entrada libre", "ultrafast:display", 58.0, 700.0, 363.6),
+            ("Visitas guiadas", "ultrafast:display", 58.0, 400.0, 378.3),
+            ("MAQUETAS · PLANOS · FOTO", "ultrafast:mono", 20.0, 400.0, 288.0),
+            ("MAQUETAS · PLANOS · FOTO", "ultrafast:sans", 20.0, 700.0, 275.3),
+        ];
+        for (text, font, size, weight, real) in cases {
+            let est = measure_line_width(text, Some(font), size, weight, 0.0);
+            assert!(within(est, real, 0.08), "{text} {font} {weight}: est {est:.1} vs real {real}");
+        }
+    }
+
+    #[test]
+    fn entrada_libre_stays_on_one_line() {
+        let lines = estimate_line_count("Entrada libre", Some("ultrafast:display"), 58.0, 1.1, 380.0, 0.0, 400.0);
+        assert_eq!(lines, 1);
+        let lines = estimate_line_count("Visitas guiadas", Some("ultrafast:display"), 58.0, 1.1, 420.0, 0.0, 400.0);
+        assert_eq!(lines, 1);
+        let lines = estimate_line_count("MAQUETAS · PLANOS · FOTO", Some("ultrafast:mono"), 20.0, 1.3, 320.0, 0.0, 400.0);
+        assert_eq!(lines, 1);
+        let (w, h) = estimate_text_bounds_for_font("Entrada libre", Some("ultrafast:display"), 58.0, 1.1, 380.0, 0.0, 400.0);
+        assert!(w < 380.0 && w > 320.0);
+        assert!((h - 58.0 * 1.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn long_text_still_wraps() {
+        let lines = estimate_line_count(
+            "Entrada libre para todas las visitas guiadas del museo",
+            Some("ultrafast:display"),
+            58.0,
+            1.1,
+            380.0,
+            0.0,
+            400.0,
+        );
+        assert!(lines >= 4);
+    }
+
+    #[test]
+    fn font_classes_resolve_aliases_and_families() {
+        assert_eq!(font_class(Some("ultrafast:display")), FontClass::Display);
+        assert_eq!(font_class(Some("ultrafast:serif")), FontClass::Serif);
+        assert_eq!(font_class(Some("ultrafast:sans")), FontClass::Sans);
+        assert_eq!(font_class(Some("ultrafast:mono")), FontClass::Mono);
+        assert_eq!(font_class(Some("ultrafast:wide")), FontClass::Wide);
+        assert_eq!(font_class(Some("Instrument Serif")), FontClass::Serif);
+        assert_eq!(font_class(Some("Geist Mono")), FontClass::Mono);
+        assert_eq!(font_class(None), FontClass::Sans);
+    }
+
+    #[test]
+    fn bundled_fonts_lists_the_five_ultrafast_faces() {
+        let fonts = bundled_fonts();
+        let find = |alias: &str| fonts.iter().find(|f| f.alias == alias).unwrap().family.clone();
+        assert_eq!(fonts.len(), 5);
+        assert_eq!(find("ultrafast:display"), "Fraunces");
+        assert_eq!(find("ultrafast:serif"), "Instrument Serif");
+        assert_eq!(find("ultrafast:sans"), "Geist");
+        assert_eq!(find("ultrafast:mono"), "Geist Mono");
+        assert_eq!(find("ultrafast:wide"), "Unbounded");
+        let json = serde_json::to_string(&fonts).unwrap();
+        let back: Vec<FontInfo> = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, fonts);
+    }
+
+    #[test]
+    fn ink_box_trims_line_height_air() {
+        let b = RectBox { x: 0.0, y: 100.0, width: 300.0, height: 58.0 * 1.4 };
+        let ink = text_ink_box(b, 58.0, 1.4);
+        assert!((ink.y - (100.0 + 58.0 * 0.2)).abs() < 1e-6);
+        assert!((ink.height - 58.0).abs() < 1e-6);
+        let tight = text_ink_box(b, 58.0, 0.9);
+        assert_eq!(tight, b);
     }
 }
