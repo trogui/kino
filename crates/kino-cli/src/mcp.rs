@@ -1,15 +1,66 @@
 use crate::compare::render_compare;
+use crate::{eval_cli_time as eval_time, load_scene, parent_dir};
 use anyhow::{anyhow, Result};
 use base64::Engine;
 use kino_backend_ultrafast::UltrafastBackend;
 use kino_core::{
     analyze_rhythm, check_scene, diff_scenes, generate_spark, inspect_scene, resolve_scene,
-    scene_schema, Backend, FrameOptions, MarkerTable, RenderOptions, Scene, SheetOptions, TimeSpec,
+    scene_schema, Backend, FrameOptions, RenderOptions, SheetOptions,
 };
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FontInfo {
+    pub id: &'static str,
+    pub family: &'static str,
+    pub class: &'static str,
+    pub weights: &'static str,
+    pub use_for: &'static str,
+}
+
+pub fn font_catalog() -> Vec<FontInfo> {
+    vec![
+        FontInfo {
+            id: "ultrafast:display",
+            family: "Fraunces",
+            class: "serif",
+            weights: "100-900",
+            use_for: "soft old-style display serif: hero headlines, big numbers, warm editorial",
+        },
+        FontInfo {
+            id: "ultrafast:serif",
+            family: "Instrument Serif",
+            class: "serif",
+            weights: "400 only",
+            use_for: "condensed editorial serif: headlines, pull quotes, *italic* accents",
+        },
+        FontInfo {
+            id: "ultrafast:sans",
+            family: "Geist",
+            class: "sans",
+            weights: "100-900",
+            use_for: "neutral grotesk (default): body, UI, captions, labels",
+        },
+        FontInfo {
+            id: "ultrafast:wide",
+            family: "Unbounded",
+            class: "sans",
+            weights: "200-900",
+            use_for: "wide geometric display sans: loud short words, stats, posters",
+        },
+        FontInfo {
+            id: "ultrafast:mono",
+            family: "Geist Mono",
+            class: "mono",
+            weights: "100-900",
+            use_for: "monospace: telemetry, code, counters, tracked uppercase labels",
+        },
+    ]
+}
 
 pub fn run_mcp_stdio() -> Result<()> {
     let stdin = io::stdin();
@@ -78,7 +129,7 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": "kino_check",
-            "description": "Validate a kino scene statically and temporally with fix hints.",
+            "description": "Validate a scene file; errors and warnings with fix hints.",
             "inputSchema": {
                 "type": "object",
                 "required": ["scene"],
@@ -89,7 +140,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "kino_inspect",
-            "description": "Inspect pixel boxes, overlaps, rhythm monotony, or diff against another scene.",
+            "description": "Node boxes and text overlaps at a time, rhythm report, or diff_with another scene.",
             "inputSchema": {
                 "type": "object",
                 "required": ["scene"],
@@ -104,7 +155,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "kino_preview",
-            "description": "Render 1 frame (at), a contact sheet (frames), or style-frame comparison (compare) as PNG.",
+            "description": "PNG: one frame (at), contact sheet (frames), or side-by-side (compare paths).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -118,7 +169,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "kino_render",
-            "description": "Export a kino scene to MP4, MOV, WebM, or GIF.",
+            "description": "Export to MP4, MOV, WebM or GIF.",
             "inputSchema": {
                 "type": "object",
                 "required": ["scene", "out"],
@@ -134,12 +185,12 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "kino_utils",
-            "description": "Utility actions: schema, spark (creative constraints), beats (audio grid), info.",
+            "description": "schema | spark (creative constraints) | fonts (bundled faces) | beats (audio grid) | info",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": { "type": "string", "enum": ["schema", "spark", "beats", "info"] },
+                    "action": { "type": "string", "enum": ["schema", "spark", "fonts", "beats", "info"] },
                     "seed": { "type": "integer" },
                     "audio": { "type": "string" }
                 }
@@ -207,11 +258,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                 let path = Path::new(req_str(args, "scene")?);
                 let scene = load_scene(path)?;
                 let resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
-                let base_dir = path
-                    .parent()
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| PathBuf::from("."));
+                let base_dir = parent_dir(path);
                 let backend = UltrafastBackend::discover();
 
                 if let Some(frames) = args.get("frames").and_then(Value::as_u64) {
@@ -219,7 +266,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                         &resolved,
                         &tmp,
                         &SheetOptions {
-                            count: frames as usize,
+                            count: frames.clamp(1, 64) as usize,
                             times: None,
                             columns: None,
                             base_dir,
@@ -263,11 +310,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
             let out = Path::new(req_str(args, "out")?);
             let scene = load_scene(path)?;
             let resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
-            let base_dir = path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| PathBuf::from("."));
+            let base_dir = parent_dir(path);
             let backend = UltrafastBackend::discover();
             let res = backend.render_video(
                 &resolved,
@@ -309,6 +352,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                     let beats = backend.extract_beats(Path::new(audio))?;
                     text_result(&serde_json::to_string_pretty(&beats)?)
                 }
+                "fonts" => text_result(&serde_json::to_string(&font_catalog())?),
                 "info" => {
                     let backend = UltrafastBackend::discover();
                     text_result(&serde_json::to_string_pretty(&backend.info())?)
@@ -332,18 +376,34 @@ fn text_result(text: &str) -> Result<Value> {
     }))
 }
 
-fn load_scene(path: &Path) -> Result<Scene> {
-    let text = std::fs::read_to_string(path)?;
-    Ok(serde_json::from_str(&text)?)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn eval_time(raw: &str, scene: &Scene) -> Result<f64> {
-    let markers = MarkerTable::resolve_all(&scene.markers)
-        .map_err(|(m, e)| anyhow!("marker `{m}` error: {e}"))?;
-    let spec = if let Ok(v) = raw.parse::<f64>() {
-        TimeSpec::Seconds(v)
-    } else {
-        TimeSpec::Expr(raw.to_string())
-    };
-    markers.eval(&spec).map_err(|e| anyhow!("{e}"))
+    #[test]
+    fn tool_schema_stays_compact() {
+        let tools = tool_definitions();
+        let list = tools.as_array().unwrap();
+        assert!(list.len() <= 5);
+        let bytes = serde_json::to_string(&tools).unwrap().len();
+        assert!(bytes <= 1500, "tools/list schema grew to {bytes} bytes");
+    }
+
+    #[test]
+    fn fonts_action_lists_all_bundled_faces() {
+        let res = call_tool("kino_utils", &json!({ "action": "fonts" })).unwrap();
+        let text = res["content"][0]["text"].as_str().unwrap();
+        let fonts: Value = serde_json::from_str(text).unwrap();
+        let ids: Vec<&str> = fonts
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["id"].as_str().unwrap())
+            .collect();
+        for id in ["ultrafast:display", "ultrafast:serif", "ultrafast:sans", "ultrafast:wide", "ultrafast:mono"] {
+            assert!(ids.contains(&id), "missing {id}");
+        }
+        let display = font_catalog().into_iter().find(|f| f.id == "ultrafast:display").unwrap();
+        assert_eq!(display.class, "serif");
+    }
 }

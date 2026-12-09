@@ -7,3 +7,4 @@
 - **Typography:** Monospace-first (`ultrafast:mono`), uppercase labels with wide tracking (`2–4px`), `scramble` decoding reveals, `number` telemetry counters.
 - **Motion Physics:** Beat-locked percussive hits (`kino beats`), `hold` and `whip` cuts (80–160ms), brief `camera` zoom punches on downbeats (`1.0 -> 1.04 -> 1.0`), short `aberration` spikes on impact frames.
 - **Finish:** Razor sharp vectors, subtle `bloom` only on signal accent elements, light `grain` (`0.03`).
+- **Diagrams:** Isometric/axonometric solids as 3 `path` faces in a `group` def drawn around `(0, 0)`, placed by `transform.translate` from `repeat` `items` (back to front), hairline `trim_end` section lines, `scale: [1, 0] -> [1, 1]` (anchor bottom) to extrude volumes.

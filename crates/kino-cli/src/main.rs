@@ -27,6 +27,10 @@ enum Commands {
         json: bool,
     },
     Schema,
+    Fonts {
+        #[arg(long)]
+        json: bool,
+    },
     Spark {
         #[arg(long)]
         seed: Option<u64>,
@@ -45,7 +49,7 @@ enum Commands {
     },
     Inspect {
         scene: PathBuf,
-        #[arg(long, default_value = "0")]
+        #[arg(long, default_value = "0", allow_hyphen_values = true)]
         at: String,
         #[arg(long)]
         node: Option<String>,
@@ -64,8 +68,9 @@ enum Commands {
         audio: PathBuf,
     },
     Compare {
+        #[arg(required = true, num_args = 2..)]
         scenes: Vec<PathBuf>,
-        #[arg(long, default_value = "1.5s")]
+        #[arg(long, default_value = "1.5s", allow_hyphen_values = true)]
         at: String,
         #[arg(long, default_value = "640x360")]
         size: String,
@@ -81,11 +86,11 @@ enum Commands {
     },
     Frame {
         scene: PathBuf,
-        #[arg(long, default_value = "0")]
+        #[arg(long, default_value = "0", allow_hyphen_values = true)]
         at: String,
         #[arg(short, long)]
         out: PathBuf,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "full")]
         size: Option<String>,
         #[arg(long)]
         full: bool,
@@ -98,12 +103,12 @@ enum Commands {
         scene: PathBuf,
         #[arg(short, long)]
         out: PathBuf,
-        #[arg(long, default_value_t = 9)]
-        frames: usize,
-        #[arg(long)]
-        times: Option<String>,
-        #[arg(long)]
-        columns: Option<usize>,
+        #[arg(long, default_value_t = 9, value_parser = clap::value_parser!(u16).range(1..=64))]
+        frames: u16,
+        #[arg(long, visible_alias = "at", conflicts_with = "frames", value_delimiter = ',', allow_hyphen_values = true)]
+        times: Vec<String>,
+        #[arg(long, visible_alias = "cols", value_parser = clap::value_parser!(u16).range(1..=16))]
+        columns: Option<u16>,
         #[arg(long)]
         json: bool,
     },
@@ -127,7 +132,7 @@ enum Commands {
     Mcp,
 }
 
-fn load_scene(path: &Path) -> Result<Scene> {
+pub(crate) fn load_scene(path: &Path) -> Result<Scene> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("failed to read {}", path.display()))?;
     let scene: Scene = serde_json::from_str(&text)
@@ -135,18 +140,56 @@ fn load_scene(path: &Path) -> Result<Scene> {
     Ok(scene)
 }
 
-fn eval_cli_time(raw: &str, scene: &Scene) -> Result<f64> {
-    let markers = MarkerTable::resolve_all(&scene.markers)
-        .map_err(|(m, e)| anyhow!("marker `{m}` error: {e}"))?;
-    let spec = if let Ok(v) = raw.parse::<f64>() {
-        TimeSpec::Seconds(v)
-    } else {
-        TimeSpec::Expr(raw.to_string())
-    };
-    markers.eval(&spec).map_err(|e| anyhow!("{e}"))
+fn time_spec(raw: &str) -> TimeSpec {
+    match raw.parse::<f64>() {
+        Ok(v) => TimeSpec::Seconds(v),
+        Err(_) => TimeSpec::Expr(raw.to_string()),
+    }
 }
 
-fn parent_dir(path: &Path) -> PathBuf {
+fn marker_hint(scene: &Scene) -> String {
+    if scene.markers.is_empty() {
+        "the scene has no markers".to_string()
+    } else {
+        let names: Vec<String> = scene.markers.keys().map(|k| format!("@{k}")).collect();
+        format!("markers: {}", names.join(", "))
+    }
+}
+
+pub(crate) fn eval_cli_time(raw: &str, scene: &Scene) -> Result<f64> {
+    let markers = MarkerTable::resolve_all(&scene.markers)
+        .map_err(|(m, e)| anyhow!("marker `{m}` error: {e}"))?;
+    let trimmed = raw.trim();
+    let t = match markers.eval(&time_spec(trimmed)) {
+        Ok(t) => t,
+        Err(first) => {
+            let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+            let retry = if compact != trimmed && !compact.contains('@') {
+                markers.eval(&time_spec(&compact)).ok()
+            } else {
+                None
+            };
+            match retry {
+                Some(t) => t,
+                None => {
+                    return Err(anyhow!(
+                        "invalid time `{raw}`: {first}. Use seconds (`1.5`, `1.5s`, `800ms`) or a marker expression (`@name`, `@name + 0.2s`); {}",
+                        marker_hint(scene)
+                    ))
+                }
+            }
+        }
+    };
+    let duration = scene.canvas.duration;
+    if !t.is_finite() || t < 0.0 || t > duration + 1e-9 {
+        return Err(anyhow!(
+            "time `{raw}` = {t:.3}s is outside the scene (0s to {duration}s)"
+        ));
+    }
+    Ok(t)
+}
+
+pub(crate) fn parent_dir(path: &Path) -> PathBuf {
     path.parent()
         .filter(|p| !p.as_os_str().is_empty())
         .map(Path::to_path_buf)
@@ -175,6 +218,20 @@ fn main() -> Result<()> {
         Commands::Schema => {
             let schema = scene_schema()?;
             println!("{}", serde_json::to_string_pretty(&schema)?);
+        }
+        Commands::Fonts { json } => {
+            let fonts = mcp::font_catalog();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&fonts)?);
+            } else {
+                for f in &fonts {
+                    println!(
+                        "{:<18} {:<17} {:<6} {:<12} {}",
+                        f.id, f.family, f.class, f.weights, f.use_for
+                    );
+                }
+                println!("\nitalic: wrap words in *stars* (em_style is italic); set em_font for a second face");
+            }
         }
         Commands::Spark { seed, json } => {
             let s = seed.unwrap_or_else(|| {
@@ -424,24 +481,19 @@ fn main() -> Result<()> {
         } => {
             let scene = load_scene(&path)?;
             let resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
-            let parsed_times = match times {
-                Some(list) => {
-                    let mut out_t = Vec::new();
-                    for part in list.split(',') {
-                        out_t.push(eval_cli_time(part.trim(), &scene)?);
-                    }
-                    Some(out_t)
-                }
-                None => None,
-            };
+            let mut parsed = Vec::new();
+            for part in times.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
+                parsed.push(eval_cli_time(part, &scene)?);
+            }
+            let parsed_times = if parsed.is_empty() { None } else { Some(parsed) };
             let backend = UltrafastBackend::discover();
             let res = backend.render_sheet(
                 &resolved,
                 &out,
                 &SheetOptions {
-                    count: frames,
+                    count: frames as usize,
                     times: parsed_times,
-                    columns,
+                    columns: columns.map(usize::from),
                     base_dir: parent_dir(&path),
                 },
             )?;
@@ -494,4 +546,36 @@ fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scene() -> Scene {
+        serde_json::from_value(serde_json::json!({
+            "canvas": { "width": 320, "height": 180, "duration": 4.0 },
+            "markers": { "hero": "1s" },
+            "nodes": []
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn evaluates_cli_times() {
+        let s = scene();
+        assert_eq!(eval_cli_time("1.5", &s).unwrap(), 1.5);
+        assert_eq!(eval_cli_time("800ms", &s).unwrap(), 0.8);
+        assert_eq!(eval_cli_time("2 s", &s).unwrap(), 2.0);
+        assert!((eval_cli_time("@hero + 0.5s", &s).unwrap() - 1.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn explains_bad_cli_times() {
+        let s = scene();
+        let err = eval_cli_time("@nope", &s).unwrap_err().to_string();
+        assert!(err.contains("@hero"), "{err}");
+        let err = eval_cli_time("9", &s).unwrap_err().to_string();
+        assert!(err.contains("outside the scene"), "{err}");
+    }
 }
