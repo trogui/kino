@@ -4,7 +4,7 @@ use crate::scene::{
     ResolvedAudioTrack, ResolvedCamera, ResolvedContent, ResolvedEffect, ResolvedGlyphAnim,
     ResolvedMask, ResolvedNode, ResolvedScene, ResolvedTransform, Scene, TransformSpec,
 };
-use crate::time::{MarkerTable, TimeError};
+use crate::time::{MarkerTable, TimeError, TimeSpec};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use thiserror::Error;
@@ -285,7 +285,11 @@ impl<'a> ExpandCtx<'a> {
                         inst.id = Some(format!("{tpl_id}_{idx}"));
                     }
                     if inst.time_in.is_none() {
-                        inst.time_in = node.time_in.clone();
+                        inst.time_in = Some(
+                            node.time_in
+                                .clone()
+                                .unwrap_or_else(|| TimeSpec::Expr("@in".to_string())),
+                        );
                     }
                     if inst.time_out.is_none() {
                         inst.time_out = node.time_out.clone();
@@ -305,9 +309,9 @@ impl<'a> ExpandCtx<'a> {
             _ => {}
         }
 
+        let parent_markers = self.markers.with_local_markers(parent_in, parent_out);
         let time_in = match &node.time_in {
-            Some(spec) => self
-                .markers
+            Some(spec) => parent_markers
                 .eval_shifted(spec, time_offset)
                 .map_err(|err| ExpandError::Time {
                     pointer: format!("{pointer}/in"),
@@ -316,8 +320,7 @@ impl<'a> ExpandCtx<'a> {
             None => parent_in,
         };
         let time_out = match &node.time_out {
-            Some(spec) => self
-                .markers
+            Some(spec) => parent_markers
                 .eval_shifted(spec, time_offset)
                 .map_err(|err| ExpandError::Time {
                     pointer: format!("{pointer}/out"),
@@ -325,10 +328,14 @@ impl<'a> ExpandCtx<'a> {
                 })?,
             None => parent_out,
         };
+        let local = self
+            .markers
+            .with_local_markers(time_in - time_offset, time_out - time_offset);
+        let local = &local;
 
         let opacity = match &node.opacity {
             Some(anim) => anim
-                .resolve(self.markers, time_offset)
+                .resolve(local, time_offset)
                 .map_err(|err| ExpandError::Time {
                     pointer: format!("{pointer}/opacity"),
                     err,
@@ -337,7 +344,7 @@ impl<'a> ExpandCtx<'a> {
         };
 
         let transform = match &node.transform {
-            Some(t) => Some(resolve_transform(t, self.markers, time_offset, pointer)?),
+            Some(t) => Some(resolve_transform(t, local, time_offset, pointer)?),
             None => None,
         };
 
@@ -345,7 +352,7 @@ impl<'a> ExpandCtx<'a> {
         for (i, eff) in node.effects.iter().enumerate() {
             effects.push(resolve_effect(
                 eff,
-                self.markers,
+                local,
                 time_offset,
                 &format!("{pointer}/effects/{i}"),
             )?);
@@ -446,7 +453,7 @@ impl<'a> ExpandCtx<'a> {
                 fill: fill.clone(),
                 stroke: stroke.clone(),
                 trim_start: match trim_start {
-                    Some(a) => Some(a.resolve(self.markers, time_offset).map_err(|err| {
+                    Some(a) => Some(a.resolve(local, time_offset).map_err(|err| {
                         ExpandError::Time {
                             pointer: format!("{pointer}/trim_start"),
                             err,
@@ -455,7 +462,7 @@ impl<'a> ExpandCtx<'a> {
                     None => None,
                 },
                 trim_end: match trim_end {
-                    Some(a) => Some(a.resolve(self.markers, time_offset).map_err(|err| {
+                    Some(a) => Some(a.resolve(local, time_offset).map_err(|err| {
                         ExpandError::Time {
                             pointer: format!("{pointer}/trim_end"),
                             err,
@@ -492,7 +499,7 @@ impl<'a> ExpandCtx<'a> {
                 font: font.clone(),
                 size: *size,
                 weight: match weight {
-                    Some(a) => Some(a.resolve(self.markers, time_offset).map_err(|err| {
+                    Some(a) => Some(a.resolve(local, time_offset).map_err(|err| {
                         ExpandError::Time {
                             pointer: format!("{pointer}/weight"),
                             err,
@@ -504,7 +511,7 @@ impl<'a> ExpandCtx<'a> {
                 align: *align,
                 line_height: line_height.unwrap_or(1.2),
                 tracking: match tracking {
-                    Some(a) => Some(a.resolve(self.markers, time_offset).map_err(|err| {
+                    Some(a) => Some(a.resolve(local, time_offset).map_err(|err| {
                         ExpandError::Time {
                             pointer: format!("{pointer}/tracking"),
                             err,
@@ -515,11 +522,11 @@ impl<'a> ExpandCtx<'a> {
                 em_color: em_color.clone(),
                 em_font: em_font.clone(),
                 glyphs: match glyphs {
-                    Some(g) => Some(resolve_glyphs(g, self.markers, time_offset, pointer)?),
+                    Some(g) => Some(resolve_glyphs(g, local, time_offset, pointer)?),
                     None => None,
                 },
                 reveal: match reveal {
-                    Some(a) => Some(a.resolve(self.markers, time_offset).map_err(|err| {
+                    Some(a) => Some(a.resolve(local, time_offset).map_err(|err| {
                         ExpandError::Time {
                             pointer: format!("{pointer}/reveal"),
                             err,
@@ -529,7 +536,7 @@ impl<'a> ExpandCtx<'a> {
                 },
                 on_path: on_path.clone(),
                 path_offset: match path_offset {
-                    Some(a) => Some(a.resolve(self.markers, time_offset).map_err(|err| {
+                    Some(a) => Some(a.resolve(local, time_offset).map_err(|err| {
                         ExpandError::Time {
                             pointer: format!("{pointer}/path_offset"),
                             err,
@@ -538,7 +545,7 @@ impl<'a> ExpandCtx<'a> {
                     None => None,
                 },
                 number: match number {
-                    Some(a) => Some(a.resolve(self.markers, time_offset).map_err(|err| {
+                    Some(a) => Some(a.resolve(local, time_offset).map_err(|err| {
                         ExpandError::Time {
                             pointer: format!("{pointer}/number"),
                             err,
@@ -550,7 +557,7 @@ impl<'a> ExpandCtx<'a> {
                 prefix: prefix.clone(),
                 suffix: suffix.clone(),
                 scramble: match scramble {
-                    Some(a) => Some(a.resolve(self.markers, time_offset).map_err(|err| {
+                    Some(a) => Some(a.resolve(local, time_offset).map_err(|err| {
                         ExpandError::Time {
                             pointer: format!("{pointer}/scramble"),
                             err,
@@ -827,7 +834,7 @@ fn substitute_node(
     })
 }
 
-fn substitute_value(val: &mut Value, vars: &BTreeMap<String, Value>) {
+pub(crate) fn substitute_value(val: &mut Value, vars: &BTreeMap<String, Value>) {
     match val {
         Value::String(s) => {
             let trimmed = s.trim();

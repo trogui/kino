@@ -1,7 +1,9 @@
 use crate::curve::{Ease, ResolvedAnim};
 use crate::expand::resolve_scene;
 use crate::layout::{apply_transform_to_box, compute_layout, strip_text_markup, LayoutMap, RectBox};
-use crate::scene::{FillSpec, ResolvedContent, ResolvedNode, ResolvedScene, Scene};
+use crate::scene::{
+    FillSpec, ResolvedContent, ResolvedEffect, ResolvedNode, ResolvedScene, Scene, StrokeSpec,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -91,6 +93,10 @@ pub fn check_scene(scene: &Scene) -> CheckReport {
             return build_report(diagnostics, false);
         }
     };
+
+    for (idx, track) in resolved.audio.iter().enumerate() {
+        lint_audio(track, idx, &mut diagnostics);
+    }
 
     let layout = compute_layout(&resolved);
     let bg_rgb = resolved.canvas.background.as_ref().and_then(fill_primary_rgb);
@@ -202,6 +208,9 @@ fn lint_node(
             lint_anim_vec2(a, &format!("{}/transform/translate", node.pointer), &node.id, out);
         }
     }
+
+    lint_keyframe_windows(node, out);
+    lint_placeholders(node, out);
 
     let rect = layout.boxes.get(&node.id).copied();
     let sample_times = sample_window_times(node.time_in, node.time_out, scene.canvas.duration);
@@ -428,6 +437,278 @@ fn lint_ease(ease: &Ease, pointer: &str, node_id: &str, t: f64, out: &mut Vec<Di
             }
         }
         _ => {}
+    }
+}
+
+fn lint_audio(track: &crate::scene::ResolvedAudioTrack, idx: usize, out: &mut Vec<Diagnostic>) {
+    let pointer = format!("/audio/{idx}");
+    if track.src.trim().is_empty() {
+        out.push(Diagnostic {
+            severity: Severity::Error,
+            code: "invalid_audio_window".to_string(),
+            message: format!("audio track `{}` has an empty `src`", track.id),
+            json_pointer: format!("{pointer}/src"),
+            node_id: Some(track.id.clone()),
+            time: Some(track.time_in),
+            fix_hint: Some("Set `src` to the path of an audio file, or remove the track.".to_string()),
+        });
+    }
+    if has_placeholder(&track.src) {
+        out.push(Diagnostic {
+            severity: Severity::Error,
+            code: "unresolved_placeholder".to_string(),
+            message: format!(
+                "audio track `{}` `src` still contains a placeholder: `{}`",
+                track.id, track.src
+            ),
+            json_pointer: format!("{pointer}/src"),
+            node_id: Some(track.id.clone()),
+            time: Some(track.time_in),
+            fix_hint: Some("Define the key in top-level `vars` or fix the placeholder name.".to_string()),
+        });
+    }
+    if let Some(d) = track.duration {
+        if d <= 0.0 {
+            out.push(Diagnostic {
+                severity: Severity::Error,
+                code: "invalid_audio_window".to_string(),
+                message: format!(
+                    "audio track `{}` has duration {:.3}s starting at {:.3}s",
+                    track.id, d, track.time_in
+                ),
+                json_pointer: pointer,
+                node_id: Some(track.id.clone()),
+                time: Some(track.time_in),
+                fix_hint: Some(
+                    "Make `out` later than `in`, and keep `in` before `canvas.duration`.".to_string(),
+                ),
+            });
+        }
+    }
+}
+
+fn key_span<T>(anim: &ResolvedAnim<T>) -> Option<(f64, f64)> {
+    match anim {
+        ResolvedAnim::Keys(keys) if keys.len() >= 2 => {
+            let first = keys.iter().map(|k| k.t).fold(f64::INFINITY, f64::min);
+            let last = keys.iter().map(|k| k.t).fold(f64::NEG_INFINITY, f64::max);
+            Some((first, last))
+        }
+        _ => None,
+    }
+}
+
+fn lint_keyframe_windows(node: &ResolvedNode, out: &mut Vec<Diagnostic>) {
+    if node.time_in >= node.time_out {
+        return;
+    }
+    let mut spans: Vec<(String, Option<(f64, f64)>)> = Vec::new();
+    spans.push(("opacity".to_string(), key_span(&node.opacity)));
+    if let Some(tr) = &node.transform {
+        if let Some(a) = &tr.translate {
+            spans.push(("transform/translate".to_string(), key_span(a)));
+        }
+        if let Some(a) = &tr.scale {
+            spans.push(("transform/scale".to_string(), key_span(a)));
+        }
+        if let Some(a) = &tr.rotation {
+            spans.push(("transform/rotation".to_string(), key_span(a)));
+        }
+        if let Some(a) = &tr.skew {
+            spans.push(("transform/skew".to_string(), key_span(a)));
+        }
+    }
+    for (i, eff) in node.effects.iter().enumerate() {
+        match eff {
+            ResolvedEffect::Blur { radius } => {
+                spans.push((format!("effects/{i}/radius"), key_span(radius)));
+            }
+            ResolvedEffect::Aberration { amount } => {
+                spans.push((format!("effects/{i}/amount"), key_span(amount)));
+            }
+            _ => {}
+        }
+    }
+    match &node.content {
+        ResolvedContent::Path {
+            trim_start,
+            trim_end,
+            ..
+        } => {
+            if let Some(a) = trim_start {
+                spans.push(("trim_start".to_string(), key_span(a)));
+            }
+            if let Some(a) = trim_end {
+                spans.push(("trim_end".to_string(), key_span(a)));
+            }
+        }
+        ResolvedContent::Text {
+            weight,
+            tracking,
+            glyphs,
+            reveal,
+            path_offset,
+            number,
+            scramble,
+            ..
+        } => {
+            for (name, a) in [
+                ("weight", weight),
+                ("tracking", tracking),
+                ("reveal", reveal),
+                ("path_offset", path_offset),
+                ("number", number),
+                ("scramble", scramble),
+            ] {
+                if let Some(a) = a {
+                    spans.push((name.to_string(), key_span(a)));
+                }
+            }
+            if let Some(g) = glyphs {
+                if let Some(a) = &g.offset {
+                    spans.push(("glyphs/offset".to_string(), key_span(a)));
+                }
+                if let Some(a) = &g.opacity {
+                    spans.push(("glyphs/opacity".to_string(), key_span(a)));
+                }
+                if let Some(a) = &g.rotation {
+                    spans.push(("glyphs/rotation".to_string(), key_span(a)));
+                }
+            }
+        }
+        _ => {}
+    }
+
+    let eps = 1e-9;
+    for (prop, span) in spans {
+        let Some((first, last)) = span else { continue };
+        let (when, time) = if last <= node.time_in + eps {
+            ("ends before", last)
+        } else if first >= node.time_out - eps {
+            ("starts after", first)
+        } else {
+            continue;
+        };
+        out.push(Diagnostic {
+            severity: Severity::Warning,
+            code: "keyframe_outside_window".to_string(),
+            message: format!(
+                "`{prop}` keyframes on `{}` span [{first:.3}s, {last:.3}s] and {when} the node window [{:.3}s, {:.3}s]",
+                node.id, node.time_in, node.time_out
+            ),
+            json_pointer: format!("{}/{prop}", node.pointer),
+            node_id: Some(node.id.clone()),
+            time: Some(time),
+            fix_hint: Some(format!(
+                "Use times relative to the node, e.g. `\"t\": \"@in\"`, `\"t\": \"@in + {:.2}s\"` or `\"t\": \"@out - 0.2s\"`.",
+                (last - first).abs().max(0.1)
+            )),
+        });
+    }
+}
+
+fn has_placeholder(s: &str) -> bool {
+    s.find("{{")
+        .map(|i| s[i + 2..].contains("}}"))
+        .unwrap_or(false)
+}
+
+fn fill_strings(fill: &FillSpec) -> Vec<&str> {
+    match fill {
+        FillSpec::Color(c) => vec![c.as_str()],
+        FillSpec::Gradient(g) => g.stops.iter().map(|s| s.color.as_str()).collect(),
+    }
+}
+
+fn lint_placeholders(node: &ResolvedNode, out: &mut Vec<Diagnostic>) {
+    let mut fields: Vec<(&str, &str)> = Vec::new();
+    let stroke_of = |s: &Option<StrokeSpec>| s.as_ref().map(|s| s.color.clone());
+    let mut owned: Vec<(&str, String)> = Vec::new();
+    match &node.content {
+        ResolvedContent::Group { fill, stroke, .. }
+        | ResolvedContent::Rect { fill, stroke, .. }
+        | ResolvedContent::Ellipse { fill, stroke } => {
+            if let Some(f) = fill {
+                for c in fill_strings(f) {
+                    fields.push(("fill", c));
+                }
+            }
+            if let Some(c) = stroke_of(stroke) {
+                owned.push(("stroke", c));
+            }
+        }
+        ResolvedContent::Path {
+            d, fill, stroke, ..
+        } => {
+            fields.push(("d", d));
+            if let Some(f) = fill {
+                fields.push(("fill", f));
+            }
+            if let Some(c) = stroke_of(stroke) {
+                owned.push(("stroke", c));
+            }
+        }
+        ResolvedContent::Text {
+            text,
+            font,
+            color,
+            em_color,
+            em_font,
+            on_path,
+            prefix,
+            suffix,
+            ..
+        } => {
+            fields.push(("text", text));
+            fields.push(("color", color));
+            for (name, v) in [
+                ("font", font),
+                ("em_color", em_color),
+                ("em_font", em_font),
+                ("on_path", on_path),
+                ("prefix", prefix),
+                ("suffix", suffix),
+            ] {
+                if let Some(v) = v {
+                    fields.push((name, v));
+                }
+            }
+        }
+        ResolvedContent::Image { src, .. } | ResolvedContent::Video { src, .. } => {
+            fields.push(("src", src));
+        }
+        ResolvedContent::Gpu { .. } => {}
+    }
+    for eff in &node.effects {
+        match eff {
+            ResolvedEffect::DropShadow { color, .. } => fields.push(("effects", color)),
+            ResolvedEffect::Vignette { inner, outer } => {
+                fields.push(("effects", inner));
+                fields.push(("effects", outer));
+            }
+            _ => {}
+        }
+    }
+    let owned_refs = owned.iter().map(|(n, v)| (*n, v.as_str()));
+    let mut reported = HashSet::new();
+    for (name, value) in fields.into_iter().chain(owned_refs) {
+        if !has_placeholder(value) || !reported.insert(name) {
+            continue;
+        }
+        out.push(Diagnostic {
+            severity: Severity::Error,
+            code: "unresolved_placeholder".to_string(),
+            message: format!(
+                "`{name}` on `{}` still contains a placeholder after expansion: `{value}`",
+                node.id
+            ),
+            json_pointer: format!("{}/{name}", node.pointer),
+            node_id: Some(node.id.clone()),
+            time: Some(node.time_in),
+            fix_hint: Some(
+                "Define the key in top-level `vars`, in `use.vars`, or in the `repeat` item, or fix the placeholder name.".to_string(),
+            ),
+        });
     }
 }
 

@@ -17,9 +17,39 @@ pub struct Scene {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audio: Vec<AudioTrack>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub vars: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub defs: BTreeMap<String, Value>,
     #[serde(default)]
     pub nodes: Vec<Node>,
+}
+
+pub fn parse_scene(raw: &str) -> Result<Scene, serde_json::Error> {
+    let mut doc: Value = serde_json::from_str(raw)?;
+    let vars_value = doc.as_object_mut().and_then(|obj| obj.remove("vars"));
+    if let Some(Value::Object(map)) = &vars_value {
+        let mut vars: BTreeMap<String, Value> =
+            map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        for _ in 0..4 {
+            let snapshot = vars.clone();
+            let mut changed = false;
+            for (key, val) in vars.iter_mut() {
+                let mut scoped = snapshot.clone();
+                scoped.remove(key);
+                let before = val.clone();
+                crate::expand::substitute_value(val, &scoped);
+                changed |= *val != before;
+            }
+            if !changed {
+                break;
+            }
+        }
+        crate::expand::substitute_value(&mut doc, &vars);
+    }
+    if let (Some(obj), Some(v)) = (doc.as_object_mut(), vars_value) {
+        obj.insert("vars".to_string(), v);
+    }
+    serde_json::from_value(doc)
 }
 
 fn default_version() -> String {

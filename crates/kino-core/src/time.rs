@@ -56,6 +56,13 @@ impl MarkerTable {
         }
     }
 
+    pub fn with_local_markers(&self, time_in: f64, time_out: f64) -> Self {
+        let mut resolved = self.resolved.clone();
+        resolved.insert("in".to_string(), time_in);
+        resolved.insert("out".to_string(), time_out);
+        Self { resolved }
+    }
+
     pub fn eval_shifted(&self, spec: &TimeSpec, delta: f64) -> Result<f64, TimeError> {
         Ok(self.eval(spec)? + delta)
     }
