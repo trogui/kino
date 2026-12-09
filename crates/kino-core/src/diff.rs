@@ -302,12 +302,71 @@ fn value_change<T: Serialize>(label: &str, old: &T, new: &T) -> String {
 }
 
 fn compact(v: &Value) -> String {
-    let s = match v {
-        Value::String(s) => s.clone(),
+    let s = format_value(v);
+    truncate(&s, 220)
+}
+
+fn fmt_num(n: f64) -> String {
+    let rounded = (n * 1000.0).round() / 1000.0;
+    if (rounded - rounded.round()).abs() < 1e-6 {
+        format!("{}", rounded.round() as i64)
+    } else {
+        let s = format!("{rounded:.3}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+fn format_value(v: &Value) -> String {
+    match v {
         Value::Null => "none".to_string(),
-        other => other.to_string(),
-    };
-    truncate(&s, 80)
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.as_f64().map(fmt_num).unwrap_or_else(|| n.to_string()),
+        Value::String(s) => s.clone(),
+        Value::Array(arr) => {
+            let parts: Vec<String> = arr.iter().map(format_value).collect();
+            format!("[{}]", parts.join(","))
+        }
+        Value::Object(map) => {
+            if map.len() == 1 {
+                if let Some(sv) = map.get("Static") {
+                    return format_value(sv);
+                }
+                if let Some(Value::Array(keys)) = map.get("Keys") {
+                    let parts: Vec<String> = keys
+                        .iter()
+                        .map(|k| {
+                            let t = k.get("t").and_then(Value::as_f64).map(fmt_num).unwrap_or_default();
+                            let val = k.get("v").map(format_value).unwrap_or_default();
+                            let ease = k.get("ease").map(format_ease).unwrap_or_default();
+                            if ease.is_empty() || ease == "linear" {
+                                format!("{t}s:{val}")
+                            } else {
+                                format!("{t}s:{val}({ease})")
+                            }
+                        })
+                        .collect();
+                    return format!("[{}]", parts.join(", "));
+                }
+            }
+            let parts: Vec<String> = map
+                .iter()
+                .filter(|(_, val)| !val.is_null())
+                .map(|(k, val)| format!("{k}:{}", format_value(val)))
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+    }
+}
+
+fn format_ease(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Object(map) if map.len() == 1 => {
+            let (k, val) = map.iter().next().unwrap();
+            format!("{k}:{}", format_value(val))
+        }
+        other => format_value(other),
+    }
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -395,5 +454,45 @@ mod tests {
         assert_eq!(report.timing_cascades, 0);
         assert_eq!(report.modified.len(), 1);
         assert!(report.modified[0].changes[0].starts_with("timing"));
+    }
+
+    #[test]
+    fn formats_camera_zoom_and_floats_without_truncation_or_noise() {
+        let a = scene(
+            r#"{
+              "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 10.0 },
+              "camera": {
+                "zoom": [
+                  { "t": 0.0, "v": 1.0, "ease": "hold" },
+                  { "t": 2.5, "v": 1.0, "ease": "whip" },
+                  { "t": 3.0, "v": 1.035, "ease": "heavy_settle" },
+                  { "t": 7.6, "v": 1.0, "ease": "in_out_sine" },
+                  { "t": 10.0, "v": 1.0 }
+                ]
+              },
+              "nodes": []
+            }"#,
+        );
+        let b = scene(
+            r#"{
+              "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 10.0 },
+              "camera": {
+                "zoom": [
+                  { "t": 0.0, "v": 1.0, "ease": "hold" },
+                  { "t": 2.5, "v": 1.0, "ease": "whip" },
+                  { "t": 3.0, "v": 1.035, "ease": "heavy_settle" },
+                  { "t": 7.0, "v": 1.0, "ease": "in_out_sine" },
+                  { "t": 10.0, "v": 1.06 }
+                ]
+              },
+              "nodes": []
+            }"#,
+        );
+        let report = diff_scenes(&a, &b);
+        assert_eq!(report.camera_changes.len(), 1);
+        let line = &report.camera_changes[0];
+        assert!(line.contains("7s:1(in_out_sine)"), "got: {line}");
+        assert!(line.contains("10s:1.06"), "got: {line}");
+        assert_eq!(fmt_num(6.239999999999999), "6.24");
     }
 }

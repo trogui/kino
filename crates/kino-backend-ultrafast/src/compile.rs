@@ -1,5 +1,5 @@
 use kino_core::curve::{Ease, NamedEase, ResolvedAnim, ResolvedKeyframe};
-use kino_core::layout::{compute_layout, LayoutMap, RectBox};
+use kino_core::layout::{compute_layout, strip_text_markup, LayoutMap, RectBox};
 use kino_core::scene::{
     BlendMode, FillSpec, GradientKind, GradientSpec, ImageFit, MaskMode, ResolvedContent,
     ResolvedEffect, ResolvedNode, ResolvedScene, StrokeSpec, TextAlign,
@@ -395,7 +395,8 @@ impl<'a> Compiler<'a> {
                     }
                 }
                 if let Some(rev) = reveal {
-                    params.insert("reveal".to_string(), anim_f64_to_uf(rev));
+                    let glyph_count = strip_text_markup(text).chars().count().max(1) as f64;
+                    params.insert("reveal".to_string(), anim_reveal_to_uf(rev, glyph_count));
                 }
                 if let Some(p) = on_path {
                     params.insert("on_path".to_string(), json!(p));
@@ -1112,6 +1113,30 @@ fn anim_vec2_axis_shifted_to_uf(anim: &ResolvedAnim<[f64; 2]>, axis: usize, base
     }
 }
 
+fn anim_reveal_to_uf(anim: &ResolvedAnim<f64>, glyph_count: f64) -> Value {
+    let normalized = match anim {
+        ResolvedAnim::Static(v) => *v >= 0.0 && *v <= 1.0,
+        ResolvedAnim::Keys(ks) => !ks.is_empty() && ks.iter().all(|k| k.v >= 0.0 && k.v <= 1.0),
+    };
+    if !normalized {
+        return anim_f64_to_uf(anim);
+    }
+    match anim {
+        ResolvedAnim::Static(v) => json!(v * glyph_count),
+        ResolvedAnim::Keys(keys) => {
+            let scaled: Vec<ResolvedKeyframe<f64>> = keys
+                .iter()
+                .map(|k| ResolvedKeyframe {
+                    t: k.t,
+                    v: k.v * glyph_count,
+                    ease: k.ease.clone(),
+                })
+                .collect();
+            json!({ "keys": expand_stepped_f64(&scaled) })
+        }
+    }
+}
+
 fn anim_vec2_axis_scaled_to_uf(anim: &ResolvedAnim<[f64; 2]>, axis: usize, base: f64) -> Value {
     match anim {
         ResolvedAnim::Static(v) => json!((base * v[axis]).max(2.0)),
@@ -1126,5 +1151,42 @@ fn anim_vec2_axis_scaled_to_uf(anim: &ResolvedAnim<[f64; 2]>, axis: usize, base:
                 .collect();
             json!({ "keys": expand_stepped_f64(&scalar) })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kino_core::{parse_scene, resolve_scene};
+
+    #[test]
+    fn normalized_reveal_scales_to_visible_glyph_count() {
+        let raw = r#"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 4.0 },
+          "nodes": [
+            {
+              "id": "outro",
+              "type": "text",
+              "text": "*Todavía nos escucha.*",
+              "size": 48,
+              "reveal": [
+                { "t": 1.0, "v": 0.0, "ease": "linear" },
+                { "t": 2.0, "v": 1.0 }
+              ]
+            }
+          ]
+        }"#;
+        let scene = parse_scene(raw).unwrap();
+        let resolved = resolve_scene(&scene).unwrap();
+        let uf = compile_to_ultrafast(&resolved);
+        let text_node = uf["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|n| n["op"] == "text")
+            .unwrap();
+        let keys = text_node["params"]["reveal"]["keys"].as_array().unwrap();
+        assert_eq!(keys[0]["v"][0].as_f64().unwrap(), 0.0);
+        assert_eq!(keys[1]["v"][0].as_f64().unwrap(), 20.0);
     }
 }
