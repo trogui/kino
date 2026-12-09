@@ -135,7 +135,7 @@ enum Commands {
 pub(crate) fn load_scene(path: &Path) -> Result<Scene> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("failed to read {}", path.display()))?;
-    let scene: Scene = serde_json::from_str(&text)
+    let scene = kino_core::parse_scene(&text)
         .with_context(|| format!("failed to parse kino scene {}", path.display()))?;
     Ok(scene)
 }
@@ -384,11 +384,17 @@ fn main() -> Result<()> {
                 if report.canvas_changed {
                     println!("canvas: changed");
                 }
+                for c in &report.camera_changes {
+                    println!("camera: {c}");
+                }
                 if report.audio_changed {
                     println!("audio: changed");
                 }
                 for m in &report.markers_changed {
                     println!("marker: {m}");
+                }
+                if report.timing_cascades > 0 {
+                    println!("timing: {} node(s) shifted with marker change", report.timing_cascades);
                 }
                 for a in &report.added {
                     println!("+ {a}");
