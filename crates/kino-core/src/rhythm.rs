@@ -1,6 +1,6 @@
-use crate::curve::ResolvedAnim;
-use crate::layout::compute_layout;
-use crate::scene::{ResolvedContent, ResolvedNode, ResolvedScene};
+use crate::curve::{Ease, ResolvedAnim};
+use crate::layout::{compute_layout, RectBox};
+use crate::scene::{FillSpec, ResolvedContent, ResolvedNode, ResolvedScene};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -11,19 +11,42 @@ pub struct EnergyBucket {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlashViolation {
+    pub window_start: f64,
+    pub window_end: f64,
+    pub flash_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RhythmReport {
     pub duration: f64,
+    pub fps: f64,
+    pub sampled_frames: usize,
     pub animated_segments: usize,
     pub peak_energy: f64,
     pub mean_energy: f64,
     pub dynamic_range: f64,
     pub rest_ratio: f64,
+    pub crest_factor: f64,
+    pub energy_concentration_20pct: f64,
+    pub longest_hold_s: f64,
+    pub camera_mean_energy: f64,
+    pub camera_peak_energy: f64,
+    pub cut_count: usize,
+    pub ease_family_entropy: f64,
+    pub ease_families: BTreeMap<String, usize>,
+    pub duration_spread_p90_p10: f64,
     pub dominant_ease: Option<String>,
     pub dominant_ease_share: f64,
     pub dominant_duration_ms: Option<u64>,
     pub dominant_duration_share: f64,
     pub centered_share: f64,
     pub slide_syndrome_risk: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arc_declared: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arc_match: Option<f64>,
+    pub wcag_flash_violations: Vec<FlashViolation>,
     pub energy_curve: Vec<EnergyBucket>,
     pub notes: Vec<String>,
 }
@@ -31,104 +54,300 @@ pub struct RhythmReport {
 pub fn analyze_rhythm(scene: &ResolvedScene) -> RhythmReport {
     let layout = compute_layout(scene);
     let duration = scene.canvas.duration.max(0.1);
-    let buckets = 24usize;
-    let dt = duration / buckets as f64;
-    let eps = (dt * 0.25).clamp(0.01, 0.05);
+    let fps = scene.canvas.fps.clamp(1.0, 120.0);
+    let dt = 1.0 / fps;
+    let total_frames = ((duration * fps).ceil() as usize).max(2);
+    let canvas_area = ((scene.canvas.width as f64) * (scene.canvas.height as f64)).max(1.0);
 
-    let mut raw_energies = Vec::with_capacity(buckets);
-    for i in 0..buckets {
-        let t = (i as f64 + 0.5) * dt;
-        let e = scene_motion_energy(scene, t, eps);
-        raw_energies.push((t, e));
+    let mut content_series = vec![0.0_f64; total_frames];
+    let mut camera_series = vec![0.0_f64; total_frames];
+    let mut flash_events: Vec<f64> = Vec::new();
+    let mut cut_count = 0usize;
+
+    let mut leaves: Vec<(&ResolvedNode, f64)> = Vec::new();
+    collect_weighted_nodes(&scene.nodes, &layout.boxes, canvas_area, &mut leaves);
+
+    for (node, w) in &leaves {
+        if *w <= 1e-6 {
+            continue;
+        }
+        let f_in = (node.time_in * fps).round() as isize;
+        if f_in > 0 && (f_in as usize) < total_frames {
+            let alpha = node.opacity.eval(node.time_in + dt * 0.5).clamp(0.0, 1.0);
+            if alpha > 0.05 {
+                content_series[f_in as usize] += w * alpha * 1.4;
+                cut_count += 1;
+            }
+        }
+        let f_out = (node.time_out * fps).round() as isize;
+        if f_out > 0 && (f_out as usize) < total_frames {
+            let alpha = node.opacity.eval((node.time_out - dt * 0.5).max(0.0)).clamp(0.0, 1.0);
+            if alpha > 0.05 {
+                content_series[f_out as usize] += w * alpha * 1.4;
+                cut_count += 1;
+            }
+        }
     }
 
-    let peak_raw = raw_energies
-        .iter()
-        .map(|(_, e)| *e)
-        .fold(0.0_f64, f64::max);
+    let mut prev_luma_flash: Vec<f64> = vec![0.0; leaves.len()];
+    let mut prev_flash_dir: Vec<i8> = vec![0; leaves.len()];
+
+    for frame in 0..total_frames {
+        let t = frame as f64 * dt;
+        let t_prev = (t - dt).max(0.0);
+
+        if let Some(cam) = &scene.camera {
+            let mut ce = 0.0;
+            if let Some(p) = &cam.pan {
+                let a = p.eval(t_prev);
+                let b = p.eval(t);
+                ce += (b[0] - a[0]).hypot(b[1] - a[1]) / dt * 0.012;
+            }
+            if let Some(z) = &cam.zoom {
+                ce += (z.eval(t) - z.eval(t_prev)).abs() / dt * 4.0;
+            }
+            if let Some(r) = &cam.rotation {
+                ce += (r.eval(t) - r.eval(t_prev)).abs() / dt * 0.2;
+            }
+            camera_series[frame] = ce;
+        }
+
+        let mut e_frame = 0.0;
+        for (idx, (node, w)) in leaves.iter().enumerate() {
+            if *w <= 1e-6 {
+                continue;
+            }
+            let active_now = t >= node.time_in && t <= node.time_out;
+            let active_prev = frame > 0 && t_prev >= node.time_in && t_prev <= node.time_out;
+            let alpha_now = if active_now {
+                node.opacity.eval(t).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+
+            if *w >= 0.5 {
+                let luma = node_surface_luma(node) * alpha_now;
+                if frame > 0 {
+                    let dl = luma - prev_luma_flash[idx];
+                    if dl.abs() >= 0.25 {
+                        let dir = if dl > 0.0 { 1 } else { -1 };
+                        if prev_flash_dir[idx] != 0 && prev_flash_dir[idx] != dir {
+                            flash_events.push(t);
+                        }
+                        prev_flash_dir[idx] = dir;
+                    }
+                }
+                prev_luma_flash[idx] = luma;
+            }
+
+            if !active_now && !active_prev {
+                continue;
+            }
+            if frame == 0 {
+                continue;
+            }
+
+            let ne = node_frame_delta_energy(node, t_prev, t, dt, *w, alpha_now);
+            e_frame += ne;
+        }
+        content_series[frame] += e_frame;
+    }
+
+    let wcag_flash_violations = detect_wcag_flashes(&flash_events);
+
+    let peak_raw = content_series.iter().copied().fold(0.0_f64, f64::max);
     let norm = if peak_raw > 1e-6 { peak_raw } else { 1.0 };
+    let norm_series: Vec<f64> = content_series.iter().map(|e| e / norm).collect();
 
-    let energy_curve: Vec<EnergyBucket> = raw_energies
+    let buckets = 24usize;
+    let mut energy_curve = Vec::with_capacity(buckets);
+    for b in 0..buckets {
+        let start = b * total_frames / buckets;
+        let end = ((b + 1) * total_frames / buckets).max(start + 1).min(total_frames);
+        let peak_b = norm_series[start..end]
+            .iter()
+            .copied()
+            .fold(0.0_f64, f64::max);
+        let t_mid = (b as f64 + 0.5) * (duration / buckets as f64);
+        energy_curve.push(EnergyBucket {
+            t: round2(t_mid),
+            energy: round3(peak_b),
+        });
+    }
+
+    let mean_energy = norm_series.iter().sum::<f64>() / norm_series.len() as f64;
+    let min_energy = norm_series.iter().copied().fold(f64::INFINITY, f64::min);
+    let peak_energy = norm_series.iter().copied().fold(0.0_f64, f64::max);
+    let dynamic_range = (peak_energy - min_energy.min(peak_energy)).max(0.0);
+
+    let rest_thresh = 0.08;
+    let rest_frames = norm_series.iter().filter(|&&e| e < rest_thresh).count();
+    let rest_ratio = rest_frames as f64 / total_frames as f64;
+
+    let mut cur_hold = 0usize;
+    let mut max_hold = 0usize;
+    for &e in &norm_series {
+        if e < rest_thresh {
+            cur_hold += 1;
+            max_hold = max_hold.max(cur_hold);
+        } else {
+            cur_hold = 0;
+        }
+    }
+    let longest_hold_s = max_hold as f64 * dt;
+
+    let mut active_sorted: Vec<f64> = norm_series
         .iter()
-        .map(|(t, e)| EnergyBucket {
-            t: (*t * 100.0).round() / 100.0,
-            energy: ((*e / norm) * 1000.0).round() / 1000.0,
-        })
+        .copied()
+        .filter(|&e| e > 0.01)
         .collect();
-
-    let mean_energy = if energy_curve.is_empty() {
+    active_sorted.sort_by(|a, b| a.total_cmp(b));
+    let crest_factor = if active_sorted.is_empty() {
         0.0
     } else {
-        energy_curve.iter().map(|b| b.energy).sum::<f64>() / energy_curve.len() as f64
+        let p95 = percentile(&active_sorted, 0.95);
+        let med = percentile(&active_sorted, 0.50).max(1e-4);
+        p95 / med
     };
-    let min_energy = energy_curve
-        .iter()
-        .map(|b| b.energy)
-        .fold(f64::INFINITY, f64::min);
-    let peak_energy = energy_curve
-        .iter()
-        .map(|b| b.energy)
-        .fold(0.0_f64, f64::max);
-    let dynamic_range = (peak_energy - min_energy.min(peak_energy)).max(0.0);
-    let rest_count = energy_curve.iter().filter(|b| b.energy < 0.12).count();
-    let rest_ratio = rest_count as f64 / buckets as f64;
+
+    let sum_energy: f64 = norm_series.iter().sum();
+    let energy_concentration_20pct = if sum_energy > 1e-6 {
+        let mut desc = norm_series.clone();
+        desc.sort_by(|a, b| b.total_cmp(a));
+        let top_k = ((total_frames as f64 * 0.20).ceil() as usize).max(1);
+        desc.iter().take(top_k).sum::<f64>() / sum_energy
+    } else {
+        0.0
+    };
+
+    let camera_peak_energy = camera_series.iter().copied().fold(0.0_f64, f64::max);
+    let camera_mean_energy = camera_series.iter().sum::<f64>() / total_frames as f64;
 
     let mut ease_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut ease_families: BTreeMap<String, usize> = BTreeMap::new();
     let mut dur_counts: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut raw_durs_ms: Vec<f64> = Vec::new();
     let mut total_segments = 0usize;
 
     if let Some(cam) = &scene.camera {
         if let Some(p) = &cam.pan {
-            collect_vec2_segments(p, &mut ease_counts, &mut dur_counts, &mut total_segments);
+            collect_vec2_segments(
+                p,
+                &mut ease_counts,
+                &mut ease_families,
+                &mut dur_counts,
+                &mut raw_durs_ms,
+                &mut total_segments,
+            );
         }
         if let Some(z) = &cam.zoom {
-            collect_f64_segments(z, &mut ease_counts, &mut dur_counts, &mut total_segments);
+            collect_f64_segments(
+                z,
+                &mut ease_counts,
+                &mut ease_families,
+                &mut dur_counts,
+                &mut raw_durs_ms,
+                &mut total_segments,
+            );
         }
         if let Some(r) = &cam.rotation {
-            collect_f64_segments(r, &mut ease_counts, &mut dur_counts, &mut total_segments);
+            collect_f64_segments(
+                r,
+                &mut ease_counts,
+                &mut ease_families,
+                &mut dur_counts,
+                &mut raw_durs_ms,
+                &mut total_segments,
+            );
         }
     }
 
     for n in &scene.nodes {
-        collect_node_segments(n, &mut ease_counts, &mut dur_counts, &mut total_segments);
+        collect_node_segments(
+            n,
+            &mut ease_counts,
+            &mut ease_families,
+            &mut dur_counts,
+            &mut raw_durs_ms,
+            &mut total_segments,
+        );
     }
 
     let (dominant_ease, dominant_ease_share) = if total_segments > 0 {
-        let (k, c) = ease_counts
-            .into_iter()
-            .max_by_key(|(_, c)| *c)
-            .unwrap();
+        let (k, c) = ease_counts.into_iter().max_by_key(|(_, c)| *c).unwrap();
         (Some(k), c as f64 / total_segments as f64)
     } else {
         (None, 0.0)
     };
 
     let (dominant_duration_ms, dominant_duration_share) = if total_segments > 0 {
-        let (k, c) = dur_counts
-            .into_iter()
-            .max_by_key(|(_, c)| *c)
-            .unwrap();
+        let (k, c) = dur_counts.into_iter().max_by_key(|(_, c)| *c).unwrap();
         (Some(k), c as f64 / total_segments as f64)
     } else {
         (None, 0.0)
     };
 
-    let canvas_cx = scene.canvas.width as f64 * 0.5;
-    let center_tol = scene.canvas.width as f64 * 0.08;
-    let mut leaf_count = 0usize;
-    let mut centered_count = 0usize;
-    for n in &scene.nodes {
-        count_centered_leaves(n, &layout.boxes, canvas_cx, center_tol, &mut leaf_count, &mut centered_count);
-    }
-    let centered_share = if leaf_count > 0 {
-        centered_count as f64 / leaf_count as f64
+    let ease_family_entropy = if total_segments > 0 {
+        let total_f = total_segments as f64;
+        ease_families
+            .values()
+            .filter(|&&c| c > 0)
+            .map(|&c| {
+                let p = c as f64 / total_f;
+                -p * p.log2()
+            })
+            .sum()
     } else {
         0.0
     };
 
+    raw_durs_ms.sort_by(|a, b| a.total_cmp(b));
+    let duration_spread_p90_p10 = if raw_durs_ms.len() >= 2 {
+        let p90 = percentile(&raw_durs_ms, 0.90);
+        let p10 = percentile(&raw_durs_ms, 0.10).max(1.0);
+        p90 / p10
+    } else {
+        1.0
+    };
+
+    let canvas_cx = scene.canvas.width as f64 * 0.5;
+    let center_tol = scene.canvas.width as f64 * 0.08;
+    let mut weight_sum = 0.0;
+    let mut centered_weight = 0.0;
+    for (n, w) in &leaves {
+        if let Some(b) = layout.boxes.get(&n.id) {
+            if b.width > 1.0 && b.height > 1.0 && *w > 0.0 {
+                weight_sum += *w;
+                if (b.center()[0] - canvas_cx).abs() <= center_tol {
+                    centered_weight += *w;
+                }
+            }
+        }
+    }
+    let centered_share = if weight_sum > 1e-6 {
+        centered_weight / weight_sum
+    } else {
+        0.0
+    };
+
+    let arc_declared = scene
+        .meta
+        .as_ref()
+        .and_then(|m| m.treatment.as_ref())
+        .and_then(|t| t.arc.clone());
+    let arc_match = arc_declared
+        .as_deref()
+        .map(|arc| score_arc_match(arc, &energy_curve));
+
     let mut notes = Vec::new();
-    if total_segments == 0 {
-        notes.push("Scene has no animated keyframes (static frame).".to_string());
+    if !wcag_flash_violations.is_empty() {
+        notes.push(format!(
+            "WCAG 2.3.1 flash violation: {} 1-second window(s) exceed 3 high-contrast flashes.",
+            wcag_flash_violations.len()
+        ));
+    }
+    if total_segments == 0 && cut_count == 0 {
+        notes.push("Scene has no animated keyframes or cuts (static frame).".to_string());
     } else {
         if dominant_ease_share > 0.75 {
             if let Some(ref e) = dominant_ease {
@@ -147,15 +366,23 @@ pub fn analyze_rhythm(scene: &ResolvedScene) -> RhythmReport {
             }
         }
         if rest_ratio < 0.15 {
-            notes.push("Low breathing room (<15% rest buckets); add holds so viewers can register key beats.".to_string());
+            notes.push("Low breathing room (<15% rest frames); add holds so viewers can register key beats.".to_string());
         }
-        if dynamic_range < 0.35 && total_segments >= 3 {
-            notes.push("Flat energy curve; introduce sharper contrast between bursts and stillness.".to_string());
+        if crest_factor > 0.0 && crest_factor < 1.6 && total_segments >= 3 {
+            notes.push("Low crest factor (<1.6): energy is overly uniform; sharpen accents against quiet holds.".to_string());
+        }
+        if let (Some(arc), Some(score)) = (&arc_declared, arc_match) {
+            if score < 0.45 {
+                notes.push(format!(
+                    "Energy profile weakly matches declared treatment arc `{arc}` (score {:.2}).",
+                    score
+                ));
+            }
         }
     }
 
     let slide_syndrome_risk = if centered_share >= 0.75 && dominant_ease_share >= 0.7 {
-        notes.push("High slide-syndrome signal: most elements sit on the center axis with uniform motion.".to_string());
+        notes.push("High slide-syndrome signal: most perceptual mass sits on the center axis with uniform motion.".to_string());
         "high"
     } else if centered_share >= 0.65 {
         notes.push("Moderate center-axis bias; consider asymmetric staging or edge-bleeding framing.".to_string());
@@ -166,83 +393,134 @@ pub fn analyze_rhythm(scene: &ResolvedScene) -> RhythmReport {
 
     RhythmReport {
         duration,
+        fps,
+        sampled_frames: total_frames,
         animated_segments: total_segments,
-        peak_energy: (peak_energy * 1000.0).round() / 1000.0,
-        mean_energy: (mean_energy * 1000.0).round() / 1000.0,
-        dynamic_range: (dynamic_range * 1000.0).round() / 1000.0,
-        rest_ratio: (rest_ratio * 1000.0).round() / 1000.0,
+        peak_energy: round3(peak_energy),
+        mean_energy: round3(mean_energy),
+        dynamic_range: round3(dynamic_range),
+        rest_ratio: round3(rest_ratio),
+        crest_factor: round3(crest_factor),
+        energy_concentration_20pct: round3(energy_concentration_20pct),
+        longest_hold_s: round3(longest_hold_s),
+        camera_mean_energy: round3(camera_mean_energy),
+        camera_peak_energy: round3(camera_peak_energy),
+        cut_count,
+        ease_family_entropy: round3(ease_family_entropy),
+        ease_families,
+        duration_spread_p90_p10: round3(duration_spread_p90_p10),
         dominant_ease,
-        dominant_ease_share: (dominant_ease_share * 1000.0).round() / 1000.0,
+        dominant_ease_share: round3(dominant_ease_share),
         dominant_duration_ms,
-        dominant_duration_share: (dominant_duration_share * 1000.0).round() / 1000.0,
-        centered_share: (centered_share * 1000.0).round() / 1000.0,
+        dominant_duration_share: round3(dominant_duration_share),
+        centered_share: round3(centered_share),
         slide_syndrome_risk: slide_syndrome_risk.to_string(),
+        arc_declared,
+        arc_match: arc_match.map(round3),
+        wcag_flash_violations,
         energy_curve,
         notes,
     }
 }
 
-fn scene_motion_energy(scene: &ResolvedScene, t: f64, eps: f64) -> f64 {
-    let mut energy = 0.0;
-    if let Some(cam) = &scene.camera {
-        if let Some(p) = &cam.pan {
-            let a = p.eval(t - eps);
-            let b = p.eval(t + eps);
-            energy += ((b[0] - a[0]).hypot(b[1] - a[1]) / (2.0 * eps)) * 0.015;
-        }
-        if let Some(z) = &cam.zoom {
-            energy += ((z.eval(t + eps) - z.eval(t - eps)).abs() / (2.0 * eps)) * 4.0;
-        }
-        if let Some(r) = &cam.rotation {
-            energy += ((r.eval(t + eps) - r.eval(t - eps)).abs() / (2.0 * eps)) * 0.2;
-        }
+pub fn sample_energy_bins(scene: &ResolvedScene, bins: usize) -> Vec<f64> {
+    let report = analyze_rhythm(scene);
+    if bins == report.energy_curve.len() {
+        return report.energy_curve.into_iter().map(|b| b.energy).collect();
     }
-    for n in &scene.nodes {
-        energy += node_motion_energy(n, t, eps);
+    let src: Vec<f64> = report.energy_curve.into_iter().map(|b| b.energy).collect();
+    if src.is_empty() || bins == 0 {
+        return vec![0.0; bins];
     }
-    energy
+    (0..bins)
+        .map(|i| {
+            let pos = i as f64 * (src.len().saturating_sub(1) as f64) / (bins.saturating_sub(1).max(1) as f64);
+            let lo = pos.floor() as usize;
+            let hi = (lo + 1).min(src.len() - 1);
+            let frac = pos - lo as f64;
+            round3(src[lo] * (1.0 - frac) + src[hi] * frac)
+        })
+        .collect()
 }
 
-fn node_motion_energy(node: &ResolvedNode, t: f64, eps: f64) -> f64 {
-    if t < node.time_in - eps || t > node.time_out + eps {
-        return 0.0;
+fn collect_weighted_nodes<'a>(
+    nodes: &'a [ResolvedNode],
+    boxes: &BTreeMap<String, RectBox>,
+    canvas_area: f64,
+    out: &mut Vec<(&'a ResolvedNode, f64)>,
+) {
+    for n in nodes {
+        let area = boxes
+            .get(&n.id)
+            .map(|b| (b.width * b.height).max(0.0))
+            .unwrap_or(0.0);
+        let w = (area / canvas_area).clamp(0.0, 1.0).sqrt();
+        match &n.content {
+            ResolvedContent::Group { children, fill, glass, .. } => {
+                if fill.is_some() || glass.is_some() || n.transform.is_some() || matches!(n.opacity, ResolvedAnim::Keys(_)) {
+                    out.push((n, w));
+                }
+                collect_weighted_nodes(children, boxes, canvas_area, out);
+            }
+            _ => {
+                out.push((n, w));
+            }
+        }
     }
-    let mut energy = 0.0;
-    let op_d = (node.opacity.eval(t + eps) - node.opacity.eval(t - eps)).abs() / (2.0 * eps);
-    energy += op_d * 0.8;
+}
 
+fn node_frame_delta_energy(
+    node: &ResolvedNode,
+    t0: f64,
+    t1: f64,
+    dt: f64,
+    w: f64,
+    alpha: f64,
+) -> f64 {
+    let mut e = 0.0;
+    let op_d = (node.opacity.eval(t1) - node.opacity.eval(t0)).abs();
+    e += w * (op_d / dt) * 0.9;
+    if is_step_jump_f64(&node.opacity, t0, t1) && op_d > 0.05 {
+        e += w * op_d * 1.2;
+    }
+
+    let vis_w = w * alpha.max(0.15);
     if let Some(tr) = &node.transform {
-        if let Some(tr_xy) = &tr.translate {
-            let a = tr_xy.eval(t - eps);
-            let b = tr_xy.eval(t + eps);
-            energy += ((b[0] - a[0]).hypot(b[1] - a[1]) / (2.0 * eps)) * 0.01;
+        if let Some(a) = &tr.translate {
+            let p0 = a.eval(t0);
+            let p1 = a.eval(t1);
+            let d = (p1[0] - p0[0]).hypot(p1[1] - p0[1]);
+            e += vis_w * (d / dt) * 0.012;
+            if is_step_jump_vec2(a, t0, t1) && d > 1.0 {
+                e += vis_w * (d * 0.008);
+            }
         }
-        if let Some(sc) = &tr.scale {
-            let a = sc.eval(t - eps);
-            let b = sc.eval(t + eps);
-            energy += ((b[0] - a[0]).hypot(b[1] - a[1]) / (2.0 * eps)) * 2.5;
+        if let Some(a) = &tr.scale {
+            let s0 = a.eval(t0);
+            let s1 = a.eval(t1);
+            let d = (s1[0] - s0[0]).hypot(s1[1] - s0[1]);
+            e += vis_w * (d / dt) * 2.4;
+            if is_step_jump_vec2(a, t0, t1) && d > 0.02 {
+                e += vis_w * d * 1.5;
+            }
         }
-        if let Some(rot) = &tr.rotation {
-            energy += ((rot.eval(t + eps) - rot.eval(t - eps)).abs() / (2.0 * eps)) * 0.08;
+        if let Some(a) = &tr.rotation {
+            let d = (a.eval(t1) - a.eval(t0)).abs();
+            e += vis_w * (d / dt) * 0.08;
         }
     }
 
     if let Some(mask) = &node.mask {
-        energy += node_motion_energy(&mask.node, t, eps);
+        e += node_frame_delta_energy(&mask.node, t0, t1, dt, w, alpha);
     }
 
     match &node.content {
-        ResolvedContent::Group { children, .. } => {
-            for c in children {
-                energy += node_motion_energy(c, t, eps);
-            }
-        }
         ResolvedContent::Path { trim_start, trim_end, .. } => {
             if let Some(a) = trim_start {
-                energy += ((a.eval(t + eps) - a.eval(t - eps)).abs() / (2.0 * eps)) * 1.5;
+                e += vis_w * ((a.eval(t1) - a.eval(t0)).abs() / dt) * 1.6;
             }
             if let Some(a) = trim_end {
-                energy += ((a.eval(t + eps) - a.eval(t - eps)).abs() / (2.0 * eps)) * 1.5;
+                e += vis_w * ((a.eval(t1) - a.eval(t0)).abs() / dt) * 1.6;
             }
         }
         ResolvedContent::Text {
@@ -250,71 +528,210 @@ fn node_motion_energy(node: &ResolvedNode, t: f64, eps: f64) -> f64 {
             path_offset,
             number,
             scramble,
+            reveal,
             glyphs,
             ..
         } => {
             if let Some(a) = weight {
-                energy += ((a.eval(t + eps) - a.eval(t - eps)).abs() / (2.0 * eps)) * 0.004;
+                e += vis_w * ((a.eval(t1) - a.eval(t0)).abs() / dt) * 0.004;
             }
             if let Some(a) = path_offset {
-                energy += ((a.eval(t + eps) - a.eval(t - eps)).abs() / (2.0 * eps)) * 0.01;
+                e += vis_w * ((a.eval(t1) - a.eval(t0)).abs() / dt) * 0.01;
             }
             if let Some(a) = number {
-                energy += ((a.eval(t + eps) - a.eval(t - eps)).abs() / (2.0 * eps)).min(100.0) * 0.02;
+                e += vis_w * ((a.eval(t1) - a.eval(t0)).abs() / dt).min(100.0) * 0.02;
             }
             if let Some(a) = scramble {
-                energy += ((a.eval(t + eps) - a.eval(t - eps)).abs() / (2.0 * eps)) * 1.2;
+                e += vis_w * ((a.eval(t1) - a.eval(t0)).abs() / dt) * 1.2;
+            }
+            if let Some(a) = reveal {
+                e += vis_w * ((a.eval(t1) - a.eval(t0)).abs() / dt) * 1.4;
             }
             if let Some(g) = glyphs {
                 if let Some(off) = &g.offset {
-                    let a = off.eval(t - eps);
-                    let b = off.eval(t + eps);
-                    energy += ((b[0] - a[0]).hypot(b[1] - a[1]) / (2.0 * eps)) * 0.012;
+                    let p0 = off.eval(t0);
+                    let p1 = off.eval(t1);
+                    e += vis_w * ((p1[0] - p0[0]).hypot(p1[1] - p0[1]) / dt) * 0.012;
                 }
             }
         }
         _ => {}
     }
 
-    energy
+    e
+}
+
+fn is_step_jump_f64(anim: &ResolvedAnim<f64>, t0: f64, t1: f64) -> bool {
+    if let ResolvedAnim::Keys(keys) = anim {
+        for w in keys.windows(2) {
+            if t1 >= w[0].t && t0 <= w[1].t && w[0].ease.is_stepped() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_step_jump_vec2(anim: &ResolvedAnim<[f64; 2]>, t0: f64, t1: f64) -> bool {
+    if let ResolvedAnim::Keys(keys) = anim {
+        for w in keys.windows(2) {
+            if t1 >= w[0].t && t0 <= w[1].t && w[0].ease.is_stepped() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn node_surface_luma(node: &ResolvedNode) -> f64 {
+    let color = match &node.content {
+        ResolvedContent::Rect { fill, .. }
+        | ResolvedContent::Ellipse { fill, .. }
+        | ResolvedContent::Group { fill, .. } => match fill {
+            Some(FillSpec::Color(c)) => Some(c.as_str()),
+            Some(FillSpec::Gradient(g)) => g.stops.first().map(|s| s.color.as_str()),
+            None => None,
+        },
+        ResolvedContent::Text { color, .. } => Some(color.as_str()),
+        ResolvedContent::Path { fill, .. } => fill.as_deref(),
+        _ => None,
+    };
+    let Some(hex) = color else {
+        return 0.5;
+    };
+    let Some([r, g, b]) = crate::check::parse_hex_rgb(hex) else {
+        return 0.5;
+    };
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+fn detect_wcag_flashes(events: &[f64]) -> Vec<FlashViolation> {
+    if events.len() <= 3 {
+        return Vec::new();
+    }
+    let mut sorted = events.to_vec();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let mut violations = Vec::new();
+    let mut i = 0usize;
+    while i < sorted.len() {
+        let start = sorted[i];
+        let mut j = i;
+        while j < sorted.len() && sorted[j] <= start + 1.0 + 1e-6 {
+            j += 1;
+        }
+        let count = j - i;
+        if count > 3 {
+            violations.push(FlashViolation {
+                window_start: round2(start),
+                window_end: round2(start + 1.0),
+                flash_count: count,
+            });
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    violations
+}
+
+fn score_arc_match(arc: &str, curve: &[EnergyBucket]) -> f64 {
+    if curve.is_empty() {
+        return 0.0;
+    }
+    let n = curve.len();
+    let target: Vec<f64> = (0..n)
+        .map(|i| {
+            let u = i as f64 / (n.saturating_sub(1).max(1) as f64);
+            match arc.to_ascii_lowercase().as_str() {
+                "crescendo" | "build" => u,
+                "decrescendo" | "settle" => 1.0 - u,
+                "peak_hold" | "front_loaded" => {
+                    if u < 0.35 {
+                        1.0
+                    } else {
+                        0.15
+                    }
+                }
+                "bookend" => {
+                    if u < 0.25 || u > 0.75 {
+                        0.9
+                    } else {
+                        0.2
+                    }
+                }
+                "pulse" | "staccato" => {
+                    if i % 3 == 0 {
+                        0.9
+                    } else {
+                        0.15
+                    }
+                }
+                "calm" | "still" => 0.2,
+                _ => (std::f64::consts::PI * u).sin(),
+            }
+        })
+        .collect();
+
+    let diff_sum: f64 = curve
+        .iter()
+        .zip(target.iter())
+        .map(|(b, t)| (b.energy - t).abs())
+        .sum();
+    (1.0 - diff_sum / n as f64).clamp(0.0, 1.0)
 }
 
 fn collect_node_segments(
     node: &ResolvedNode,
     ease_counts: &mut BTreeMap<String, usize>,
+    ease_families: &mut BTreeMap<String, usize>,
     dur_counts: &mut BTreeMap<u64, usize>,
+    raw_durs: &mut Vec<f64>,
     total: &mut usize,
 ) {
-    collect_f64_segments(&node.opacity, ease_counts, dur_counts, total);
+    collect_f64_segments(
+        &node.opacity,
+        ease_counts,
+        ease_families,
+        dur_counts,
+        raw_durs,
+        total,
+    );
     if let Some(tr) = &node.transform {
         if let Some(a) = &tr.translate {
-            collect_vec2_segments(a, ease_counts, dur_counts, total);
+            collect_vec2_segments(a, ease_counts, ease_families, dur_counts, raw_durs, total);
         }
         if let Some(a) = &tr.scale {
-            collect_vec2_segments(a, ease_counts, dur_counts, total);
+            collect_vec2_segments(a, ease_counts, ease_families, dur_counts, raw_durs, total);
         }
         if let Some(a) = &tr.rotation {
-            collect_f64_segments(a, ease_counts, dur_counts, total);
+            collect_f64_segments(a, ease_counts, ease_families, dur_counts, raw_durs, total);
         }
         if let Some(a) = &tr.skew {
-            collect_f64_segments(a, ease_counts, dur_counts, total);
+            collect_f64_segments(a, ease_counts, ease_families, dur_counts, raw_durs, total);
         }
     }
     if let Some(mask) = &node.mask {
-        collect_node_segments(&mask.node, ease_counts, dur_counts, total);
+        collect_node_segments(
+            &mask.node,
+            ease_counts,
+            ease_families,
+            dur_counts,
+            raw_durs,
+            total,
+        );
     }
     match &node.content {
         ResolvedContent::Group { children, .. } => {
             for c in children {
-                collect_node_segments(c, ease_counts, dur_counts, total);
+                collect_node_segments(c, ease_counts, ease_families, dur_counts, raw_durs, total);
             }
         }
         ResolvedContent::Path { trim_start, trim_end, .. } => {
             if let Some(a) = trim_start {
-                collect_f64_segments(a, ease_counts, dur_counts, total);
+                collect_f64_segments(a, ease_counts, ease_families, dur_counts, raw_durs, total);
             }
             if let Some(a) = trim_end {
-                collect_f64_segments(a, ease_counts, dur_counts, total);
+                collect_f64_segments(a, ease_counts, ease_families, dur_counts, raw_durs, total);
             }
         }
         ResolvedContent::Text {
@@ -329,18 +746,46 @@ fn collect_node_segments(
         } => {
             for opt in [weight, tracking, reveal, path_offset, number, scramble] {
                 if let Some(a) = opt {
-                    collect_f64_segments(a, ease_counts, dur_counts, total);
+                    collect_f64_segments(
+                        a,
+                        ease_counts,
+                        ease_families,
+                        dur_counts,
+                        raw_durs,
+                        total,
+                    );
                 }
             }
             if let Some(g) = glyphs {
                 if let Some(a) = &g.offset {
-                    collect_vec2_segments(a, ease_counts, dur_counts, total);
+                    collect_vec2_segments(
+                        a,
+                        ease_counts,
+                        ease_families,
+                        dur_counts,
+                        raw_durs,
+                        total,
+                    );
                 }
                 if let Some(a) = &g.opacity {
-                    collect_f64_segments(a, ease_counts, dur_counts, total);
+                    collect_f64_segments(
+                        a,
+                        ease_counts,
+                        ease_families,
+                        dur_counts,
+                        raw_durs,
+                        total,
+                    );
                 }
                 if let Some(a) = &g.rotation {
-                    collect_f64_segments(a, ease_counts, dur_counts, total);
+                    collect_f64_segments(
+                        a,
+                        ease_counts,
+                        ease_families,
+                        dur_counts,
+                        raw_durs,
+                        total,
+                    );
                 }
             }
         }
@@ -348,18 +793,43 @@ fn collect_node_segments(
     }
 }
 
+fn record_segment(
+    ease: &Ease,
+    dt: f64,
+    ease_counts: &mut BTreeMap<String, usize>,
+    ease_families: &mut BTreeMap<String, usize>,
+    dur_counts: &mut BTreeMap<u64, usize>,
+    raw_durs: &mut Vec<f64>,
+    total: &mut usize,
+) {
+    let raw_ms = (dt.max(0.0) * 1000.0).max(1.0);
+    let dur_ms = (raw_ms / 50.0).round() as u64 * 50;
+    *ease_counts.entry(ease.label()).or_insert(0) += 1;
+    *ease_families.entry(ease.family().to_string()).or_insert(0) += 1;
+    *dur_counts.entry(dur_ms).or_insert(0) += 1;
+    raw_durs.push(raw_ms);
+    *total += 1;
+}
+
 fn collect_f64_segments(
     anim: &ResolvedAnim<f64>,
     ease_counts: &mut BTreeMap<String, usize>,
+    ease_families: &mut BTreeMap<String, usize>,
     dur_counts: &mut BTreeMap<u64, usize>,
+    raw_durs: &mut Vec<f64>,
     total: &mut usize,
 ) {
     if let ResolvedAnim::Keys(keys) = anim {
         for w in keys.windows(2) {
-            let dur_ms = (((w[1].t - w[0].t).max(0.0) * 1000.0) / 50.0).round() as u64 * 50;
-            *ease_counts.entry(w[0].ease.label()).or_insert(0) += 1;
-            *dur_counts.entry(dur_ms).or_insert(0) += 1;
-            *total += 1;
+            record_segment(
+                &w[0].ease,
+                w[1].t - w[0].t,
+                ease_counts,
+                ease_families,
+                dur_counts,
+                raw_durs,
+                total,
+            );
         }
     }
 }
@@ -367,42 +837,38 @@ fn collect_f64_segments(
 fn collect_vec2_segments(
     anim: &ResolvedAnim<[f64; 2]>,
     ease_counts: &mut BTreeMap<String, usize>,
+    ease_families: &mut BTreeMap<String, usize>,
     dur_counts: &mut BTreeMap<u64, usize>,
+    raw_durs: &mut Vec<f64>,
     total: &mut usize,
 ) {
     if let ResolvedAnim::Keys(keys) = anim {
         for w in keys.windows(2) {
-            let dur_ms = (((w[1].t - w[0].t).max(0.0) * 1000.0) / 50.0).round() as u64 * 50;
-            *ease_counts.entry(w[0].ease.label()).or_insert(0) += 1;
-            *dur_counts.entry(dur_ms).or_insert(0) += 1;
-            *total += 1;
+            record_segment(
+                &w[0].ease,
+                w[1].t - w[0].t,
+                ease_counts,
+                ease_families,
+                dur_counts,
+                raw_durs,
+                total,
+            );
         }
     }
 }
 
-fn count_centered_leaves(
-    node: &ResolvedNode,
-    boxes: &BTreeMap<String, crate::layout::RectBox>,
-    canvas_cx: f64,
-    tol: f64,
-    total: &mut usize,
-    centered: &mut usize,
-) {
-    match &node.content {
-        ResolvedContent::Group { children, .. } => {
-            for c in children {
-                count_centered_leaves(c, boxes, canvas_cx, tol, total, centered);
-            }
-        }
-        _ => {
-            if let Some(b) = boxes.get(&node.id) {
-                if b.width > 1.0 && b.height > 1.0 {
-                    *total += 1;
-                    if (b.center()[0] - canvas_cx).abs() <= tol {
-                        *centered += 1;
-                    }
-                }
-            }
-        }
+fn percentile(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
     }
+    let idx = ((sorted.len() - 1) as f64 * p.clamp(0.0, 1.0)).round() as usize;
+    sorted[idx.min(sorted.len() - 1)]
+}
+
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+fn round3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
 }

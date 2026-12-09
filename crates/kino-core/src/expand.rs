@@ -66,6 +66,7 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
 
     Ok(ResolvedScene {
         version: scene.version.clone(),
+        meta: scene.meta.clone(),
         canvas: scene.canvas.clone(),
         markers: markers.values().clone(),
         camera,

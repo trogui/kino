@@ -1,12 +1,24 @@
 use crate::{eval_cli_time, load_scene, parent_dir};
 use anyhow::{anyhow, Context, Result};
 use kino_backend_ultrafast::UltrafastBackend;
-use kino_core::{resolve_scene, Backend, FrameOptions};
+use kino_core::{
+    fingerprint_distance, fingerprint_scene, resolve_scene, structural_distance, Backend,
+    FrameOptions, SceneFingerprint,
+};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairDistance {
+    pub a: String,
+    pub b: String,
+    pub distance: f64,
+    pub structural_distance: f64,
+    pub color_variant_warning: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompareResult {
@@ -15,6 +27,10 @@ pub struct CompareResult {
     pub width: u32,
     pub height: u32,
     pub elapsed_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub distances: Vec<PairDistance>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 pub fn render_compare(
@@ -22,6 +38,7 @@ pub fn render_compare(
     at_raw: &str,
     size: &str,
     out_path: &Path,
+    compute_distance: bool,
 ) -> Result<CompareResult> {
     if scene_paths.len() < 2 {
         return Err(anyhow!(
@@ -40,6 +57,7 @@ pub fn render_compare(
         .as_nanos();
 
     let mut decoded: Vec<(u32, u32, Vec<u8>)> = Vec::with_capacity(scene_paths.len());
+    let mut fingerprints: Vec<(String, SceneFingerprint)> = Vec::new();
     let mut temp_files = Vec::new();
 
     for (idx, path) in scene_paths.iter().enumerate() {
@@ -48,6 +66,13 @@ pub fn render_compare(
             .with_context(|| format!("--at for {}", path.display()))?;
         let resolved = resolve_scene(&scene)
             .map_err(|e| anyhow!("{}: {e}", path.display()))?;
+        if compute_distance {
+            let label = path
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.display().to_string());
+            fingerprints.push((label, fingerprint_scene(&resolved)));
+        }
         let base_dir = parent_dir(path);
 
         let cw = scene.canvas.width.max(1) as f64;
@@ -122,13 +147,120 @@ pub fn render_compare(
     let mut writer = encoder.write_header()?;
     writer.write_image_data(&canvas)?;
 
+    let (distances, warnings) = compute_pair_distances(&fingerprints);
+
     Ok(CompareResult {
         output: out_path.display().to_string(),
         count: decoded.len(),
         width: total_w,
         height: total_h,
         elapsed_ms: started.elapsed().as_millis() as u64,
+        distances,
+        warnings,
     })
+}
+
+pub fn compute_pair_distances(
+    fingerprints: &[(String, SceneFingerprint)],
+) -> (Vec<PairDistance>, Vec<String>) {
+    let mut distances = Vec::new();
+    let mut warnings = Vec::new();
+    for i in 0..fingerprints.len() {
+        for j in (i + 1)..fingerprints.len() {
+            let (a_name, a_fp) = &fingerprints[i];
+            let (b_name, b_fp) = &fingerprints[j];
+            let d = fingerprint_distance(a_fp, b_fp);
+            let sd = structural_distance(a_fp, b_fp);
+            let color_variant_warning = sd < 0.15 || d < 0.22;
+            if color_variant_warning {
+                warnings.push(format!(
+                    "{a_name} vs {b_name}: structural_distance={sd:.3}, distance={d:.3} — likely a color variant rather than a distinct direction"
+                ));
+            }
+            distances.push(PairDistance {
+                a: a_name.clone(),
+                b: b_name.clone(),
+                distance: (d * 1000.0).round() / 1000.0,
+                structural_distance: (sd * 1000.0).round() / 1000.0,
+                color_variant_warning,
+            });
+        }
+    }
+    (distances, warnings)
+}
+
+pub fn convert_to_greyscale_thumb(path: &Path, target_w: u32, target_h: u32) -> Result<()> {
+    let (src_w, src_h, rgba) = decode_rgba(path)?;
+    let grey = build_greyscale_thumb(&rgba, src_w, src_h, target_w, target_h);
+    let file = File::create(path)
+        .with_context(|| format!("failed to overwrite thumbnail {}", path.display()))?;
+    let mut encoder = png::Encoder::new(BufWriter::new(file), target_w, target_h);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&grey)?;
+    Ok(())
+}
+
+pub fn build_greyscale_thumb(
+    rgba: &[u8],
+    src_w: u32,
+    src_h: u32,
+    target_w: u32,
+    target_h: u32,
+) -> Vec<u8> {
+    let tw = target_w.max(1);
+    let th = target_h.max(1);
+    let sw = src_w.max(1) as f64;
+    let sh = src_h.max(1) as f64;
+    let scale = (tw as f64 / sw).min(th as f64 / sh);
+    let fit_w = ((sw * scale).round() as u32).clamp(1, tw);
+    let fit_h = ((sh * scale).round() as u32).clamp(1, th);
+    let x_off = (tw - fit_w) / 2;
+    let y_off = (th - fit_h) / 2;
+
+    let mut out = vec![18u8; (tw as usize) * (th as usize)];
+    for dy in 0..fit_h {
+        let sy0 = ((dy as f64) * sh / fit_h as f64).floor() as u32;
+        let sy1 = (((dy + 1) as f64) * sh / fit_h as f64).ceil() as u32;
+        let sy0 = sy0.min(src_h.saturating_sub(1));
+        let sy1 = sy1.max(sy0 + 1).min(src_h);
+        for dx in 0..fit_w {
+            let sx0 = ((dx as f64) * sw / fit_w as f64).floor() as u32;
+            let sx1 = (((dx + 1) as f64) * sw / fit_w as f64).ceil() as u32;
+            let sx0 = sx0.min(src_w.saturating_sub(1));
+            let sx1 = sx1.max(sx0 + 1).min(src_w);
+
+            let mut sum = 0.0_f64;
+            let mut count = 0u32;
+            for sy in sy0..sy1 {
+                for sx in sx0..sx1 {
+                    let idx = ((sy as usize) * (src_w as usize) + (sx as usize)) * 4;
+                    let r = rgba[idx] as f64;
+                    let g = rgba[idx + 1] as f64;
+                    let b = rgba[idx + 2] as f64;
+                    sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    count += 1;
+                }
+            }
+            let lum = if count > 0 {
+                (sum / count as f64).round().clamp(0.0, 255.0) as u8
+            } else {
+                0
+            };
+            out[((y_off + dy) as usize) * (tw as usize) + (x_off + dx) as usize] = lum;
+        }
+    }
+    out
+}
+
+pub fn thumb_render_size(canvas_w: u32, canvas_h: u32) -> String {
+    let cw = canvas_w.max(1) as f64;
+    let ch = canvas_h.max(1) as f64;
+    let scale = (320.0 / cw).min(180.0 / ch);
+    let w = (((cw * scale) / 2.0).round() as u32 * 2).max(32);
+    let h = (((ch * scale) / 2.0).round() as u32 * 2).max(32);
+    format!("{w}x{h}")
 }
 
 fn parse_target_height(size: &str) -> Option<u32> {
@@ -167,7 +299,7 @@ fn decode_rgba(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_target_height;
+    use super::*;
 
     #[test]
     fn parses_sizes() {
@@ -178,5 +310,21 @@ mod tests {
         assert_eq!(parse_target_height("foo"), None);
         assert_eq!(parse_target_height("axb"), None);
         assert_eq!(parse_target_height("0"), None);
+    }
+
+    #[test]
+    fn greyscale_thumb_produces_exact_160x90() {
+        let mut rgba = vec![0u8; 320 * 180 * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px[0] = 200;
+            px[1] = 100;
+            px[2] = 50;
+            px[3] = 255;
+        }
+        let grey = build_greyscale_thumb(&rgba, 320, 180, 160, 90);
+        assert_eq!(grey.len(), 160 * 90);
+        let expected = (0.2126_f64 * 200.0 + 0.7152 * 100.0 + 0.0722 * 50.0).round() as u8;
+        assert_eq!(grey[0], expected);
+        assert_eq!(grey[grey.len() - 1], expected);
     }
 }

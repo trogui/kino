@@ -42,9 +42,12 @@ pub enum NamedEase {
     OutBounce,
     Spring,
     Whip,
+    WhipIn,
     Snappy,
+    SnapOvershoot,
     HeavySettle,
     OnTwos,
+    OnThrees,
 }
 
 impl Ease {
@@ -63,11 +66,70 @@ impl Ease {
         }
     }
 
+    pub fn family(&self) -> &'static str {
+        match self {
+            Ease::Named(n) => match n {
+                NamedEase::Linear => "linear",
+                NamedEase::Hold | NamedEase::OnTwos | NamedEase::OnThrees => "stepped",
+                NamedEase::InQuad
+                | NamedEase::OutQuad
+                | NamedEase::InOutQuad
+                | NamedEase::InCubic
+                | NamedEase::OutCubic
+                | NamedEase::InOutCubic
+                | NamedEase::InSine
+                | NamedEase::OutSine
+                | NamedEase::InOutSine => "smooth",
+                NamedEase::InExpo
+                | NamedEase::OutExpo
+                | NamedEase::InOutExpo
+                | NamedEase::Whip
+                | NamedEase::WhipIn
+                | NamedEase::Snappy
+                | NamedEase::HeavySettle => "punch",
+                NamedEase::InBack
+                | NamedEase::OutBack
+                | NamedEase::InOutBack
+                | NamedEase::OutElastic
+                | NamedEase::OutBounce
+                | NamedEase::Spring
+                | NamedEase::SnapOvershoot => "elastic",
+            },
+            Ease::Bezier { bezier } => {
+                if bezier[1] > 1.0 || bezier[3] > 1.0 || bezier[1] < 0.0 || bezier[3] < 0.0 {
+                    "elastic"
+                } else if bezier[0] >= 0.7 || bezier[2] <= 0.25 {
+                    "punch"
+                } else {
+                    "smooth"
+                }
+            }
+            Ease::Spring { .. } => "elastic",
+            Ease::Steps { .. } => "stepped",
+        }
+    }
+
+    pub fn global_cadence_hz(&self) -> Option<f64> {
+        match self {
+            Ease::Named(NamedEase::OnTwos) => Some(12.0),
+            Ease::Named(NamedEase::OnThrees) => Some(8.0),
+            _ => None,
+        }
+    }
+
+    pub fn is_stepped(&self) -> bool {
+        matches!(
+            self,
+            Ease::Named(NamedEase::Hold | NamedEase::OnTwos | NamedEase::OnThrees)
+                | Ease::Steps { .. }
+        )
+    }
+
     pub fn apply(&self, u: f64) -> f64 {
         let u = u.clamp(0.0, 1.0);
         match self {
             Ease::Named(n) => match n {
-                NamedEase::Linear => u,
+                NamedEase::Linear | NamedEase::OnTwos | NamedEase::OnThrees => u,
                 NamedEase::Hold => {
                     if u < 1.0 {
                         0.0
@@ -149,17 +211,33 @@ impl Ease {
                     }
                 }
                 NamedEase::OutBounce => bounce_out(u),
-                NamedEase::Spring => damped_spring(u, 0.45, 2.0),
+                NamedEase::Spring => damped_spring(u, 0.72, 2.0),
                 NamedEase::Whip => cubic_bezier(u, 0.85, 0.0, 0.15, 1.0),
+                NamedEase::WhipIn => cubic_bezier(u, 0.7, 0.0, 0.84, 0.0),
                 NamedEase::Snappy => cubic_bezier(u, 0.16, 1.0, 0.3, 1.0),
-                NamedEase::HeavySettle => cubic_bezier(u, 0.08, 0.96, 0.22, 1.0),
-                NamedEase::OnTwos => stepped(u, 6),
+                NamedEase::SnapOvershoot => cubic_bezier(u, 0.2, 0.8, 0.2, 1.15),
+                NamedEase::HeavySettle => cubic_bezier(u, 0.45, 0.0, 0.0, 1.0),
             },
             Ease::Bezier { bezier } => cubic_bezier(u, bezier[0], bezier[1], bezier[2], bezier[3]),
             Ease::Spring { spring } => damped_spring(u, spring[0], spring[1]),
             Ease::Steps { steps } => stepped(u, (*steps).max(1)),
         }
     }
+}
+
+fn eval_segment_u(t: f64, t0: f64, t1: f64, ease: &Ease) -> f64 {
+    let span = t1 - t0;
+    if span <= 1e-9 {
+        return 1.0;
+    }
+    if let Some(hz) = ease.global_cadence_hz() {
+        if t >= t1 - 1e-9 {
+            return 1.0;
+        }
+        let t_quant = ((t * hz).floor() / hz).clamp(t0, t1);
+        return ((t_quant - t0) / span).clamp(0.0, 1.0);
+    }
+    ease.apply((t - t0) / span)
 }
 
 fn stepped(u: f64, steps: u32) -> f64 {
@@ -213,7 +291,13 @@ fn damped_spring(u: f64, zeta: f64, cycles: f64) -> f64 {
     }
 }
 
-fn cubic_bezier(x: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
+pub fn cubic_bezier(x: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
     let sample = |t: f64, a1: f64, a2: f64| -> f64 {
         let u = 1.0 - t;
         3.0 * u * u * t * a1 + 3.0 * u * t * t * a2 + t * t * t
@@ -223,9 +307,11 @@ fn cubic_bezier(x: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
         3.0 * u * u * a1 + 6.0 * u * t * (a2 - a1) + 3.0 * t * t * (1.0 - a2)
     };
     let mut t = x;
+    let mut converged = false;
     for _ in 0..8 {
         let err = sample(t, x1, x2) - x;
         if err.abs() < 1e-6 {
+            converged = true;
             break;
         }
         let d = slope(t, x1, x2);
@@ -233,6 +319,23 @@ fn cubic_bezier(x: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
             break;
         }
         t = (t - err / d).clamp(0.0, 1.0);
+    }
+    if !converged {
+        let mut lo = 0.0;
+        let mut hi = 1.0;
+        t = x;
+        for _ in 0..24 {
+            let err = sample(t, x1, x2) - x;
+            if err.abs() < 1e-7 {
+                break;
+            }
+            if err < 0.0 {
+                lo = t;
+            } else {
+                hi = t;
+            }
+            t = 0.5 * (lo + hi);
+        }
     }
     sample(t, y1, y2)
 }
@@ -309,11 +412,7 @@ impl ResolvedAnim<f64> {
                     let a = &w[0];
                     let b = &w[1];
                     if t <= b.t {
-                        let span = b.t - a.t;
-                        if span <= 1e-9 {
-                            return b.v;
-                        }
-                        let u = a.ease.apply((t - a.t) / span);
+                        let u = eval_segment_u(t, a.t, b.t, &a.ease);
                         return a.v + (b.v - a.v) * u;
                     }
                 }
@@ -338,11 +437,7 @@ impl ResolvedAnim<[f64; 2]> {
                     let a = &w[0];
                     let b = &w[1];
                     if t <= b.t {
-                        let span = b.t - a.t;
-                        if span <= 1e-9 {
-                            return b.v;
-                        }
-                        let u = a.ease.apply((t - a.t) / span);
+                        let u = eval_segment_u(t, a.t, b.t, &a.ease);
                         return [
                             a.v[0] + (b.v[0] - a.v[0]) * u,
                             a.v[1] + (b.v[1] - a.v[1]) * u,

@@ -1,11 +1,13 @@
-use crate::compare::render_compare;
-use crate::{eval_cli_time as eval_time, load_scene, parent_dir};
+use crate::compare::{convert_to_greyscale_thumb, render_compare, thumb_render_size};
+use crate::{default_history_path, eval_cli_time as eval_time, load_scene, parent_dir};
 use anyhow::{anyhow, Result};
 use base64::Engine;
 use kino_backend_ultrafast::UltrafastBackend;
 use kino_core::{
-    analyze_rhythm, check_scene, diff_scenes, generate_spark, inspect_scene, resolve_scene,
-    scene_schema, Backend, FrameOptions, RenderOptions, SheetOptions,
+    analyze_rhythm, analyze_slop, append_history, check_scene_with_options, diff_scenes,
+    fingerprint_scene, generate_spark_with_options, history_spark_stats, inspect_scene,
+    load_history, resolve_scene, scene_schema, strip_text_nodes, Backend, FrameOptions,
+    RenderOptions, SheetOptions, SparkOptions,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -129,18 +131,19 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": "kino_check",
-            "description": "Validate a scene file; errors and warnings with fix hints.",
+            "description": "Validate scene (+taste).",
             "inputSchema": {
                 "type": "object",
                 "required": ["scene"],
                 "properties": {
-                    "scene": { "type": "string" }
+                    "scene": { "type": "string" },
+                    "taste": { "type": "boolean" }
                 }
             }
         },
         {
             "name": "kino_inspect",
-            "description": "Node boxes and text overlaps at a time, rhythm report, or diff_with another scene.",
+            "description": "Boxes at time, rhythm, or diff_with.",
             "inputSchema": {
                 "type": "object",
                 "required": ["scene"],
@@ -155,7 +158,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "kino_preview",
-            "description": "PNG: one frame (at), contact sheet (frames), or side-by-side (compare paths).",
+            "description": "PNG frame (at/mute/thumb), sheet (frames), or compare (+distance).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -163,13 +166,16 @@ pub fn tool_definitions() -> Value {
                     "at": { "type": "string" },
                     "frames": { "type": "integer" },
                     "compare": { "type": "array", "items": { "type": "string" } },
-                    "size": { "type": "string" }
+                    "size": { "type": "string" },
+                    "mute": { "type": "boolean" },
+                    "thumb": { "type": "boolean" },
+                    "distance": { "type": "boolean" }
                 }
             }
         },
         {
             "name": "kino_render",
-            "description": "Export to MP4, MOV, WebM or GIF.",
+            "description": "Export video/GIF.",
             "inputSchema": {
                 "type": "object",
                 "required": ["scene", "out"],
@@ -185,13 +191,15 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "kino_utils",
-            "description": "schema | spark (creative constraints) | fonts (bundled faces) | beats (audio grid) | info",
+            "description": "schema|spark|fingerprint|slop|fonts|beats|info",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": { "type": "string", "enum": ["schema", "spark", "fonts", "beats", "info"] },
+                    "action": { "type": "string", "enum": ["schema", "spark", "fingerprint", "slop", "fonts", "beats", "info"] },
+                    "scene": { "type": "string" },
                     "seed": { "type": "integer" },
+                    "duration": { "type": "number" },
                     "audio": { "type": "string" }
                 }
             }
@@ -203,8 +211,10 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
     match name {
         "kino_check" => {
             let path = req_str(args, "scene")?;
+            let taste = args.get("taste").and_then(Value::as_bool).unwrap_or(false);
             let scene = load_scene(Path::new(path))?;
-            let report = check_scene(&scene);
+            let hpath = default_history_path();
+            let report = check_scene_with_options(&scene, taste, Some(&hpath));
             text_result(&serde_json::to_string_pretty(&report)?)
         }
         "kino_inspect" => {
@@ -252,12 +262,21 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                     .get("size")
                     .and_then(Value::as_str)
                     .unwrap_or("640x360");
-                let res = render_compare(&paths, at_str, size, &tmp)?;
+                let distance = args
+                    .get("distance")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let res = render_compare(&paths, at_str, size, &tmp, distance)?;
                 serde_json::to_string(&res)?
             } else {
                 let path = Path::new(req_str(args, "scene")?);
                 let scene = load_scene(path)?;
-                let resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
+                let mut resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
+                let mute = args.get("mute").and_then(Value::as_bool).unwrap_or(false);
+                let thumb = args.get("thumb").and_then(Value::as_bool).unwrap_or(false);
+                if mute {
+                    strip_text_nodes(&mut resolved);
+                }
                 let base_dir = parent_dir(path);
                 let backend = UltrafastBackend::discover();
 
@@ -276,11 +295,14 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                 } else {
                     let at_str = args.get("at").and_then(Value::as_str).unwrap_or("0");
                     let t = eval_time(at_str, &scene)?;
-                    let size = args
-                        .get("size")
-                        .and_then(Value::as_str)
-                        .unwrap_or("960x540")
-                        .to_string();
+                    let size = if thumb {
+                        thumb_render_size(scene.canvas.width, scene.canvas.height)
+                    } else {
+                        args.get("size")
+                            .and_then(Value::as_str)
+                            .unwrap_or("960x540")
+                            .to_string()
+                    };
                     let res = backend.render_frame(
                         &resolved,
                         &tmp,
@@ -291,6 +313,9 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                             base_dir,
                         },
                     )?;
+                    if thumb {
+                        convert_to_greyscale_thumb(&tmp, 160, 90)?;
+                    }
                     serde_json::to_string(&res)?
                 }
             };
@@ -328,6 +353,8 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                     base_dir,
                 },
             )?;
+            let fp = fingerprint_scene(&resolved);
+            let _ = append_history(&default_history_path(), &path.display().to_string(), &fp);
             text_result(&serde_json::to_string_pretty(&res)?)
         }
         "kino_utils" => {
@@ -344,7 +371,38 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                             .unwrap_or_default()
                             .as_secs()
                     });
-                    text_result(&serde_json::to_string_pretty(&generate_spark(seed))?)
+                    let entries = load_history(&default_history_path());
+                    let (recent_ids, history_counts) = history_spark_stats(&entries);
+                    let opts = SparkOptions {
+                        seed,
+                        duration: args.get("duration").and_then(Value::as_f64),
+                        has_asset: args
+                            .get("has_asset")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        has_audio: args
+                            .get("has_audio")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        max_cost: 5,
+                        recent_ids,
+                        history_counts,
+                    };
+                    text_result(&serde_json::to_string_pretty(&generate_spark_with_options(
+                        &opts,
+                    ))?)
+                }
+                "fingerprint" => {
+                    let path = Path::new(req_str(args, "scene")?);
+                    let scene = load_scene(path)?;
+                    let resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
+                    text_result(&serde_json::to_string_pretty(&fingerprint_scene(&resolved))?)
+                }
+                "slop" => {
+                    let path = Path::new(req_str(args, "scene")?);
+                    let scene = load_scene(path)?;
+                    let resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
+                    text_result(&serde_json::to_string_pretty(&analyze_slop(&resolved))?)
                 }
                 "beats" => {
                     let audio = req_str(args, "audio")?;
@@ -400,10 +458,19 @@ mod tests {
             .iter()
             .map(|f| f["id"].as_str().unwrap())
             .collect();
-        for id in ["ultrafast:display", "ultrafast:serif", "ultrafast:sans", "ultrafast:wide", "ultrafast:mono"] {
+        for id in [
+            "ultrafast:display",
+            "ultrafast:serif",
+            "ultrafast:sans",
+            "ultrafast:wide",
+            "ultrafast:mono",
+        ] {
             assert!(ids.contains(&id), "missing {id}");
         }
-        let display = font_catalog().into_iter().find(|f| f.id == "ultrafast:display").unwrap();
+        let display = font_catalog()
+            .into_iter()
+            .find(|f| f.id == "ultrafast:display")
+            .unwrap();
         assert_eq!(display.class, "serif");
     }
 }

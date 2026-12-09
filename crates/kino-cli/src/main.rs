@@ -3,12 +3,14 @@ mod mcp;
 
 use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
-use compare::render_compare;
+use compare::{convert_to_greyscale_thumb, render_compare, thumb_render_size};
 use kino_backend_ultrafast::{compile_to_ultrafast, UltrafastBackend};
 use kino_core::{
-    analyze_rhythm, check_scene, diff_scenes, format_scene, generate_spark, inspect_scene,
-    resolve_scene, scene_schema, Backend, FrameOptions, MarkerTable, RenderOptions, Scene,
-    Severity, SheetOptions, TimeSpec,
+    analyze_rhythm, analyze_slop, append_history, check_scene_with_options, diff_scenes,
+    fingerprint_scene, format_scene, generate_spark_with_options, history_spark_stats,
+    inspect_scene, load_history, resolve_scene, scene_schema, strip_text_nodes, Backend,
+    FrameOptions, MarkerTable, RenderOptions, Scene, Severity, SheetOptions, SparkOptions,
+    TimeSpec,
 };
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -35,6 +37,28 @@ enum Commands {
         #[arg(long)]
         seed: Option<u64>,
         #[arg(long)]
+        duration: Option<f64>,
+        #[arg(long)]
+        has_asset: bool,
+        #[arg(long)]
+        has_audio: bool,
+        #[arg(long, default_value_t = 5)]
+        max_cost: u8,
+        #[arg(long)]
+        no_history: bool,
+        #[arg(long)]
+        history: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    Fingerprint {
+        scene: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    Slop {
+        scene: PathBuf,
+        #[arg(long)]
         json: bool,
     },
     Fmt {
@@ -44,6 +68,12 @@ enum Commands {
     },
     Check {
         scene: PathBuf,
+        #[arg(long)]
+        taste: bool,
+        #[arg(long)]
+        no_history: bool,
+        #[arg(long)]
+        history: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -77,6 +107,8 @@ enum Commands {
         #[arg(short, long)]
         out: PathBuf,
         #[arg(long)]
+        distance: bool,
+        #[arg(long)]
         json: bool,
     },
     Compile {
@@ -90,10 +122,14 @@ enum Commands {
         at: String,
         #[arg(short, long)]
         out: PathBuf,
-        #[arg(long, conflicts_with = "full")]
+        #[arg(long, conflicts_with_all = ["full", "thumb"])]
         size: Option<String>,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "thumb")]
         full: bool,
+        #[arg(long)]
+        mute: bool,
+        #[arg(long)]
+        thumb: bool,
         #[arg(long)]
         alpha: bool,
         #[arg(long)]
@@ -127,9 +163,17 @@ enum Commands {
         #[arg(long)]
         alpha: bool,
         #[arg(long)]
+        no_history: bool,
+        #[arg(long)]
+        history: Option<PathBuf>,
+        #[arg(long)]
         json: bool,
     },
     Mcp,
+}
+
+pub(crate) fn default_history_path() -> PathBuf {
+    PathBuf::from(".kino/history.jsonl")
 }
 
 pub(crate) fn load_scene(path: &Path) -> Result<Scene> {
@@ -233,23 +277,106 @@ fn main() -> Result<()> {
                 println!("\nitalic: wrap words in *stars* (em_style is italic); set em_font for a second face");
             }
         }
-        Commands::Spark { seed, json } => {
+        Commands::Spark {
+            seed,
+            duration,
+            has_asset,
+            has_audio,
+            max_cost,
+            no_history,
+            history,
+            json,
+        } => {
             let s = seed.unwrap_or_else(|| {
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs()
             });
-            let spark = generate_spark(s);
+            let (recent_ids, history_counts) = if no_history {
+                Default::default()
+            } else {
+                let hpath = history.unwrap_or_else(default_history_path);
+                let entries = load_history(&hpath);
+                history_spark_stats(&entries)
+            };
+            let spark = generate_spark_with_options(&SparkOptions {
+                seed: s,
+                duration,
+                has_asset,
+                has_audio,
+                max_cost,
+                recent_ids,
+                history_counts,
+            });
             if json {
                 println!("{}", serde_json::to_string_pretty(&spark)?);
             } else {
-                println!("seed:     {}", spark.seed);
-                println!("lens:     {}", spark.lens);
-                println!("framing:  {}", spark.framing);
-                println!("rhythm:   {}", spark.rhythm);
-                println!("palette:  {}", spark.color_polarity);
-                println!("finish:   {}", spark.finish);
+                println!("seed: {}  total_cost: {}/{}", spark.seed, spark.total_cost, max_cost);
+                for c in &spark.constraints {
+                    println!("  [{}] {:<12} (cost {}) {}", c.id, c.axis, c.cost, c.title);
+                    println!("       {}", c.rule);
+                }
+            }
+        }
+        Commands::Fingerprint { scene: path, json } => {
+            let scene = load_scene(&path)?;
+            let resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
+            let fp = fingerprint_scene(&resolved);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&fp)?);
+            } else {
+                println!(
+                    "fingerprint ({}x{}, {:.1}s, polarity={})",
+                    fp.canvas[0], fp.canvas[1], fp.duration, fp.polarity
+                );
+                println!(
+                    "  bg_oklab:   L={:.3} a={:.3} b={:.3}  mean_L={:.3}",
+                    fp.background_oklab.l,
+                    fp.background_oklab.a,
+                    fp.background_oklab.b,
+                    fp.mean_luminance
+                );
+                println!("  palette:    {}", fp.palette_hex.join(", "));
+                println!(
+                    "  staging:    centroid=({:.2}, {:.2})  centered={:.0}%",
+                    fp.centroid[0],
+                    fp.centroid[1],
+                    fp.centered_share * 100.0
+                );
+                println!(
+                    "  type:       scale_ratio={:.2}  words={}  fonts=[{}]",
+                    fp.type_scale_ratio,
+                    fp.word_count,
+                    fp.font_families.join(", ")
+                );
+                println!(
+                    "  motion:     cuts={}  cam_energy={:.3}  dom_dur={}ms",
+                    fp.cut_count,
+                    fp.camera_motion,
+                    fp.dominant_duration_ms.unwrap_or(0)
+                );
+                if !fp.spark_ids.is_empty() {
+                    println!("  spark:      {}", fp.spark_ids.join(", "));
+                }
+            }
+        }
+        Commands::Slop { scene: path, json } => {
+            let scene = load_scene(&path)?;
+            let resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
+            let report = analyze_slop(&resolved);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else if report.findings.is_empty() {
+                println!("ok (0 taste findings)");
+            } else {
+                for d in &report.findings {
+                    println!("[info] {} ({}): {}", d.code, d.json_pointer, d.message);
+                    if let Some(hint) = &d.fix_hint {
+                        println!("       fix: {hint}");
+                    }
+                }
+                println!("\nsummary: {} advisory taste finding(s)", report.count);
             }
         }
         Commands::Fmt { scene: path, write } => {
@@ -261,9 +388,20 @@ fn main() -> Result<()> {
                 print!("{formatted}");
             }
         }
-        Commands::Check { scene: path, json } => {
+        Commands::Check {
+            scene: path,
+            taste,
+            no_history,
+            history,
+            json,
+        } => {
             let scene = load_scene(&path)?;
-            let report = check_scene(&scene);
+            let hpath = if no_history {
+                None
+            } else {
+                Some(history.unwrap_or_else(default_history_path))
+            };
+            let report = check_scene_with_options(&scene, taste, hpath.as_deref());
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else if report.diagnostics.is_empty() {
@@ -315,23 +453,48 @@ fn main() -> Result<()> {
                             chars[idx]
                         })
                         .collect();
-                    println!("rhythm ({:.1}s, {} segments)", rep.duration, rep.animated_segments);
-                    println!("  energy:    [{sparkline}]  range={:.2}  rest={:.0}%", rep.dynamic_range, rep.rest_ratio * 100.0);
                     println!(
-                        "  ease:      {} ({:.0}%)",
-                        rep.dominant_ease.as_deref().unwrap_or("none"),
-                        rep.dominant_ease_share * 100.0
+                        "rhythm ({:.1}s @ {:.0}fps, {} segments, {} cuts)",
+                        rep.duration, rep.fps, rep.animated_segments, rep.cut_count
                     );
                     println!(
-                        "  duration:  {}ms ({:.0}%)",
+                        "  energy:    [{sparkline}]  range={:.2}  crest={:.2}  top20%={:.0}%  rest={:.0}%  hold={:.2}s",
+                        rep.dynamic_range,
+                        rep.crest_factor,
+                        rep.energy_concentration_20pct * 100.0,
+                        rep.rest_ratio * 100.0,
+                        rep.longest_hold_s
+                    );
+                    println!(
+                        "  camera:    mean={:.3}  peak={:.3}",
+                        rep.camera_mean_energy, rep.camera_peak_energy
+                    );
+                    println!(
+                        "  ease:      {} ({:.0}%)  entropy={:.2} bits",
+                        rep.dominant_ease.as_deref().unwrap_or("none"),
+                        rep.dominant_ease_share * 100.0,
+                        rep.ease_family_entropy
+                    );
+                    println!(
+                        "  duration:  {}ms ({:.0}%)  spread_p90_p10={:.2}x",
                         rep.dominant_duration_ms.unwrap_or(0),
-                        rep.dominant_duration_share * 100.0
+                        rep.dominant_duration_share * 100.0,
+                        rep.duration_spread_p90_p10
                     );
                     println!(
                         "  centering: {:.0}%  slide_syndrome={}",
                         rep.centered_share * 100.0,
                         rep.slide_syndrome_risk
                     );
+                    if let (Some(arc), Some(score)) = (&rep.arc_declared, rep.arc_match) {
+                        println!("  arc:       {arc} (match={score:.2})");
+                    }
+                    if !rep.wcag_flash_violations.is_empty() {
+                        println!(
+                            "  WCAG 2.3.1: {} flash violation window(s) (>3 large flashes/s)",
+                            rep.wcag_flash_violations.len()
+                        );
+                    }
                     for note in &rep.notes {
                         println!("  note: {note}");
                     }
@@ -417,9 +580,10 @@ fn main() -> Result<()> {
             at,
             size,
             out,
+            distance,
             json,
         } => {
-            let res = render_compare(&scenes, &at, &size, &out)?;
+            let res = render_compare(&scenes, &at, &size, &out, distance)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&res)?);
             } else {
@@ -427,6 +591,20 @@ fn main() -> Result<()> {
                     "compare ({} scenes) -> {} ({}x{}, {} ms)",
                     res.count, res.output, res.width, res.height, res.elapsed_ms
                 );
+                for pair in &res.distances {
+                    let flag = if pair.color_variant_warning {
+                        " [WARN: color-variant]"
+                    } else {
+                        ""
+                    };
+                    println!(
+                        "  {} <-> {}: dist={:.3}  struct={:.3}{flag}",
+                        pair.a, pair.b, pair.distance, pair.structural_distance
+                    );
+                }
+                for w in &res.warnings {
+                    println!("  warn: {w}");
+                }
             }
         }
         Commands::Compile { scene: path, out } => {
@@ -446,14 +624,21 @@ fn main() -> Result<()> {
             out,
             size,
             full,
+            mute,
+            thumb,
             alpha,
             json,
         } => {
             let scene = load_scene(&path)?;
             let t = eval_cli_time(&at, &scene)?;
-            let resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
+            let mut resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
+            if mute {
+                strip_text_nodes(&mut resolved);
+            }
             let backend = UltrafastBackend::discover();
-            let chosen_size = if full {
+            let chosen_size = if thumb {
+                Some(thumb_render_size(scene.canvas.width, scene.canvas.height))
+            } else if full {
                 None
             } else {
                 Some(size.unwrap_or_else(|| "960x540".to_string()))
@@ -464,15 +649,24 @@ fn main() -> Result<()> {
                 &FrameOptions {
                     at: t,
                     size: chosen_size,
-                    alpha,
+                    alpha: if thumb { false } else { alpha },
                     base_dir: parent_dir(&path),
                 },
             )?;
+            if thumb {
+                convert_to_greyscale_thumb(&out, 160, 90)?;
+            }
             if json {
                 println!("{}", serde_json::to_string_pretty(&res)?);
             } else {
+                let extra = match (mute, thumb) {
+                    (true, true) => ", mute, thumb=160x90 grey",
+                    (true, false) => ", mute",
+                    (false, true) => ", thumb=160x90 grey",
+                    (false, false) => "",
+                };
                 println!(
-                    "frame -> {} ({} ms, backend={})",
+                    "frame -> {} ({} ms, backend={}{extra})",
                     res.output, res.elapsed_ms, res.backend
                 );
             }
@@ -520,6 +714,8 @@ fn main() -> Result<()> {
             fps,
             codec,
             alpha,
+            no_history,
+            history,
             json,
         } => {
             let scene = load_scene(&path)?;
@@ -537,6 +733,13 @@ fn main() -> Result<()> {
                     base_dir: parent_dir(&path),
                 },
             )?;
+            if !no_history {
+                let hpath = history.unwrap_or_else(default_history_path);
+                let fp = fingerprint_scene(&resolved);
+                if let Err(err) = append_history(&hpath, &path.display().to_string(), &fp) {
+                    eprintln!("warn: failed to record history at {}: {err}", hpath.display());
+                }
+            }
             if json {
                 println!("{}", serde_json::to_string_pretty(&res)?);
             } else {

@@ -950,9 +950,12 @@ fn ease_to_uf(ease: &Ease) -> Value {
     match ease {
         Ease::Named(n) => match n {
             NamedEase::Whip => json!({ "bezier": [0.85, 0.0, 0.15, 1.0] }),
+            NamedEase::WhipIn => json!({ "bezier": [0.7, 0.0, 0.84, 0.0] }),
             NamedEase::Snappy => json!({ "bezier": [0.16, 1.0, 0.3, 1.0] }),
-            NamedEase::HeavySettle => json!({ "bezier": [0.08, 0.96, 0.22, 1.0] }),
-            NamedEase::OnTwos => json!("hold"),
+            NamedEase::SnapOvershoot => json!({ "bezier": [0.2, 0.8, 0.2, 1.15] }),
+            NamedEase::HeavySettle => json!({ "bezier": [0.45, 0.0, 0.0, 1.0] }),
+            NamedEase::Spring => json!({ "spring": [0.72, 2.0] }),
+            NamedEase::OnTwos | NamedEase::OnThrees => json!("hold"),
             other => {
                 let s = match other {
                     NamedEase::Linear => "linear",
@@ -974,8 +977,14 @@ fn ease_to_uf(ease: &Ease) -> Value {
                     NamedEase::InOutBack => "in_out_back",
                     NamedEase::OutElastic => "out_elastic",
                     NamedEase::OutBounce => "out_bounce",
-                    NamedEase::Spring => "spring",
-                    NamedEase::Whip | NamedEase::Snappy | NamedEase::HeavySettle | NamedEase::OnTwos => {
+                    NamedEase::Spring
+                    | NamedEase::Whip
+                    | NamedEase::WhipIn
+                    | NamedEase::Snappy
+                    | NamedEase::SnapOvershoot
+                    | NamedEase::HeavySettle
+                    | NamedEase::OnTwos
+                    | NamedEase::OnThrees => {
                         unreachable!()
                     }
                 };
@@ -988,22 +997,29 @@ fn ease_to_uf(ease: &Ease) -> Value {
     }
 }
 
-fn stepped_count(ease: &Ease, dt: f64) -> Option<u32> {
-    match ease {
-        Ease::Steps { steps } => Some((*steps).max(2)),
-        Ease::Named(NamedEase::OnTwos) => Some(((dt * 12.0).round() as u32).max(2)),
-        _ => None,
-    }
-}
-
 fn expand_stepped_f64(keys: &[ResolvedKeyframe<f64>]) -> Vec<Value> {
     let mut out = Vec::new();
     for (idx, k) in keys.iter().enumerate() {
         if let Some(next) = keys.get(idx + 1) {
             let dt = (next.t - k.t).max(0.0);
-            if let Some(steps) = stepped_count(&k.ease, dt) {
-                for s in 0..steps {
-                    let u = s as f64 / steps as f64;
+            if let Some(hz) = k.ease.global_cadence_hz() {
+                if dt > 1e-6 {
+                    out.push(json!({ "t": k.t, "v": [k.v], "ease": "hold" }));
+                    let first_tick = (k.t * hz).floor() as i64 + 1;
+                    let last_tick = ((next.t - 1e-6) * hz).floor() as i64;
+                    for tick in first_tick..=last_tick {
+                        let t = tick as f64 / hz;
+                        let u = ((t - k.t) / dt).clamp(0.0, 1.0);
+                        let v = k.v + (next.v - k.v) * u;
+                        out.push(json!({ "t": t, "v": [v], "ease": "hold" }));
+                    }
+                    continue;
+                }
+            }
+            if let Ease::Steps { steps } = k.ease {
+                let s_count = steps.max(2);
+                for s in 0..s_count {
+                    let u = s as f64 / s_count as f64;
                     let t = k.t + dt * u;
                     let v = k.v + (next.v - k.v) * u;
                     out.push(json!({ "t": t, "v": [v], "ease": "hold" }));
@@ -1025,9 +1041,27 @@ fn expand_stepped_vec2(keys: &[ResolvedKeyframe<[f64; 2]>], map_v: impl Fn([f64;
     for (idx, k) in keys.iter().enumerate() {
         if let Some(next) = keys.get(idx + 1) {
             let dt = (next.t - k.t).max(0.0);
-            if let Some(steps) = stepped_count(&k.ease, dt) {
-                for s in 0..steps {
-                    let u = s as f64 / steps as f64;
+            if let Some(hz) = k.ease.global_cadence_hz() {
+                if dt > 1e-6 {
+                    out.push(json!({ "t": k.t, "v": map_v(k.v), "ease": "hold" }));
+                    let first_tick = (k.t * hz).floor() as i64 + 1;
+                    let last_tick = ((next.t - 1e-6) * hz).floor() as i64;
+                    for tick in first_tick..=last_tick {
+                        let t = tick as f64 / hz;
+                        let u = ((t - k.t) / dt).clamp(0.0, 1.0);
+                        let v = [
+                            k.v[0] + (next.v[0] - k.v[0]) * u,
+                            k.v[1] + (next.v[1] - k.v[1]) * u,
+                        ];
+                        out.push(json!({ "t": t, "v": map_v(v), "ease": "hold" }));
+                    }
+                    continue;
+                }
+            }
+            if let Ease::Steps { steps } = k.ease {
+                let s_count = steps.max(2);
+                for s in 0..s_count {
+                    let u = s as f64 / s_count as f64;
                     let t = k.t + dt * u;
                     let v = [
                         k.v[0] + (next.v[0] - k.v[0]) * u,
@@ -1188,5 +1222,54 @@ mod tests {
         let keys = text_node["params"]["reveal"]["keys"].as_array().unwrap();
         assert_eq!(keys[0]["v"][0].as_f64().unwrap(), 0.0);
         assert_eq!(keys[1]["v"][0].as_f64().unwrap(), 20.0);
+    }
+
+    #[test]
+    fn compiles_global_on_twos_and_safe_default_spring() {
+        let raw = r##"{
+          "canvas": { "width": 1280, "height": 720, "fps": 60, "duration": 2.0 },
+          "nodes": [
+            {
+              "id": "a",
+              "type": "rect",
+              "box": { "x": 100, "y": 100, "width": 200, "height": 100 },
+              "fill": "#ffffff",
+              "opacity": [
+                { "t": 0.0, "v": 0.0, "ease": "on_twos" },
+                { "t": 1.0, "v": 1.0 }
+              ]
+            },
+            {
+              "id": "b",
+              "type": "rect",
+              "box": { "x": 400, "y": 100, "width": 200, "height": 100 },
+              "fill": "#ffffff",
+              "opacity": [
+                { "t": 0.0, "v": 0.0, "ease": "spring" },
+                { "t": 1.0, "v": 1.0 }
+              ]
+            }
+          ]
+        }"##;
+        let resolved = resolve_scene(&parse_scene(raw).unwrap()).unwrap();
+        let uf = compile_to_ultrafast(&resolved);
+        let nodes = uf["nodes"].as_object().unwrap();
+
+        let a_op = nodes
+            .iter()
+            .find(|(k, v)| k.starts_with("a_op") && v["op"] == "opacity")
+            .unwrap()
+            .1;
+        let a_keys = a_op["params"]["opacity"]["keys"].as_array().unwrap();
+        assert!(a_keys.len() >= 12, "expected 12Hz ticks, got {}", a_keys.len());
+        assert_eq!(a_keys[0]["ease"].as_str(), Some("hold"));
+
+        let b_op = nodes
+            .iter()
+            .find(|(k, v)| k.starts_with("b_op") && v["op"] == "opacity")
+            .unwrap()
+            .1;
+        let b_keys = b_op["params"]["opacity"]["keys"].as_array().unwrap();
+        assert_eq!(b_keys[0]["ease"], json!({ "spring": [0.72, 2.0] }));
     }
 }

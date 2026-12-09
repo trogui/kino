@@ -3,28 +3,55 @@ pub mod check;
 pub mod curve;
 pub mod diff;
 pub mod expand;
+pub mod fingerprint;
 pub mod fmt;
 pub mod inspect;
 pub mod layout;
 pub mod rhythm;
 pub mod scene;
+pub mod slop;
 pub mod spark;
 pub mod time;
 
 pub use backend::{
     Backend, BackendInfo, BackendKind, FrameOptions, RenderOptions, RenderResult, SheetOptions,
 };
-pub use check::{check_scene, CheckReport, Diagnostic, Severity};
+pub use check::{check_scene, check_scene_with_options, CheckReport, Diagnostic, Severity};
 pub use curve::{Anim, Ease, Keyframe, NamedEase, ResolvedAnim, ResolvedKeyframe};
 pub use diff::{diff_scenes, DiffReport, NodeDiff};
 pub use expand::{resolve_scene, ExpandError};
+pub use fingerprint::{
+    append_history, fingerprint_distance, fingerprint_scene, hex_to_oklab, history_spark_stats,
+    load_history, oklab_distance, rgb_to_oklab, structural_distance, HistoryEntry, OklabColor,
+    SceneFingerprint,
+};
 pub use fmt::{format_scene, scene_schema};
 pub use inspect::{inspect_scene, InspectReport, InspectedNode, OverlapPair};
-pub use layout::{compute_layout, LayoutMap, RectBox};
-pub use rhythm::{analyze_rhythm, EnergyBucket, RhythmReport};
-pub use scene::{parse_scene, ResolvedContent, ResolvedNode, ResolvedScene, Scene};
-pub use spark::{generate_spark, SparkPrompt};
+pub use layout::{bundled_fonts, compute_layout, FontInfo, LayoutMap, RectBox};
+pub use rhythm::{analyze_rhythm, EnergyBucket, FlashViolation, RhythmReport};
+pub use scene::{
+    parse_scene, ResolvedContent, ResolvedNode, ResolvedScene, Scene, SceneMeta, SparkMeta,
+    TreatmentMeta,
+};
+pub use slop::{analyze_slop, SlopReport};
+pub use spark::{
+    catalog as spark_catalog, generate_spark, generate_spark_with_options, SparkConstraint,
+    SparkOptions, SparkPrompt,
+};
 pub use time::{MarkerTable, TimeError, TimeSpec};
+
+pub fn strip_text_nodes(scene: &mut ResolvedScene) {
+    filter_text_nodes(&mut scene.nodes);
+}
+
+fn filter_text_nodes(nodes: &mut Vec<ResolvedNode>) {
+    nodes.retain(|n| !matches!(n.content, ResolvedContent::Text { .. }));
+    for n in nodes.iter_mut() {
+        if let ResolvedContent::Group { children, .. } = &mut n.content {
+            filter_text_nodes(children);
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -56,7 +83,7 @@ mod tests {
         let peak = (0..=100)
             .map(|i| spring.apply(i as f64 / 100.0))
             .fold(0.0_f64, f64::max);
-        assert!(peak > 1.05);
+        assert!(peak > 1.02 && peak < 1.06, "peak={peak}");
 
         let bez = Ease::Bezier {
             bezier: [0.16, 1.0, 0.3, 1.0],
@@ -64,6 +91,19 @@ mod tests {
         assert!((bez.apply(0.0) - 0.0).abs() < 1e-6);
         assert!((bez.apply(1.0) - 1.0).abs() < 1e-6);
         assert!(bez.apply(0.5) > 0.7);
+
+        let x1_zero = Ease::Bezier {
+            bezier: [0.0, 0.85, 0.25, 1.0],
+        };
+        let u_param = 0.25_f64;
+        let inv = 1.0 - u_param;
+        let x_exact = 3.0 * inv * u_param * u_param * 0.25 + u_param.powi(3);
+        let y_exact = 3.0 * inv * inv * u_param * 0.85 + 3.0 * inv * u_param * u_param * 1.0 + u_param.powi(3);
+        let y_eval = x1_zero.apply(x_exact);
+        assert!(
+            (y_eval - y_exact).abs() < 1e-5,
+            "x1=0 bezier error: eval={y_eval} exact={y_exact}"
+        );
     }
 
     #[test]
@@ -355,5 +395,309 @@ mod tests {
         assert!(audio.iter().any(|d| d.json_pointer == "/audio/0/src"));
         assert!(audio.iter().any(|d| d.json_pointer == "/audio/1"));
         assert!(audio.iter().all(|d| d.severity == Severity::Error));
+    }
+
+    #[test]
+    fn on_twos_and_on_threes_quantize_in_global_phase() {
+        let a = ResolvedAnim::Keys(vec![
+            ResolvedKeyframe {
+                t: 0.0,
+                v: 0.0_f64,
+                ease: Ease::Named(NamedEase::OnTwos),
+            },
+            ResolvedKeyframe {
+                t: 2.0,
+                v: 100.0,
+                ease: Ease::Named(NamedEase::Linear),
+            },
+        ]);
+        let b = ResolvedAnim::Keys(vec![
+            ResolvedKeyframe {
+                t: 0.1,
+                v: 0.0_f64,
+                ease: Ease::Named(NamedEase::OnTwos),
+            },
+            ResolvedKeyframe {
+                t: 1.1,
+                v: 100.0,
+                ease: Ease::Named(NamedEase::Linear),
+            },
+        ]);
+
+        let tick = 1.0 / 12.0;
+        let t_before = 6.0 * tick - 0.002;
+        let t_after = 6.0 * tick + 0.002;
+        let t_mid = 6.0 * tick + 0.03;
+
+        assert!((a.eval(t_after) - a.eval(t_mid)).abs() < 1e-9);
+        assert!((b.eval(t_after) - b.eval(t_mid)).abs() < 1e-9);
+        assert!(a.eval(t_after) > a.eval(t_before) + 1.0);
+        assert!(b.eval(t_after) > b.eval(t_before) + 1.0);
+
+        let c = ResolvedAnim::Keys(vec![
+            ResolvedKeyframe {
+                t: 0.0,
+                v: 0.0_f64,
+                ease: Ease::Named(NamedEase::OnThrees),
+            },
+            ResolvedKeyframe {
+                t: 1.0,
+                v: 80.0,
+                ease: Ease::Named(NamedEase::Linear),
+            },
+        ]);
+        assert!((c.eval(0.13) - c.eval(0.24)).abs() < 1e-9);
+        assert!(c.eval(0.26) > c.eval(0.24) + 5.0);
+    }
+
+    #[test]
+    fn heavy_settle_snap_overshoot_and_whip_in_physics() {
+        let heavy = Ease::Named(NamedEase::HeavySettle);
+        let snappy = Ease::Named(NamedEase::Snappy);
+        assert!(
+            heavy.apply(0.05) < snappy.apply(0.05),
+            "heavy_settle should start slower than snappy: {} vs {}",
+            heavy.apply(0.05),
+            snappy.apply(0.05)
+        );
+        assert!(heavy.apply(0.8) > 0.9);
+
+        let snap_ov = Ease::Named(NamedEase::SnapOvershoot);
+        let peak = (0..=100)
+            .map(|i| snap_ov.apply(i as f64 / 100.0))
+            .fold(0.0_f64, f64::max);
+        assert!(peak > 1.02 && peak < 1.06, "snap_overshoot peak={peak}");
+
+        let whip_in = Ease::Named(NamedEase::WhipIn);
+        assert!(whip_in.apply(0.2) < 0.05);
+        assert!(whip_in.apply(0.9) > 0.5);
+    }
+
+    #[test]
+    fn spring_underdamped_warns_below_threshold() {
+        let bad = r##"{
+          "canvas": { "width": 1280, "height": 720, "duration": 2.0 },
+          "nodes": [
+            {
+              "id": "box",
+              "type": "rect",
+              "box": { "x": 100, "y": 100, "width": 200, "height": 100 },
+              "fill": "#ffffff",
+              "opacity": [
+                { "t": 0.0, "v": 0.0, "ease": { "spring": [0.3, 1.5] } },
+                { "t": 1.0, "v": 1.0 }
+              ]
+            }
+          ]
+        }"##;
+        let rep = check_scene(&parse_scene(bad).unwrap());
+        assert!(rep.ok);
+        assert!(rep
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "spring_underdamped" && d.severity == Severity::Warning));
+
+        let good = bad.replace("[0.3, 1.5]", "[0.72, 2.0]");
+        let rep2 = check_scene(&parse_scene(&good).unwrap());
+        assert!(!rep2
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "spring_underdamped"));
+    }
+
+    #[test]
+    fn rhythm_counts_cuts_camera_arc_and_wcag_flashes() {
+        let cut_scene = r##"{
+          "meta": { "treatment": { "arc": "peak_middle" } },
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 4.0, "background": "#101010" },
+          "camera": {
+            "zoom": [
+              { "t": 0.0, "v": 1.0, "ease": "linear" },
+              { "t": 4.0, "v": 1.2 }
+            ]
+          },
+          "nodes": [
+            {
+              "id": "card",
+              "type": "rect",
+              "in": 1.8,
+              "out": 2.4,
+              "box": { "x": 400, "y": 240, "width": 1120, "height": 600 },
+              "fill": "#f4f4f4"
+            }
+          ]
+        }"##;
+        let resolved = resolve_scene(&parse_scene(cut_scene).unwrap()).unwrap();
+        let rep = analyze_rhythm(&resolved);
+        assert!(rep.cut_count >= 2, "expected in+out cuts, got {}", rep.cut_count);
+        assert!(rep.peak_energy > 0.0, "hard cut should register energy");
+        assert!(rep.camera_mean_energy > 0.0, "camera motion should be tracked separately");
+        assert!(rep.rest_ratio > 0.7, "camera pan should not erase content rest: {}", rep.rest_ratio);
+        assert_eq!(rep.arc_declared.as_deref(), Some("peak_middle"));
+        assert!(rep.arc_match.unwrap() > 0.35, "arc_match={:?}", rep.arc_match);
+        assert!(rep.wcag_flash_violations.is_empty());
+
+        let flash_scene = r##"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 2.0, "background": "#000000" },
+          "nodes": [
+            { "id": "f1", "type": "rect", "in": 0.10, "out": 0.16, "box": { "x": 0, "y": 0, "width": 1920, "height": 1080 }, "fill": "#ffffff" },
+            { "id": "f2", "type": "rect", "in": 0.25, "out": 0.31, "box": { "x": 0, "y": 0, "width": 1920, "height": 1080 }, "fill": "#ffffff" },
+            { "id": "f3", "type": "rect", "in": 0.40, "out": 0.46, "box": { "x": 0, "y": 0, "width": 1920, "height": 1080 }, "fill": "#ffffff" },
+            { "id": "f4", "type": "rect", "in": 0.55, "out": 0.61, "box": { "x": 0, "y": 0, "width": 1920, "height": 1080 }, "fill": "#ffffff" },
+            { "id": "f5", "type": "rect", "in": 0.70, "out": 0.76, "box": { "x": 0, "y": 0, "width": 1920, "height": 1080 }, "fill": "#ffffff" }
+          ]
+        }"##;
+        let check = check_scene(&parse_scene(flash_scene).unwrap());
+        assert!(!check.ok, "WCAG flash violation must fail check");
+        assert!(check
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "wcag_flash_risk" && d.severity == Severity::Error));
+    }
+
+    #[test]
+    fn spark_v2_has_36_hex_free_constraints_and_respects_budget_and_history() {
+        let cat = spark_catalog();
+        assert_eq!(cat.len(), 36);
+        for c in &cat {
+            let combined = format!("{} {}", c.title, c.rule);
+            assert!(
+                !combined.contains('#'),
+                "spark constraint {} must not contain hex literal: {combined}",
+                c.id
+            );
+        }
+
+        let mut axes = std::collections::HashSet::new();
+        for c in &cat {
+            axes.insert(c.axis.as_str());
+        }
+        assert_eq!(axes.len(), 6);
+
+        let a = generate_spark_with_options(&SparkOptions {
+            seed: 42,
+            duration: Some(3.0),
+            has_asset: false,
+            has_audio: false,
+            max_cost: 5,
+            ..Default::default()
+        });
+        let b = generate_spark_with_options(&SparkOptions {
+            seed: 42,
+            duration: Some(3.0),
+            has_asset: false,
+            has_audio: false,
+            max_cost: 5,
+            ..Default::default()
+        });
+        assert_eq!(a.constraints, b.constraints);
+        assert!(a.total_cost <= 5);
+        assert!((2..=3).contains(&a.constraints.len()));
+
+        let recent: std::collections::HashSet<String> =
+            a.constraints.iter().map(|c| c.id.clone()).collect();
+        let next = generate_spark_with_options(&SparkOptions {
+            seed: 42,
+            duration: Some(3.0),
+            has_asset: false,
+            has_audio: false,
+            max_cost: 5,
+            recent_ids: recent.clone(),
+            ..Default::default()
+        });
+        assert!(next.constraints.iter().all(|c| !recent.contains(&c.id)));
+    }
+
+    #[test]
+    fn fingerprint_history_and_slop_detectors_work() {
+        let v2_cliche = r##"{
+          "meta": { "spark": { "seed": 7, "ids": ["C1", "K2"] } },
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 4.0, "background": "#F2EFE9" },
+          "nodes": [
+            {
+              "id": "title",
+              "type": "text",
+              "text": "EDITORIAL",
+              "font": "ultrafast:display",
+              "size": 120,
+              "color": "#E63218",
+              "box": { "x": 160, "y": 300, "width": 900, "height": 140 }
+            }
+          ]
+        }"##;
+        let scene_a = parse_scene(v2_cliche).unwrap();
+        let res_a = resolve_scene(&scene_a).unwrap();
+        let fp_a = fingerprint_scene(&res_a);
+        assert_eq!(fp_a.polarity, "light");
+        assert_eq!(fp_a.energy_32.len(), 32);
+        assert_eq!(fp_a.spark_ids, vec!["C1", "K2"]);
+
+        let slop = analyze_slop(&res_a);
+        assert!(slop.findings.iter().any(|d| d.code == "V2"));
+        assert!(slop.findings.iter().any(|d| d.code == "R6"));
+        assert!(slop.findings.iter().all(|d| d.severity == Severity::Info));
+
+        let v3_cliche = v2_cliche
+            .replace("#F2EFE9", "#050505")
+            .replace("#E63218", "#A3FF12")
+            .replace("ultrafast:display", "ultrafast:mono");
+        let res_v3 = resolve_scene(&parse_scene(&v3_cliche).unwrap()).unwrap();
+        assert!(analyze_slop(&res_v3).findings.iter().any(|d| d.code == "V3"));
+
+        let color_swap = v2_cliche.replace("#F2EFE9", "#0B1220").replace("#E63218", "#38BDF8");
+        let res_b = resolve_scene(&parse_scene(&color_swap).unwrap()).unwrap();
+        let fp_b = fingerprint_scene(&res_b);
+        assert!(structural_distance(&fp_a, &fp_b) < 0.02);
+        assert!(fingerprint_distance(&fp_a, &fp_b) > 0.15);
+
+        let slop_b = analyze_slop(&res_b);
+        assert!(slop_b.findings.iter().any(|d| d.code == "V1"));
+
+        let tmp = std::env::temp_dir().join(format!("kino_hist_test_{}.jsonl", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        append_history(&tmp, "scene_a.kino.json", &fp_a).unwrap();
+        let entries = load_history(&tmp);
+        assert_eq!(entries.len(), 1);
+        let (recent, counts) = history_spark_stats(&entries);
+        assert!(recent.contains("C1"));
+        assert_eq!(counts.get("K2"), Some(&1));
+
+        let check = check_scene_with_options(&scene_a, true, Some(&tmp));
+        assert!(check.ok);
+        assert!(check
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "similar_to_recent" && d.severity == Severity::Info));
+        assert!(check.diagnostics.iter().any(|d| d.code == "V2"));
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn strip_text_nodes_removes_nested_text_for_mute() {
+        let raw = r##"{
+          "canvas": { "width": 1280, "height": 720, "duration": 3.0 },
+          "nodes": [
+            { "id": "t0", "type": "text", "text": "Hello", "size": 48, "color": "#ffffff" },
+            {
+              "id": "g",
+              "type": "group",
+              "box": { "x": 0, "y": 0, "width": 600, "height": 400 },
+              "children": [
+                { "id": "r", "type": "rect", "box": { "width": 200, "height": 100 }, "fill": "#ff0000" },
+                { "id": "t1", "type": "text", "text": "Nested", "size": 32, "color": "#ffffff" }
+              ]
+            }
+          ]
+        }"##;
+        let mut resolved = resolve_scene(&parse_scene(raw).unwrap()).unwrap();
+        strip_text_nodes(&mut resolved);
+        assert_eq!(resolved.nodes.len(), 1);
+        match &resolved.nodes[0].content {
+            ResolvedContent::Group { children, .. } => {
+                assert_eq!(children.len(), 1);
+                assert_eq!(children[0].id, "r");
+            }
+            _ => panic!("expected group"),
+        }
     }
 }

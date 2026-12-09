@@ -6,3 +6,4 @@ out/
 *.mov
 *.webm
 .DS_Store
+.kino/

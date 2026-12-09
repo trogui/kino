@@ -1,11 +1,15 @@
 use crate::curve::{Ease, ResolvedAnim};
 use crate::expand::resolve_scene;
+use crate::fingerprint::{fingerprint_distance, fingerprint_scene, load_history};
 use crate::layout::{apply_transform_to_box, compute_layout, strip_text_markup, LayoutMap, RectBox};
+use crate::rhythm::analyze_rhythm;
 use crate::scene::{
     FillSpec, ResolvedContent, ResolvedEffect, ResolvedNode, ResolvedScene, Scene, StrokeSpec,
 };
+use crate::slop::analyze_slop;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -39,6 +43,14 @@ pub struct CheckReport {
 }
 
 pub fn check_scene(scene: &Scene) -> CheckReport {
+    check_scene_with_options(scene, false, None)
+}
+
+pub fn check_scene_with_options(
+    scene: &Scene,
+    include_taste: bool,
+    history_path: Option<&Path>,
+) -> CheckReport {
     let mut diagnostics = Vec::new();
 
     if scene.canvas.width == 0 || scene.canvas.height == 0 {
@@ -98,6 +110,18 @@ pub fn check_scene(scene: &Scene) -> CheckReport {
         lint_audio(track, idx, &mut diagnostics);
     }
 
+    if let Some(cam) = &resolved.camera {
+        if let Some(pan) = &cam.pan {
+            lint_anim_vec2(pan, "/camera/pan", "camera", &mut diagnostics);
+        }
+        if let Some(zoom) = &cam.zoom {
+            lint_anim_f64(zoom, "/camera/zoom", "camera", &mut diagnostics);
+        }
+        if let Some(rot) = &cam.rotation {
+            lint_anim_f64(rot, "/camera/rotation", "camera", &mut diagnostics);
+        }
+    }
+
     let layout = compute_layout(&resolved);
     let bg_rgb = resolved.canvas.background.as_ref().and_then(fill_primary_rgb);
     let mut seen_ids = HashSet::new();
@@ -111,6 +135,58 @@ pub fn check_scene(scene: &Scene) -> CheckReport {
             &mut seen_ids,
             &mut diagnostics,
         );
+    }
+
+    let rhythm = analyze_rhythm(&resolved);
+    for v in &rhythm.wcag_flash_violations {
+        diagnostics.push(Diagnostic {
+            severity: Severity::Error,
+            code: "wcag_flash_risk".to_string(),
+            message: format!(
+                "WCAG 2.3.1 flash violation: {} large-area high-contrast flashes in [{:.2}s, {:.2}s] (limit is 3 per 1s window)",
+                v.flash_count, v.window_start, v.window_end
+            ),
+            json_pointer: "/nodes".to_string(),
+            node_id: None,
+            time: Some(v.window_start),
+            fix_hint: Some(
+                "Reduce flash frequency to <= 3 per second, soften luminance delta, or shrink flashing area below 25% of the canvas.".to_string(),
+            ),
+        });
+    }
+
+    if include_taste {
+        diagnostics.extend(analyze_slop(&resolved).findings);
+    }
+
+    if let Some(path) = history_path {
+        let history = load_history(path);
+        if !history.is_empty() {
+            let fp = fingerprint_scene(&resolved);
+            let recent_start = history.len().saturating_sub(5);
+            if let Some((best_entry, best_dist)) = history[recent_start..]
+                .iter()
+                .map(|entry| (entry, fingerprint_distance(&fp, &entry.fingerprint)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+            {
+                if best_dist < 0.18 {
+                    diagnostics.push(Diagnostic {
+                        severity: Severity::Info,
+                        code: "similar_to_recent".to_string(),
+                        message: format!(
+                            "Scene fingerprint is very close to recent run `{}` (distance {:.3} < 0.18).",
+                            best_entry.scene_path, best_dist
+                        ),
+                        json_pointer: "/".to_string(),
+                        node_id: None,
+                        time: None,
+                        fix_hint: Some(
+                            "Run `kino spark` for fresh constraints or shift polarity, composition, and rhythm.".to_string(),
+                        ),
+                    });
+                }
+            }
+        }
     }
 
     if resolved.requires_gpu {
@@ -428,11 +504,32 @@ fn lint_ease(ease: &Ease, pointer: &str, node_id: &str, t: f64, out: &mut Vec<Di
                 out.push(Diagnostic {
                     severity: Severity::Error,
                     code: "invalid_spring".to_string(),
-                    message: format!("spring [damping, cycles] must be positive on `{node_id}`"),
+                    message: format!(
+                        "spring [zeta, cycles] must be positive on `{node_id}` (first parameter is damping ratio zeta, not Framer damping)"
+                    ),
                     json_pointer: pointer.to_string(),
                     node_id: Some(node_id.to_string()),
                     time: Some(t),
-                    fix_hint: Some("Use positive values like `{\"spring\": [0.45, 2.0]}`.".to_string()),
+                    fix_hint: Some(
+                        "Use positive [zeta, cycles], e.g. `{\"spring\": [0.72, 2.0]}` (~3-4% editorial overshoot).".to_string(),
+                    ),
+                });
+            } else if spring[0] * spring[1] < 0.7 {
+                out.push(Diagnostic {
+                    severity: Severity::Warning,
+                    code: "spring_underdamped".to_string(),
+                    message: format!(
+                        "spring [zeta={:.2}, cycles={:.2}] on `{node_id}` has zeta*cycles={:.2} < 0.70 and will ring/bounce heavily",
+                        spring[0],
+                        spring[1],
+                        spring[0] * spring[1]
+                    ),
+                    json_pointer: pointer.to_string(),
+                    node_id: Some(node_id.to_string()),
+                    time: Some(t),
+                    fix_hint: Some(
+                        "First param is damping ratio zeta (not Framer damping). Raise zeta (e.g. 0.72) or cycles so zeta*cycles >= 0.70.".to_string(),
+                    ),
                 });
             }
         }
