@@ -1,6 +1,6 @@
 use crate::check::{parse_hex_rgb, rel_luminance};
 use crate::curve::{Ease, ResolvedAnim};
-use crate::layout::{compute_layout, LayoutMap, RectBox};
+use crate::layout::{compute_layout, path_ink_box, LayoutMap, RectBox};
 use crate::scene::{FillSpec, ResolvedContent, ResolvedNode, ResolvedScene};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -185,7 +185,10 @@ pub fn analyze_rhythm_with_layout(scene: &ResolvedScene, layout: &LayoutMap) -> 
                 ce += (b[0] - a[0]).hypot(b[1] - a[1]) / dt * 0.012;
             }
             if let Some(z) = &cam.zoom {
-                ce += (z.eval(ct) - z.eval(ct_prev)).abs() / dt * 4.0;
+                let z0 = z.eval(ct_prev);
+                let z1 = z.eval(ct);
+                let dz = (z1 - z0).abs() / z0.abs().max(z1.abs()).max(0.5);
+                ce += dz / dt * 4.0;
             }
             if let Some(r) = &cam.rotation {
                 ce += (r.eval(ct) - r.eval(ct_prev)).abs() / dt * 0.2;
@@ -266,8 +269,16 @@ pub fn analyze_rhythm_with_layout(scene: &ResolvedScene, layout: &LayoutMap) -> 
     let wcag_flash_violations = detect_wcag_flashes(&flash_events);
 
     let peak_raw = content_series.iter().copied().fold(0.0_f64, f64::max);
-    let norm = if peak_raw > 1e-6 { peak_raw } else { 1.0 };
-    let norm_series: Vec<f64> = content_series.iter().map(|e| e / norm).collect();
+    let mut nz_raw: Vec<f64> = content_series.iter().copied().filter(|&e| e > 1e-4).collect();
+    nz_raw.sort_by(|a, b| a.total_cmp(b));
+    let robust_peak = if nz_raw.len() >= 12 {
+        let p90 = percentile(&nz_raw, 0.90);
+        peak_raw.min((p90 * 2.5).max(1e-6))
+    } else {
+        peak_raw
+    };
+    let norm = if robust_peak > 1e-6 { robust_peak } else { 1.0 };
+    let norm_series: Vec<f64> = content_series.iter().map(|e| (e / norm).min(1.0)).collect();
 
     let buckets = 24usize;
     let mut energy_curve = Vec::with_capacity(buckets);
@@ -291,13 +302,17 @@ pub fn analyze_rhythm_with_layout(scene: &ResolvedScene, layout: &LayoutMap) -> 
     let dynamic_range = (peak_energy - min_energy.min(peak_energy)).max(0.0);
 
     let rest_thresh = 0.08;
-    let rest_frames = norm_series.iter().filter(|&&e| e < rest_thresh).count();
+    let raw_active_floor = 0.25;
+    let is_rest = |idx: usize| -> bool {
+        norm_series[idx] < rest_thresh && (content_series[idx] + camera_series[idx]) < raw_active_floor
+    };
+    let rest_frames = (0..total_frames).filter(|&i| is_rest(i)).count();
     let rest_ratio = rest_frames as f64 / total_frames as f64;
 
     let mut cur_hold = 0usize;
     let mut max_hold = 0usize;
-    for &e in &norm_series {
-        if e < rest_thresh {
+    for i in 0..total_frames {
+        if is_rest(i) {
             cur_hold += 1;
             max_hold = max_hold.max(cur_hold);
         } else {
@@ -630,6 +645,57 @@ fn intersect_rects(a: RectBox, b: RectBox) -> RectBox {
     }
 }
 
+fn union_rects(a: RectBox, b: RectBox) -> RectBox {
+    let x0 = a.x.min(b.x);
+    let y0 = a.y.min(b.y);
+    let x1 = a.right().max(b.right());
+    let y1 = a.bottom().max(b.bottom());
+    RectBox {
+        x: x0,
+        y: y0,
+        width: (x1 - x0).max(0.0),
+        height: (y1 - y0).max(0.0),
+    }
+}
+
+fn effective_node_box(node: &ResolvedNode, boxes: &BTreeMap<String, RectBox>) -> Option<RectBox> {
+    let raw = boxes.get(&node.id).copied();
+    match &node.content {
+        ResolvedContent::Path { d, stroke, .. } => {
+            let base = raw.unwrap_or(RectBox {
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 0.0,
+            });
+            if base.width <= 0.5 || base.height <= 0.5 {
+                let sw = stroke.as_ref().map(|s| s.width).unwrap_or(0.0);
+                path_ink_box(base, d, sw).or(raw)
+            } else {
+                raw
+            }
+        }
+        ResolvedContent::Group { children, .. } => {
+            if let Some(b) = raw.filter(|b| b.width > 0.5 && b.height > 0.5) {
+                return Some(b);
+            }
+            let mut acc: Option<RectBox> = None;
+            for c in children {
+                if let Some(cb) = effective_node_box(c, boxes) {
+                    if cb.width > 0.5 && cb.height > 0.5 {
+                        acc = Some(match acc {
+                            Some(prev) => union_rects(prev, cb),
+                            None => cb,
+                        });
+                    }
+                }
+            }
+            acc.or(raw)
+        }
+        _ => raw,
+    }
+}
+
 fn collect_weighted_nodes<'a>(
     nodes: &'a [ResolvedNode],
     boxes: &BTreeMap<String, RectBox>,
@@ -643,7 +709,7 @@ fn collect_weighted_nodes<'a>(
         if n.hidden {
             continue;
         }
-        let raw_box = boxes.get(&n.id).copied();
+        let raw_box = effective_node_box(n, boxes);
         let eff_box = match (raw_box, clip_bounds) {
             (Some(b), Some(c)) => Some(intersect_rects(b, c)),
             (Some(b), None) => Some(b),
@@ -652,7 +718,13 @@ fn collect_weighted_nodes<'a>(
         let area = eff_box
             .map(|b| (b.width * b.height).max(0.0))
             .unwrap_or(0.0);
-        let w = (area / canvas_area).clamp(0.0, 1.0).sqrt();
+        let mut w = (area / canvas_area).clamp(0.0, 1.0).sqrt();
+        if matches!(n.content, ResolvedContent::Path { fill: None, .. }) {
+            if let Some(b) = eff_box {
+                let extent = b.width.hypot(b.height) / canvas_area.sqrt().max(1.0);
+                w = w.max((extent * 0.45).clamp(0.0, 0.75));
+            }
+        }
         match &n.content {
             ResolvedContent::Group { children, fill, glass, clip, .. } => {
                 if fill.is_some() || glass.is_some() || n.transform.is_some() || matches!(n.opacity, ResolvedAnim::Keys(_)) {
@@ -698,7 +770,9 @@ fn node_frame_delta_energy(
             if let Some(a) = &tr.scale {
                 let s0 = a.eval(t0);
                 let s1 = a.eval(t1);
-                let d = (s1[0] - s0[0]).hypot(s1[1] - s0[1]);
+                let dx = (s1[0] - s0[0]).abs() / s0[0].abs().max(s1[0].abs()).max(0.5);
+                let dy = (s1[1] - s0[1]).abs() / s0[1].abs().max(s1[1].abs()).max(0.5);
+                let d = dx.hypot(dy).min(2.0);
                 e += vis_w * (d / dt) * 2.4;
                 if is_step_jump_vec2(a, t0, t1) && d > 0.02 {
                     e += vis_w * d * 1.5;

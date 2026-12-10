@@ -1,6 +1,7 @@
 use crate::scene::{parse_scene, Scene};
 use anyhow::{anyhow, Result};
 use schemars::schema_for;
+use crate::schema_guide;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 
@@ -76,7 +77,8 @@ const CAPTURE_SPEC_SCHEMA: &str = r##"{
 }"##;
 
 pub const SCHEMA_TOPICS: &[&str] = &[
-    "index", "scene", "shots", "camera", "audio", "effects", "nodes", "capture", "sfx", "all",
+    "index", "example", "example:demo", "example:captions", "scene", "nodes", "shots", "camera", "audio", "effects",
+    "capture", "sfx", "all",
 ];
 
 pub fn scene_schema() -> Result<Value> {
@@ -107,6 +109,7 @@ pub fn scene_schema_topic(topic: Option<&str>) -> Result<Value> {
     }
     if lower == "sfx" {
         return Ok(json!({
+            "topic": "sfx",
             "categories": crate::sfx::sfx_catalog_by_category(),
             "presets": crate::sfx::sfx_catalog_info(),
             "aliases": {
@@ -150,6 +153,9 @@ pub fn scene_schema_topic(topic: Option<&str>) -> Result<Value> {
             ]
         }));
     }
+    if let Some(example) = schema_guide::example(&lower) {
+        return Ok(example);
+    }
 
     let full = serde_json::to_value(schema_for!(Scene))?;
     let defs = full
@@ -158,181 +164,98 @@ pub fn scene_schema_topic(topic: Option<&str>) -> Result<Value> {
         .ok_or_else(|| anyhow!("generated schema has no definitions"))?;
 
     let node_variants = extract_node_variants(defs);
-    let effect_names = extract_tagged_names(defs.get("EffectSpec"));
+    let node_names: Vec<&str> = node_variants.iter().map(|(k, _)| k.as_str()).collect();
 
     if lower == "index" {
-        let top_fields: Vec<String> = full
-            .get("properties")
-            .and_then(Value::as_object)
-            .map(|m| m.keys().cloned().collect())
-            .unwrap_or_default();
-        let node_names: Vec<String> = node_variants.iter().map(|(k, _)| k.clone()).collect();
         return Ok(json!({
             "topic": "index",
-            "usage": "Run `kino schema <topic>` (or `kino schema node:<type>`) for compact sub-schemas, or `kino schema all` for the full JSON Schema.",
+            "usage": "Start with topic `example`: it is a complete scene. Then read `scene` and `nodes`, and the name of a node type (such as `text` or `gpu`, plus `gpu:<op>` for a GPU op's params). CLI users can print the creative skill with `kino skill` (`--list`). `all` is the full JSON Schema and is very large.",
             "topics": SCHEMA_TOPICS,
-            "top_level_fields": top_fields,
             "node_types": node_names,
-            "effects": effect_names,
-            "sfx_categories": crate::sfx::sfx_catalog_by_category(),
-            "sfx_note": "Run `kino schema sfx` for durations, peak times, sculpting params (pitch/note/chord/duration/brightness/material/pan/space/peak_at), and bespoke `synth`/`layers`.",
+            "sfx_note": "Run `kino schema sfx` for 56 presets with durations/peaks, sculpting params, and bespoke `synth`/`layers`.",
+            "notation": schema_guide::legend(),
         }));
+    }
+
+    let topic_roots: Option<&[&str]> = match lower.as_str() {
+        "shots" => Some(&["ShotSpec"]),
+        "camera" => Some(&["CameraSpec"]),
+        "audio" => Some(&["AudioTrack", "AudioMixSpec", "AudioBusSpec", "CuesSpec"]),
+        "effects" => Some(&["EffectSpec"]),
+        _ => None,
+    };
+    if let Some(roots) = topic_roots {
+        let skip: &[&str] = match lower.as_str() {
+            "shots" => &["CameraSpec", "AudioTrack"],
+            "camera" => &["EffectSpec"],
+            _ => &[],
+        };
+        let mut out = json!({
+            "topic": lower,
+            "types": schema_guide::types(roots.iter().map(|r| r.to_string()).collect(), skip, defs),
+        });
+        match lower.as_str() {
+            "shots" => {
+                out["notes"] = json!("Each shot has its own clock from 0 to its duration. Topics `camera` and `audio` describe those fields. Top-level `hud` draws over all shots.");
+            }
+            "audio" => {
+                out["notes"] = json!("Put bus settings directly under `mix` by bus name: {\"mix\": {\"loudness\": -14, \"music\": {\"gain_db\": -6, \"duck\": {\"under\": \"sfx\", \"by\": 4}}}}. Use `sfx` (preset or sculpted object), `synth`, or `layers`, and `peak_at: \"@marker\"` to align swells/risers. Topic `sfx` lists all 56 presets.");
+                out["sfx_categories"] = json!(crate::sfx::sfx_catalog_by_category());
+            }
+            _ => {}
+        }
+        return Ok(out);
     }
 
     if lower == "scene" {
-        let picked = pick_defs(
-            defs,
-            &[
-                "Canvas",
-                "MotionBlurSpec",
-                "SceneMeta",
-                "TreatmentMeta",
-                "SparkMeta",
-                "TargetsFileSpec",
-                "FillSpec",
-            ],
-        );
+        let mut used = BTreeSet::new();
+        let fields = schema_guide::fields("scene", &full, defs, &mut used);
+        let skip = ["ShotSpec", "CameraSpec", "AudioMixSpec", "AudioTrack", "ClipEvents", "CuesSpec"];
         return Ok(json!({
             "topic": "scene",
-            "properties": full.get("properties").cloned().unwrap_or(Value::Null),
-            "required": full.get("required").cloned().unwrap_or(Value::Null),
-            "definitions": picked,
-        }));
-    }
-
-    if lower == "shots" {
-        let picked = pick_defs(
-            defs,
-            &["ShotSpec", "ShotTransition", "TransitionKind", "FillSpec"],
-        );
-        return Ok(json!({
-            "topic": "shots",
-            "notes": "Each shot has its own local 0..duration clock, camera, background, nodes, audio, and incoming transition. Top-level `hud` renders screen-space overlays across all shots.",
-            "definitions": picked,
-        }));
-    }
-
-    if lower == "camera" {
-        let picked = pick_defs(
-            defs,
-            &["CameraSpec", "CameraFrameKey", "CameraFollowSpec", "TargetRect"],
-        );
-        return Ok(json!({
-            "topic": "camera",
-            "definitions": picked,
-        }));
-    }
-
-    if lower == "audio" {
-        let picked = pick_defs(
-            defs,
-            &[
-                "AudioTrack",
-                "SfxSpec",
-                "SfxParams",
-                "SynthSpec",
-                "AudioMixSpec",
-                "AudioBusSpec",
-                "AudioDuckSpec",
-                "CuesSpec",
-            ],
-        );
-        return Ok(json!({
-            "topic": "audio",
-            "notes": "Bus configs sit directly under `mix` by bus name (not `mix.buses`). Use `sfx` (preset string or sculpted object), `synth`, or `layers` on audio tracks, shot transitions, and pointers. Use `peak_at: \"@marker\"` to align swells/risers/whooshes by peak time; atmosphere beds auto-size to `out - in`. Run `kino schema sfx` for full preset catalog with durations and peak times.",
-            "sfx_categories": crate::sfx::sfx_catalog_by_category(),
-            "definitions": picked,
-        }));
-    }
-
-    if lower == "effects" {
-        let picked = pick_defs(
-            defs,
-            &[
-                "EffectSpec",
-                "FillSpec",
-                "GradientSpec",
-                "GradientKind",
-                "GradientStop",
-                "StrokeSpec",
-                "GlassSpec",
-                "MaskSpec",
-                "MaskMode",
-            ],
-        );
-        return Ok(json!({
-            "topic": "effects",
-            "effects": effect_names,
-            "definitions": picked,
+            "fields": fields,
+            "types": schema_guide::types(used, &skip, defs),
+            "notation": schema_guide::legend(),
         }));
     }
 
     if lower == "nodes" {
-        let common_props = defs
+        let mut used = BTreeSet::new();
+        let common = defs
             .get("Node")
-            .and_then(|v| v.get("properties"))
-            .cloned()
+            .map(|n| schema_guide::fields("Node", n, defs, &mut used))
             .unwrap_or(Value::Null);
-        let mut variants_summary = Map::new();
-        for (name, schema) in &node_variants {
-            let fields: Vec<String> = schema
-                .get("properties")
-                .and_then(Value::as_object)
-                .map(|m| m.keys().filter(|k| *k != "type").cloned().collect())
-                .unwrap_or_default();
-            variants_summary.insert(name.clone(), json!(fields));
-        }
-        let picked = pick_defs(
-            defs,
-            &[
-                "BoxSpec",
-                "TransformSpec",
-                "BlendMode",
-                "LayoutSpec",
-                "DisplayMode",
-                "FlexDirection",
-                "Align",
-                "Justify",
-                "PaddingSpec",
-                "Ease",
-                "NamedEase",
-            ],
-        );
+        used.insert("LayoutSpec".to_string());
+        let by_type: Map<String, Value> = node_variants
+            .iter()
+            .map(|(name, schema)| {
+                let names: Vec<&String> = schema
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .map(|m| m.keys().filter(|k| *k != "type").collect())
+                    .unwrap_or_default();
+                (name.clone(), json!(names))
+            })
+            .collect();
         return Ok(json!({
             "topic": "nodes",
-            "tip": "Run `kino schema <node_type>` (e.g. `kino schema pointer` or `kino schema window_frame`) for full details on one node type.",
-            "common_node_fields": common_props,
-            "node_variants": variants_summary,
-            "definitions": picked,
+            "usage": "Every node has `type`, the common fields, and the fields of its type. Use a type name as the topic to see what its fields mean.",
+            "common_fields": common,
+            "fields_by_type": by_type,
+            "types": schema_guide::types(used, &["EffectSpec"], defs),
+            "notation": schema_guide::legend(),
         }));
     }
 
     let node_key = lower.strip_prefix("node:").unwrap_or(&lower);
-    if let Some((_, variant_schema)) = node_variants.iter().find(|(k, _)| k == node_key) {
-        let mut refs = BTreeSet::new();
-        collect_refs(variant_schema, &mut refs);
-        let mut extra = Map::new();
-        let mut queue: Vec<String> = refs.into_iter().collect();
-        let mut seen = BTreeSet::new();
-        while let Some(name) = queue.pop() {
-            if !seen.insert(name.clone()) || name == "Node" || name == "NodeContent" {
-                continue;
-            }
-            if let Some(def) = defs.get(&name) {
-                let mut sub = BTreeSet::new();
-                collect_refs(def, &mut sub);
-                for s in sub {
-                    if !seen.contains(&s) {
-                        queue.push(s);
-                    }
-                }
-                extra.insert(name, def.clone());
-            }
-        }
+    if let Some((_, variant)) = node_variants.iter().find(|(k, _)| k == node_key) {
+        let mut used = BTreeSet::new();
+        let fields = schema_guide::fields(node_key, variant, defs, &mut used);
         let mut res = json!({
             "topic": format!("node:{node_key}"),
-            "schema": variant_schema,
-            "definitions": extra,
+            "usage": "Also accepts the common fields in topic `nodes` (id, in, out, box, opacity, transform, effects, ...).",
+            "fields": fields,
+            "types": schema_guide::types(used, &[], defs),
         });
         if node_key == "gpu" {
             res["gpu_ops"] = json!({
@@ -342,26 +265,17 @@ pub fn scene_schema_topic(topic: Option<&str>) -> Result<Value> {
                 "nature": ["sky", "clouds", "stars", "fire", "smoke", "rain", "snowfall", "water"],
                 "illustrated": ["toon", "relight", "light_pool", "cast_shadow", "moon", "milky_way", "aurora", "torch", "embers", "ripples", "splashes", "lightning", "mist", "steam", "rig"],
                 "compositing_and_fx": ["glass_pane", "film_look", "displace", "tile", "color_matrix", "composite", "clip_camera", "lottie", "block"],
-                "tip": "Run `ultrafast ops <op>` for exact ports, parameters, and defaults of any GPU op. Wire inputs by kino node id or `$backdrop`."
+                "tip": "Query topic `gpu:<op>` (e.g. `gpu:noise`) for exact ports, parameters, and defaults of any GPU op. Wire inputs by kino node id or `$backdrop`."
             });
         }
         return Ok(res);
     }
 
     Err(anyhow!(
-        "unknown schema topic `{raw_topic}`. Valid topics: {} or a node type (e.g. `pointer`, `window_frame`, `text`, `captions`, `video`).",
-        SCHEMA_TOPICS.join(", ")
+        "unknown schema topic `{raw_topic}`. Topics: {}. Node types: {}.",
+        SCHEMA_TOPICS.join(", "),
+        node_names.join(", ")
     ))
-}
-
-fn pick_defs(defs: &Map<String, Value>, names: &[&str]) -> Map<String, Value> {
-    let mut out = Map::new();
-    for &name in names {
-        if let Some(v) = defs.get(name) {
-            out.insert(name.to_string(), v.clone());
-        }
-    }
-    out
 }
 
 fn extract_node_variants(defs: &Map<String, Value>) -> Vec<(String, Value)> {
@@ -389,48 +303,4 @@ fn extract_node_variants(defs: &Map<String, Value>) -> Vec<(String, Value)> {
         }
     }
     out
-}
-
-fn extract_tagged_names(spec: Option<&Value>) -> Vec<String> {
-    let mut out = Vec::new();
-    let Some(arr) = spec
-        .and_then(|s| s.get("oneOf").or_else(|| s.get("anyOf")))
-        .and_then(Value::as_array)
-    else {
-        return out;
-    };
-    for item in arr {
-        if let Some(t) = item
-            .get("properties")
-            .and_then(|p| p.get("type"))
-            .and_then(|tv| tv.get("enum"))
-            .and_then(Value::as_array)
-            .and_then(|a| a.first())
-            .and_then(Value::as_str)
-        {
-            out.push(t.to_string());
-        }
-    }
-    out
-}
-
-fn collect_refs(val: &Value, out: &mut BTreeSet<String>) {
-    match val {
-        Value::Object(map) => {
-            if let Some(r) = map.get("$ref").and_then(Value::as_str) {
-                if let Some(name) = r.strip_prefix("#/definitions/") {
-                    out.insert(name.to_string());
-                }
-            }
-            for v in map.values() {
-                collect_refs(v, out);
-            }
-        }
-        Value::Array(arr) => {
-            for v in arr {
-                collect_refs(v, out);
-            }
-        }
-        _ => {}
-    }
 }

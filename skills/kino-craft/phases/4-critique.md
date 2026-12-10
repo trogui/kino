@@ -19,7 +19,7 @@ kino fingerprint scene.kino.json --json > fingerprint.json            # if suppo
 
 ## Step 2 — Invoke `kino-critic` in a Clean Context
 
-Delegate to a fresh subagent using `skills/kino-critic/SKILL.md` (if subagents are unavailable, explicitly adopt the `kino-critic` rubric strictly against the rendered artifacts, ignoring your drafting rationale).
+Delegate to a fresh subagent using `skills/kino-critic/SKILL.md` (MCP: `skill://kino-critic/SKILL.md`) (if subagents are unavailable, explicitly adopt the `kino-critic` rubric strictly against the rendered artifacts, ignoring your drafting rationale).
 
 **Give the critic ONLY:**
 - The 8-field `Treatment` (including `RISK`).

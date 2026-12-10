@@ -26,10 +26,54 @@ pub enum ExpandError {
     RepeatMissingTemplate { pointer: String },
     #[error("repeat node at {pointer} needs either `count` or non-empty `items`")]
     RepeatMissingItems { pointer: String },
-    #[error("template substitution error at {pointer}: {message}")]
+    #[error("{message} (at {pointer})")]
     TemplateError { pointer: String, message: String },
-    #[error("time error at {pointer}: {err}")]
+    #[error("{err} (at {pointer})")]
     Time { pointer: String, err: TimeError },
+}
+
+impl ExpandError {
+    pub fn pointer(&self) -> String {
+        match self {
+            Self::Marker { marker, .. } => format!("/markers/{marker}"),
+            Self::UnknownDef { pointer, .. }
+            | Self::CyclicDef { pointer, .. }
+            | Self::RepeatMissingTemplate { pointer }
+            | Self::RepeatMissingItems { pointer }
+            | Self::TemplateError { pointer, .. }
+            | Self::Time { pointer, .. } => pointer.clone(),
+        }
+    }
+
+    pub fn fix_hint(&self, scene: &Scene) -> Option<String> {
+        let list = |label: &str, names: Vec<&String>| {
+            if names.is_empty() {
+                format!("the scene defines no {label}")
+            } else {
+                let names: Vec<&str> = names.into_iter().map(String::as_str).collect();
+                format!("defined {label}: {}", names.join(", "))
+            }
+        };
+        match self {
+            Self::Marker { err: TimeError::InvalidExpr(_), .. }
+            | Self::Time { err: TimeError::InvalidExpr(_), .. } => Some(
+                "Use seconds (`1.5`, `\"1.5s\"`) or a marker plus an offset (`\"@intro + 0.2s\"`).".to_string(),
+            ),
+            Self::Marker { err: TimeError::CyclicMarker(_), .. }
+            | Self::Time { err: TimeError::CyclicMarker(_), .. } => {
+                Some("Anchor one marker in the cycle to a plain time.".to_string())
+            }
+            Self::Marker { .. } | Self::Time { .. } => Some(list("markers", scene.markers.keys().collect())),
+            Self::UnknownDef { .. } => Some(list("defs", scene.defs.keys().collect())),
+            Self::TemplateError { message, .. } if message.contains("events clip") => {
+                Some(list("events clips", scene.events.keys().collect()))
+            }
+            Self::TemplateError { message, .. } if message.contains("unknown target") => {
+                Some(list("targets", scene.targets.keys().collect()))
+            }
+            _ => None,
+        }
+    }
 }
 
 pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
@@ -274,6 +318,7 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
         nodes,
         hud,
         requires_gpu: ctx.requires_gpu,
+        caption_sources: scene.caption_sources.clone(),
     })
 }
 
@@ -308,9 +353,72 @@ fn merge_shot_markers(
         .map_err(|(marker, err)| ExpandError::Marker { marker, err })
 }
 
+fn captured_target(name: &str, scene: &Scene, stage_nodes: &[Node]) -> Option<[f64; 4]> {
+    let raw = scene.targets.get(name).copied();
+    scene.events.values().find_map(|clip| {
+        let boxed = *clip.boxes.get(name)?;
+        if raw.is_some_and(|r| r != boxed) {
+            return None;
+        }
+        let (Some((rect, fit)), _, _) = resolve_event_mapper(stage_nodes, scene, clip, None) else {
+            return None;
+        };
+        let viewport = clip.viewport?;
+        let [x, y, w, h] = boxed;
+        let [x0, y0] = map_event_pos_to_rect([x, y], viewport, rect, fit);
+        let [x1, y1] = map_event_pos_to_rect([x + w, y + h], viewport, rect, fit);
+        Some([x0, y0, x1 - x0, y1 - y0])
+    })
+}
+
+fn container_origin(nodes: &[Node], scene: &Scene, is_match: &dyn Fn(&Node) -> bool) -> Option<[f64; 2]> {
+    for n in nodes {
+        if is_match(n) {
+            return Some([0.0, 0.0]);
+        }
+        let bx = n.box_spec.as_ref();
+        let (children, origin) = match &n.content {
+            NodeContent::WindowFrame {
+                chrome,
+                bar_height,
+                children,
+                ..
+            } => {
+                let w = bx.and_then(|b| b.width).unwrap_or(scene.canvas.width as f64 * 0.86);
+                let h = bx.and_then(|b| b.height).unwrap_or(scene.canvas.height as f64 * 0.82);
+                let x = bx
+                    .and_then(|b| b.x)
+                    .unwrap_or((scene.canvas.width as f64 - w) * 0.5);
+                let y = bx
+                    .and_then(|b| b.y)
+                    .unwrap_or((scene.canvas.height as f64 - h) * 0.5);
+                let bar = if chrome.as_deref() == Some("none") {
+                    0.0
+                } else {
+                    bar_height.unwrap_or(38.0).max(0.0)
+                };
+                (children, [x, y + bar])
+            }
+            NodeContent::Group { children, .. } => (
+                children,
+                [
+                    bx.and_then(|b| b.x).unwrap_or(0.0),
+                    bx.and_then(|b| b.y).unwrap_or(0.0),
+                ],
+            ),
+            _ => continue,
+        };
+        if let Some([x, y]) = container_origin(children, scene, is_match) {
+            return Some([origin[0] + x, origin[1] + y]);
+        }
+    }
+    None
+}
+
 fn resolve_target_rect(
     target: &TargetRect,
     scene: &Scene,
+    stage_nodes: &[Node],
     pointer: &str,
 ) -> Result<[f64; 4], ExpandError> {
     match target {
@@ -319,7 +427,8 @@ fn resolve_target_rect(
             if matches!(name.as_str(), "full" | "canvas") {
                 return Ok([0.0, 0.0, scene.canvas.width as f64, scene.canvas.height as f64]);
             }
-            scene.targets.get(name).copied().ok_or_else(|| {
+            let found = captured_target(name, scene, stage_nodes).or_else(|| scene.targets.get(name).copied());
+            found.ok_or_else(|| {
                 ExpandError::TemplateError {
                     pointer: pointer.to_string(),
                     message: format!("unknown target `{name}`; define it in `targets` or `targets_file`"),
@@ -359,8 +468,9 @@ fn resolve_camera(
                     pointer: format!("{ptr}/t"),
                     err,
                 })?;
-                let [x, y, w, h] = resolve_target_rect(&fk.target, scene, &format!("{ptr}/target"))?;
-                let pad = fk.padding.unwrap_or(80.0);
+                let [x, y, w, h] = resolve_target_rect(&fk.target, scene, scope_nodes, &format!("{ptr}/target"))?;
+                let is_full_canvas = w >= cw - 1.0 && h >= ch - 1.0;
+                let pad = fk.padding.unwrap_or(if is_full_canvas { 0.0 } else { 80.0 });
                 let [it, ir, ib, il] = fk.inset.unwrap_or([0.0, 0.0, 0.0, 0.0]);
                 let avail_w = (cw - il - ir).max(64.0);
                 let avail_h = (ch - it - ib).max(64.0);
@@ -370,8 +480,14 @@ fn resolve_camera(
                 let z = zx.min(zy).clamp(0.2, max_z);
                 let view_cx = il + avail_w * 0.5;
                 let view_cy = it + avail_h * 0.5;
-                let px = (x + w * 0.5) - cw * 0.5 - (view_cx - cw * 0.5) / z;
-                let py = (y + h * 0.5) - ch * 0.5 - (view_cy - ch * 0.5) / z;
+                let mut px = (x + w * 0.5) - cw * 0.5 - (view_cx - cw * 0.5) / z;
+                let mut py = (y + h * 0.5) - ch * 0.5 - (view_cy - ch * 0.5) / z;
+                if fk.clamp_to_canvas.unwrap_or(false) && z >= 1.0 {
+                    let max_px = (cw * 0.5 - cw / (2.0 * z)).max(0.0);
+                    let max_py = (ch * 0.5 - ch / (2.0 * z)).max(0.0);
+                    px = px.clamp(-max_px, max_px);
+                    py = py.clamp(-max_py, max_py);
+                }
                 let ease = fk
                     .ease
                     .clone()
@@ -414,8 +530,16 @@ fn resolve_camera(
                 scope_duration,
                 &format!("{cam_ptr}/follow"),
             )?;
+            let zoom_anim = match &fl.zoom {
+                Some(z) => Some(z.resolve(markers, 0.0).map_err(|err| ExpandError::Time {
+                    pointer: format!("{cam_ptr}/follow/zoom"),
+                    err,
+                })?),
+                None => None,
+            };
             let (p, z) = simulate_follow_camera(
                 fl,
+                zoom_anim.as_ref(),
                 &pos_anim,
                 &click_ts,
                 scene.canvas.width.max(1) as f64,
@@ -722,6 +846,21 @@ fn find_pointer_node<'a>(nodes: &'a [Node], target_id: &str) -> Option<&'a Node>
     None
 }
 
+fn pointer_node_path(nodes: &[Node], target_id: &str, base: &str) -> Option<String> {
+    nodes.iter().enumerate().find_map(|(i, n)| {
+        let here = format!("{base}/{i}");
+        if n.id.as_deref() == Some(target_id) && matches!(n.content, NodeContent::Pointer { .. }) {
+            return Some(here);
+        }
+        match &n.content {
+            NodeContent::Group { children, .. } | NodeContent::WindowFrame { children, .. } => {
+                pointer_node_path(children, target_id, &format!("{here}/children"))
+            }
+            _ => None,
+        }
+    })
+}
+
 fn resolve_follow_source(
     fl: &CameraFollowSpec,
     scene: &Scene,
@@ -756,15 +895,32 @@ fn resolve_follow_source(
         } = &pnode.content
         {
             if let Some(ev_name) = events {
-                let clip = scene.events.get(ev_name).ok_or_else(|| ExpandError::TemplateError {
-                    pointer: pointer.to_string(),
-                    message: format!("unknown events clip `{ev_name}` referenced by pointer `{}`", fl.pointer),
+                let clip = scene.events.get(ev_name).ok_or_else(|| {
+                    let nodes_ptr = format!("{}/nodes", pointer.trim_end_matches("/camera/follow"));
+                    let node_ptr = pointer_node_path(scope_nodes, &fl.pointer, &nodes_ptr)
+                        .unwrap_or_else(|| pointer.to_string());
+                    ExpandError::TemplateError {
+                        pointer: format!("{node_ptr}/events"),
+                        message: format!("unknown events clip `{ev_name}` on pointer `{}`", fl.pointer),
+                    }
                 })?;
                 let (mapper, trim_in, speed) =
                     resolve_event_mapper(scope_nodes, scene, clip, pnode.box_spec.as_ref());
                 let vp = clip.viewport.unwrap_or([scene.canvas.width, scene.canvas.height]);
+                let has_box = pnode
+                    .box_spec
+                    .as_ref()
+                    .is_some_and(|b| b.width.is_some() && b.height.is_some());
+                let origin = if has_box {
+                    container_origin(scope_nodes, scene, &|n| std::ptr::eq(n, pnode)).unwrap_or([0.0, 0.0])
+                } else {
+                    [0.0, 0.0]
+                };
                 let map_pt = |pt: [f64; 2]| match mapper {
-                    Some((rect, fit)) => map_event_pos_to_rect(pt, vp, rect, fit),
+                    Some((rect, fit)) => {
+                        let [x, y] = map_event_pos_to_rect(pt, vp, rect, fit);
+                        [x + origin[0], y + origin[1]]
+                    }
                     None => pt,
                 };
                 let pos_anim = resolve_clip_waypoints(
@@ -794,6 +950,7 @@ fn resolve_follow_source(
                         let [x, y, w, h] = resolve_target_rect(
                             &TargetRect::Named(tname.clone()),
                             scene,
+                            scope_nodes,
                             &format!("{pointer}/waypoints/{wi}/target"),
                         )?;
                         [x + w * 0.5, y + h * 0.5]
@@ -867,6 +1024,7 @@ fn resolve_follow_source(
 
 fn simulate_follow_camera(
     fl: &CameraFollowSpec,
+    zoom_anim: Option<&ResolvedAnim<f64>>,
     pos_anim: &ResolvedAnim<[f64; 2]>,
     click_times: &[f64],
     cw: f64,
@@ -879,11 +1037,8 @@ fn simulate_follow_camera(
     let dt = 1.0 / step_fps;
     let total_steps = ((dur * step_fps).ceil() as usize).max(1);
 
-    let base_zoom = fl.zoom.unwrap_or(1.0).clamp(1.0, 6.0);
-    let click_zoom = fl
-        .click_zoom
-        .unwrap_or((base_zoom * 1.65).max(1.8))
-        .clamp(base_zoom, 6.0);
+    let zoom_at = |t: f64| zoom_anim.map(|a| a.eval(t)).unwrap_or(1.0).clamp(1.0, 6.0);
+    let base_zoom = zoom_at(0.0);
     let click_hold = fl.click_hold.unwrap_or(1.1).max(0.15);
     let dead_zone = fl.dead_zone.unwrap_or(110.0).max(0.0);
     let tau = fl.smoothing.unwrap_or(0.32).max(0.05);
@@ -925,7 +1080,12 @@ fn simulate_follow_camera(
         let in_click = click_times
             .iter()
             .any(|&ct| t >= ct - 0.18 && t <= ct + click_hold);
-        let z_target = if in_click { click_zoom } else { base_zoom };
+        let rest_zoom = zoom_at(t);
+        let z_target = if in_click {
+            fl.click_zoom.unwrap_or((rest_zoom * 1.65).max(1.8)).clamp(rest_zoom, 6.0)
+        } else {
+            rest_zoom
+        };
 
         let eff_dead = if in_click { 0.0 } else { dead_zone };
         let dx = ptr[0] - focus_target[0];
@@ -1873,6 +2033,7 @@ impl<'a> ExpandCtx<'a> {
                             let [x, y, w, h] = resolve_target_rect(
                                 &TargetRect::Named(tname.clone()),
                                 self.scene,
+                            self.stage_nodes,
                                 &format!("{wptr}/target"),
                             )?;
                             [x + w * 0.5, y + h * 0.5]
@@ -1897,8 +2058,24 @@ impl<'a> ExpandCtx<'a> {
                     let vp = ev
                         .viewport
                         .unwrap_or([self.scene.canvas.width, self.scene.canvas.height]);
+                    let has_box = node
+                        .box_spec
+                        .as_ref()
+                        .is_some_and(|b| b.width.is_some() && b.height.is_some());
+                    let origin = if has_box {
+                        [0.0, 0.0]
+                    } else {
+                        container_origin(self.stage_nodes, self.scene, &|n| {
+                            n.id == node.id
+                                && matches!(&n.content, NodeContent::Pointer { events: e, .. } if e == events)
+                        })
+                        .unwrap_or([0.0, 0.0])
+                    };
                     let map_pt = |pt: [f64; 2]| match mapper {
-                        Some((rect, fit)) => map_event_pos_to_rect(pt, vp, rect, fit),
+                        Some((rect, fit)) => {
+                            let [x, y] = map_event_pos_to_rect(pt, vp, rect, fit);
+                            [x - origin[0], y - origin[1]]
+                        }
                         None => pt,
                     };
                     resolve_clip_waypoints(&ev.waypoints, time_in, trim_in, speed, [0.0, 0.0], map_pt)
@@ -2400,6 +2577,7 @@ impl<'a> ExpandCtx<'a> {
                         let [x, y, w, h] = resolve_target_rect(
                             &fk.target,
                             self.scene,
+                            self.stage_nodes,
                             &format!("{fptr}/target"),
                         )?;
                         let pad = fk.padding.unwrap_or(*padding);
@@ -2417,7 +2595,7 @@ impl<'a> ExpandCtx<'a> {
                     params.insert("u3".to_string(), serde_json::json!({ "keys": u3 }));
                 } else if let Some(tgt) = target {
                     let [x, y, w, h] =
-                        resolve_target_rect(tgt, self.scene, &format!("{pointer}/target"))?;
+                        resolve_target_rect(tgt, self.scene, self.stage_nodes, &format!("{pointer}/target"))?;
                     params.insert("u0".to_string(), serde_json::json!(x - *padding));
                     params.insert("u1".to_string(), serde_json::json!(y - *padding));
                     params.insert("u2".to_string(), serde_json::json!(w + 2.0 * *padding));

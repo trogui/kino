@@ -1,10 +1,13 @@
 pub mod backend;
+pub mod captions;
 pub mod check;
 pub mod curve;
 pub mod diff;
 pub mod expand;
 pub mod fingerprint;
 pub mod fmt;
+mod font_metrics;
+mod schema_guide;
 pub(crate) mod geometry_check;
 pub mod inspect;
 pub mod layout;
@@ -1937,5 +1940,392 @@ mod tests {
             Some("wood taps over quiet room tone")
         );
         assert!(resolved.audio.iter().any(|a| a.sfx_params.is_some()));
+    }
+
+    fn parse_error(node: &str) -> String {
+        parse_scene(&format!(
+            r##"{{ "canvas": {{ "width": 1920, "height": 1080, "duration": 2 }}, "nodes": [{node}] }}"##
+        ))
+        .expect_err("scene should be rejected")
+        .to_string()
+    }
+
+    #[test]
+    fn silent_fallback_values_are_rejected_with_a_location() {
+        let cases = [
+            (r##"{ "type": "text", "text": "a", "font": "ultrafast:monoo" }"##, "/nodes/0/font", "ultrafast:mono"),
+            (r##"{ "type": "text", "text": "a", "size": "150px" }"##, "/nodes/0/size", "150"),
+            (r##"{ "type": "text", "text": "a", "color": "greenish" }"##, "/nodes/0/color", "#rrggbb"),
+            (r##"{ "type": "pointer", "style": "laser" }"##, "/nodes/0/style", "arrow, dot"),
+            (r##"{ "type": "window_frame", "chrome": "windows95" }"##, "/nodes/0/chrome", "windows"),
+            (r##"{ "type": "captions", "words": "0 1 hi", "style": "karaokee" }"##, "/nodes/0/style", "karaoke"),
+        ];
+        for (node, pointer, hint) in cases {
+            let msg = parse_error(node);
+            assert!(msg.contains(pointer) && msg.contains(hint), "{node}: {msg}");
+        }
+    }
+
+    fn check_codes(raw: &str) -> Vec<String> {
+        check_scene(&parse_scene(raw).unwrap())
+            .diagnostics
+            .into_iter()
+            .map(|d| d.code)
+            .collect()
+    }
+
+    #[test]
+    fn ease_on_the_last_key_warns_only_when_it_is_lost() {
+        let scene = |first: &str, last: &str| {
+            format!(
+                r##"{{ "canvas": {{ "width": 1920, "height": 1080, "duration": 2 }}, "nodes": [
+                {{ "type": "rect", "fill": "#ffffff", "box": {{ "x": 0, "y": 0, "width": 100, "height": 100 }},
+                   "opacity": [{{ "t": 0, "v": 0{first} }}, {{ "t": 1, "v": 1{last} }}] }}] }}"##
+            )
+        };
+        let ease = r#", "ease": "out_cubic""#;
+        let has = |raw: String| check_codes(&raw).contains(&"ease_on_last_key".to_string());
+        assert!(has(scene("", ease)));
+        assert!(!has(scene(ease, "")));
+        assert!(!has(scene(ease, ease)));
+        assert!(!has(scene("", "")));
+    }
+
+    #[test]
+    fn captions_over_footage_need_a_background() {
+        let scene = |bg: &str| {
+            format!(
+                r##"{{ "canvas": {{ "width": 1920, "height": 1080, "duration": 2 }}, "nodes": [
+                {{ "type": "video", "src": "a.mp4", "box": {{ "width": 1920, "height": 1080 }} }},
+                {{ "type": "captions", "words": "0 1 hi"{bg}, "box": {{ "x": 100, "y": 900, "width": 800, "height": 90 }} }}] }}"##
+            )
+        };
+        let code = "caption_over_footage".to_string();
+        assert!(check_codes(&scene("")).contains(&code));
+        assert!(!check_codes(&scene(r##", "background": "#000000b3""##)).contains(&code));
+    }
+
+    #[test]
+    fn unknown_events_clip_points_at_the_pointer_node() {
+        let raw = r##"{ "canvas": { "width": 1920, "height": 1080, "duration": 2 },
+            "events": { "add": { "waypoints": [], "clicks": [] } },
+            "shots": [{ "duration": 2, "camera": { "follow": { "pointer": "cur" } },
+                "nodes": [{ "type": "rect" }, { "id": "cur", "type": "pointer", "events": "ad" }] }] }"##;
+        let report = check_scene(&parse_scene(raw).unwrap());
+        let d = &report.diagnostics[0];
+        assert_eq!(d.json_pointer, "/shots/0/nodes/1/events");
+        assert!(d.fix_hint.as_deref().unwrap().contains("add"));
+    }
+
+    #[test]
+    fn guide_scenes_pass_their_own_check() {
+        for topic in ["example", "example:demo", "example:captions"] {
+            let guide = scene_schema_topic(Some(topic)).unwrap();
+            let mut scene = guide["scene"].clone();
+            if topic == "example:demo" {
+                scene.as_object_mut().unwrap().remove("events_file");
+                scene["events"] = serde_json::json!({ "add": { "video": "add.mp4", "viewport": [1280, 720],
+                    "waypoints": [{ "t": 0, "pos": [640, 360] }], "clicks": [{ "t": 1, "pos": [640, 360] }] } });
+            }
+            let parsed = parse_scene(&scene.to_string()).unwrap();
+            let report = check_scene(&parsed);
+            assert!(report.ok && report.warnings == 0, "{topic}: {:?}", report.diagnostics);
+        }
+    }
+
+    #[test]
+    fn schema_topics_define_every_type_they_mention() {
+        let all = scene_schema().unwrap();
+        let defs = all["definitions"].as_object().unwrap();
+        for topic in ["text", "group", "pointer", "captions", "window_frame", "path", "video"] {
+            let out = scene_schema_topic(Some(topic)).unwrap();
+            for label in out["fields"].as_object().unwrap().values() {
+                let label = label.as_str().unwrap();
+                for name in defs.keys().filter(|d| label.split([' ', '[', ']', ',']).any(|w| w == d.as_str())) {
+                    assert!(out["types"].get(name).is_some(), "{topic}: `{name}` is not defined");
+                }
+            }
+        }
+        assert!(scene_schema_topic(Some("index")).unwrap()["notation"]["keys"].as_str().unwrap().contains("STARTS"));
+    }
+
+    fn pointer_start(nodes: &str) -> [f64; 2] {
+        let raw = format!(
+            r##"{{ "canvas": {{ "width": 1920, "height": 1080, "duration": 2 }},
+            "events": {{ "a": {{ "video": "a.mp4", "viewport": [1280, 720], "boxes": {{ "btn": [640, 360, 100, 40] }},
+                "waypoints": [{{ "t": 0, "pos": [640, 360] }}], "clicks": [] }} }},
+            "camera": {{ "frame": [{{ "t": 0, "target": "btn", "padding": 200 }}] }}, "nodes": [{nodes}] }}"##
+        );
+        let scene = resolve_scene(&parse_scene(&raw).unwrap()).unwrap();
+        let pan = scene.camera.as_ref().unwrap().pan.as_ref().unwrap().eval(0.0);
+        assert!((pan[0] - 50.0).abs() < 0.5 && (pan[1] - 20.0).abs() < 0.5, "target ignores the window: {pan:?}");
+        fn find(nodes: &[ResolvedNode]) -> Option<[f64; 2]> {
+            nodes.iter().find_map(|n| {
+                if n.id == "cur_glyph" {
+                    let tr = n.transform.as_ref()?.translate.as_ref()?;
+                    return Some(tr.eval(0.0));
+                }
+                match &n.content {
+                    ResolvedContent::Group { children, .. } => find(children),
+                    _ => None,
+                }
+            })
+        }
+        find(&scene.nodes).expect("pointer has a position")
+    }
+
+    #[test]
+    fn captured_cursor_and_targets_follow_the_window() {
+        let window = |inner: &str| {
+            format!(
+                r##"{{ "type": "window_frame", "box": {{ "x": 320, "y": 142, "width": 1280, "height": 758 }}, "children": [
+                {{ "type": "video", "src": "a.mp4", "box": {{ "width": 1280, "height": 720 }} }}{inner}] }}"##
+            )
+        };
+        let cursor = r##", { "id": "cur", "type": "pointer", "events": "a" }"##;
+        let outside = pointer_start(&format!("{}{cursor}", window("")));
+        let inside = pointer_start(&window(cursor));
+        assert!((outside[0] - 960.0).abs() < 1.0 && (outside[1] - 540.0).abs() < 1.0, "{outside:?}");
+        assert!((inside[0] - 640.0).abs() < 1.0 && (inside[1] - 360.0).abs() < 1.0, "{inside:?}");
+    }
+
+    #[test]
+    fn caption_words_accept_an_array() {
+        let raw = r##"{ "canvas": { "width": 1080, "height": 1920, "duration": 2 }, "nodes": [
+            { "type": "captions", "words": [{ "word": "Why", "start": 0.3, "end": 0.6 }] }] }"##;
+        assert!(check_scene(&parse_scene(raw).unwrap()).ok);
+        assert!(parse_error(r##"{ "type": "captions", "words": [{ "word": "Why" }] }"##).contains("/words/0"));
+    }
+
+    #[test]
+    fn short_overlaps_in_long_scenes_are_found_and_crossfades_are_not() {
+        let scene = |fade_out: f64| {
+            format!(
+                r##"{{ "canvas": {{ "width": 1080, "height": 1920, "duration": 12 }}, "nodes": [
+                {{ "id": "a", "type": "text", "text": "starch", "box": {{ "x": 140, "y": 1100 }}, "out": {fade_out} }},
+                {{ "id": "b", "type": "text", "number": 4, "suffix": " C", "in": 3, "box": {{ "x": 140, "y": 1090 }} }}] }}"##
+            )
+        };
+        let code = "text_overlap".to_string();
+        assert!(check_codes(&scene(3.5)).contains(&code));
+        assert!(!check_codes(&scene(3.1)).contains(&code));
+    }
+
+    #[test]
+    fn lingering_caption_pages_warn_about_the_next_captions_node() {
+        let scene = |linger: &str| {
+            format!(
+                r##"{{ "canvas": {{ "width": 1080, "height": 1920, "duration": 6 }}, "nodes": [
+                {{ "id": "a", "type": "captions", "words": "0.2 2 one"{linger}, "box": {{ "x": 90, "y": 1400, "width": 900, "height": 200 }} }},
+                {{ "id": "b", "type": "captions", "words": "2.1 4 two", "box": {{ "x": 90, "y": 1400, "width": 900, "height": 200 }} }}] }}"##
+            )
+        };
+        let code = "text_overlap".to_string();
+        assert!(check_codes(&scene("")).contains(&code));
+        assert!(!check_codes(&scene(r#", "linger": 0"#)).contains(&code));
+    }
+
+    #[test]
+    fn translucent_fills_are_blended_before_the_contrast_check() {
+        let raw = r##"{ "canvas": { "width": 1920, "height": 1080, "duration": 4, "background": "#ffffff" }, "nodes": [
+            { "type": "group", "fill": "#1f6feb33", "box": { "x": 100, "y": 100 }, "layout": { "padding": 20 },
+              "children": [{ "type": "text", "text": "Beta", "color": "#1f6feb" }] }] }"##;
+        assert!(!check_codes(raw).contains(&"low_contrast".to_string()));
+    }
+
+    #[test]
+    fn missing_font_file_is_reported_as_missing_asset_at_font_pointer() {
+        let raw = r##"{ "canvas": { "width": 1000, "height": 500, "duration": 2, "background": "#ffffff" }, "nodes": [
+            { "id": "t", "type": "text", "text": "Hello", "font": "fonts/Missing.ttf", "size": 60, "color": "#000000", "box": { "x": 100, "y": 100 } }] }"##;
+        let scene = parse_scene(raw).unwrap();
+        let report = check_scene_for_path(&scene, false, None, Some(std::path::Path::new("/tmp/scene.kino.json")));
+        assert!(!report.ok);
+        let d = report.diagnostics.iter().find(|d| d.code == "missing_asset").unwrap();
+        assert_eq!(d.json_pointer, "/nodes/0/font");
+        assert_eq!(d.node_id.as_deref(), Some("t"));
+    }
+
+    #[test]
+    fn text_out_of_bounds_respects_parent_group_transform() {
+        let inside = r##"{ "canvas": { "width": 400, "height": 400, "duration": 2 }, "nodes": [
+            { "id": "g", "type": "group", "transform": { "translate": [200, 200] }, "children": [
+                { "id": "lbl", "type": "text", "text": "Hi", "size": 24, "color": "#ffffff", "box": { "x": -20, "y": -10, "width": 60, "height": 30 } }] }] }"##;
+        assert!(!check_codes(inside).contains(&"out_of_bounds".to_string()));
+        let outside = r##"{ "canvas": { "width": 400, "height": 400, "duration": 2 }, "nodes": [
+            { "id": "g", "type": "group", "transform": { "translate": [420, 0] }, "children": [
+                { "id": "lbl", "type": "text", "text": "Hi", "size": 24, "color": "#ffffff", "box": { "x": 20, "y": 20, "width": 60, "height": 30 } }] }] }"##;
+        assert!(check_codes(outside).contains(&"out_of_bounds".to_string()));
+    }
+
+    #[test]
+    fn text_clipped_warns_when_clip_group_cuts_text_but_not_slide_reveals() {
+        let cut = r##"{ "canvas": { "width": 1080, "height": 1920, "duration": 4 }, "nodes": [
+            { "id": "line", "type": "group", "clip": true, "box": { "x": 80, "y": 400, "width": 600, "height": 260 },
+              "children": [{ "id": "big", "type": "text", "text": "Dragons", "font": "ultrafast:display", "size": 290, "weight": 800, "color": "#ffffff", "box": { "x": 0, "y": 0, "width": 600, "height": 260 } }] }] }"##;
+        assert!(check_codes(cut).contains(&"text_clipped".to_string()));
+
+        let reveal = r##"{ "canvas": { "width": 1080, "height": 1920, "duration": 4 }, "nodes": [
+            { "id": "line", "type": "group", "clip": true, "box": { "x": 80, "y": 400, "width": 980, "height": 260 },
+              "children": [{ "id": "ok", "type": "text", "text": "Dragons", "font": "ultrafast:display", "size": 160, "weight": 800, "color": "#ffffff", "box": { "x": 10, "y": 0, "width": 960, "height": 260 },
+                "transform": { "translate": [{ "t": 0, "v": [0, 300], "ease": "snappy" }, { "t": 0.6, "v": [0, 0] }] } }] }] }"##;
+        assert!(!check_codes(reveal).contains(&"text_clipped".to_string()));
+    }
+
+    #[test]
+    fn off_canvas_path_without_box_warns_never_visible() {
+        let raw = r##"{ "canvas": { "width": 1000, "height": 500, "duration": 2 }, "nodes": [
+            { "id": "p", "type": "path", "d": "M 1200 100 L 1800 400", "stroke": { "color": "#ff0000", "width": 10 } }] }"##;
+        assert!(check_codes(raw).contains(&"never_visible".to_string()));
+    }
+
+    #[test]
+    fn too_brief_merges_same_text_continuing_across_shots() {
+        let raw = r##"{ "canvas": { "width": 1920, "height": 1080, "duration": 6 }, "shots": [
+            { "id": "s1", "duration": 4.5, "nodes": [
+                { "id": "h1", "type": "text", "text": "NORTH BEACH SWELL REPORT", "size": 36, "color": "#ffffff", "box": { "x": 100, "y": 100 } }] },
+            { "id": "s2", "duration": 1.5, "nodes": [
+                { "id": "h2", "type": "text", "text": "NORTH BEACH SWELL REPORT", "size": 36, "color": "#ffffff", "box": { "x": 100, "y": 100 } }] }
+        ] }"##;
+        assert!(!check_codes(raw).contains(&"too_brief".to_string()));
+    }
+
+    #[test]
+    fn rhythm_measures_trim_end_paths_and_moving_groups_despite_big_zoom() {
+        let raw = r##"{ "canvas": { "width": 1080, "height": 1920, "fps": 30, "duration": 8 }, "nodes": [
+            { "id": "zoomer", "type": "rect", "fill": "#222222", "box": { "x": 0, "y": 0, "width": 1080, "height": 1920 }, "out": 2.0,
+              "transform": { "scale": [{ "t": 1.0, "v": 1, "ease": "in_expo" }, { "t": 1.8, "v": 30 }] } },
+            { "id": "stroke", "type": "path", "d": "M 100 900 L 980 900", "stroke": { "color": "#ff0000", "width": 20 },
+              "trim_end": [{ "t": 3.0, "v": 0, "ease": "snappy" }, { "t": 4.2, "v": 1 }] },
+            { "id": "mover", "type": "group",
+              "transform": { "translate": [{ "t": 5.0, "v": [0, 0], "ease": "out_cubic" }, { "t": 6.5, "v": [0, 400] }] },
+              "children": [{ "id": "bead", "type": "path", "d": "M 400 400 L 680 400 L 680 680 L 400 680 Z", "fill": "#f59e0b" }] }
+        ] }"##;
+        let scene = parse_scene(raw).unwrap();
+        let resolved = resolve_scene(&scene).unwrap();
+        let rhythm = analyze_rhythm(&resolved);
+        assert!(rhythm.energy_curve.iter().any(|b| b.t >= 3.0 && b.t <= 4.5 && b.energy > 0.05), "{:?}", rhythm.energy_curve);
+        assert!(rhythm.energy_curve.iter().any(|b| b.t >= 5.0 && b.t <= 6.8 && b.energy > 0.05), "{:?}", rhythm.energy_curve);
+        let slop = analyze_slop(&resolved);
+        assert!(!slop.findings.iter().any(|d| d.code == "R9"), "{:?}", slop.findings);
+    }
+
+    #[test]
+    fn v11_ignores_overlapping_boxes_stroke_only_paths_and_inactive_captions() {
+        let raw = r##"{ "canvas": { "width": 1080, "height": 1920, "duration": 8, "background": "#12233a" }, "nodes": [
+            { "id": "grid", "type": "path", "d": "M 0 0 L 1080 1920", "stroke": { "color": "#ffffff33", "width": 2 } },
+            { "id": "card", "type": "rect", "fill": "#1d3557", "box": { "x": 140, "y": 420, "width": 800, "height": 640 } },
+            { "id": "d1", "type": "ellipse", "fill": "#f59e0b", "box": { "x": 200, "y": 500, "width": 40, "height": 40 } },
+            { "id": "d2", "type": "ellipse", "fill": "#f59e0b", "box": { "x": 300, "y": 500, "width": 40, "height": 40 } },
+            { "id": "d3", "type": "ellipse", "fill": "#f59e0b", "box": { "x": 400, "y": 500, "width": 40, "height": 40 } },
+            { "id": "d4", "type": "ellipse", "fill": "#f59e0b", "box": { "x": 500, "y": 500, "width": 40, "height": 40 } },
+            { "id": "c1", "type": "captions", "words": "0.1 1.5 One", "linger": 0, "box": { "x": 60, "y": 1480, "width": 960, "height": 260 } },
+            { "id": "c2", "type": "captions", "words": "2.0 3.5 Two", "linger": 0, "box": { "x": 60, "y": 1480, "width": 960, "height": 260 } },
+            { "id": "c3", "type": "captions", "words": "4.0 5.5 Three", "linger": 0, "box": { "x": 60, "y": 1480, "width": 960, "height": 260 } },
+            { "id": "c4", "type": "captions", "words": "6.0 7.5 Four", "linger": 0, "box": { "x": 60, "y": 1480, "width": 960, "height": 260 } }
+        ] }"##;
+        let scene = parse_scene(raw).unwrap();
+        let report = check_scene_with_options(&scene, true, None);
+        assert!(!report.diagnostics.iter().any(|d| d.code == "V11"), "{:?}", report.diagnostics);
+    }
+
+    #[test]
+    fn caption_paging_breaks_sentences_pauses_srt_cues_and_avoids_orphans() {
+        let json_words = r#"[
+            {"word":"Loose","start":0.2,"end":0.5},
+            {"word":"starch","start":0.5,"end":0.8},
+            {"word":"keeps","start":0.8,"end":1.1},
+            {"word":"bread","start":1.1,"end":1.4},
+            {"word":"soft.","start":1.4,"end":1.8},
+            {"word":"Toast","start":1.9,"end":2.2},
+            {"word":"melts","start":2.2,"end":2.5},
+            {"word":"it","start":3.1,"end":3.4}
+        ]"#;
+        let pages = crate::captions::split_caption_pages(
+            json_words,
+            Some("ultrafast:sans"),
+            112.0,
+            800.0,
+            0.0,
+            false,
+            800.0,
+            2,
+        );
+        assert!(pages.len() >= 3, "{pages:?}");
+        assert!(pages[0].words.len() >= 2 && pages[1].words.len() >= 2, "{pages:?}");
+        assert_eq!(pages[1].words.last().unwrap().word, "soft.");
+        assert_eq!(pages[2].words[0].word, "Toast");
+        assert_eq!(pages.last().unwrap().words[0].word, "it");
+
+        let srt = "1\n00:00:00,200 --> 00:00:01,000\nFirst cue\n\n2\n00:00:01,100 --> 00:00:02,000\nSecond cue\n";
+        let srt_pages = crate::captions::split_caption_pages(srt, None, 48.0, 700.0, 0.0, false, 1200.0, 2);
+        assert_eq!(srt_pages.len(), 2);
+        assert_eq!(srt_pages[0].words.len(), 2);
+        assert_eq!(srt_pages[1].words.len(), 2);
+    }
+
+    #[test]
+    fn camera_frame_full_canvas_defaults_zero_padding_and_supports_clamp_to_canvas() {
+        let raw = r##"{ "canvas": { "width": 1920, "height": 1080, "duration": 4 }, "camera": { "frame": [
+            { "t": 0, "target": [0, 0, 1920, 1080] },
+            { "t": 2, "target": [1700, 900, 220, 180], "max_zoom": 2.0, "clamp_to_canvas": true }
+        ] }, "nodes": [] }"##;
+        let resolved = resolve_scene(&parse_scene(raw).unwrap()).unwrap();
+        let cam = resolved.camera.unwrap();
+        let z0 = cam.zoom.as_ref().unwrap().eval(0.0);
+        let p0 = cam.pan.as_ref().unwrap().eval(0.0);
+        assert!((z0 - 1.0).abs() < 1e-6, "z0={z0}");
+        assert!(p0[0].abs() < 1e-6 && p0[1].abs() < 1e-6, "p0={p0:?}");
+        let z1 = cam.zoom.as_ref().unwrap().eval(2.0);
+        let p1 = cam.pan.as_ref().unwrap().eval(2.0);
+        let max_px = 1920.0 * 0.5 - 1920.0 / (2.0 * z1);
+        let max_py = 1080.0 * 0.5 - 1080.0 / (2.0 * z1);
+        assert!(p1[0].abs() <= max_px + 1e-6 && p1[1].abs() <= max_py + 1e-6, "p1={p1:?}");
+    }
+
+    #[test]
+    fn empty_time_window_repeats_collapse_into_one_diagnostic() {
+        let raw = r##"{ "canvas": { "width": 1000, "height": 500, "duration": 4 },
+            "defs": { "row": { "type": "rect", "fill": "#ffffff", "in": 6, "out": 4, "box": { "x": 10, "y": 10, "width": 20, "height": 20 } } },
+            "nodes": [{ "id": "rows", "type": "repeat", "def": "row", "count": 4, "stagger": 0.5 }] }"##;
+        let report = check_scene(&parse_scene(raw).unwrap());
+        let errs: Vec<_> = report.diagnostics.iter().filter(|d| d.code == "empty_time_window").collect();
+        assert_eq!(errs.len(), 1);
+        assert!(errs[0].message.contains("3 more"), "{}", errs[0].message);
+    }
+
+    #[test]
+    fn path_morph_to_and_morph_resolve_and_contribute_rhythm_energy() {
+        let raw = r##"{ "canvas": { "width": 800, "height": 600, "duration": 2 }, "nodes": [
+            { "id": "m", "type": "path", "d": "M 100 100 L 500 100 L 500 400 L 100 400 Z",
+              "to": "M 300 50 L 600 450 L 100 450 Z",
+              "morph": [{ "t": 0.2, "v": 0, "ease": "in_out_cubic" }, { "t": 1.6, "v": 1 }],
+              "fill": "#f59e0b" }
+        ] }"##;
+        let scene = parse_scene(raw).unwrap();
+        let report = check_scene(&scene);
+        assert!(report.ok && report.warnings == 0, "{:?}", report.diagnostics);
+        let rhythm = analyze_rhythm(&resolve_scene(&scene).unwrap());
+        assert!(rhythm.peak_energy > 0.5 && rhythm.animated_segments >= 1);
+    }
+
+    #[test]
+    fn mask_misses_node_warns_when_mask_box_never_overlaps() {
+        let raw = r##"{ "canvas": { "width": 1920, "height": 1080, "duration": 2 }, "nodes": [
+            { "id": "g", "type": "group", "box": { "x": 1000, "y": 600, "width": 400, "height": 200 },
+              "children": [{ "id": "r", "type": "rect", "box": { "x": 0, "y": 0, "width": 400, "height": 200 }, "fill": "#f59e0b" }],
+              "mask": { "mode": "alpha", "node": { "id": "m", "type": "rect", "box": { "x": 0, "y": 0, "width": 400, "height": 200 }, "fill": "#ffffff" } } }
+        ] }"##;
+        assert!(check_codes(raw).contains(&"mask_misses_node".to_string()));
+    }
+
+    #[test]
+    fn sibling_ellipse_and_path_fills_provide_contrast_backdrop() {
+        let raw = r##"{ "canvas": { "width": 1920, "height": 1080, "duration": 2, "background": "#3f7f96" }, "nodes": [
+            { "id": "ring", "type": "group", "box": { "x": 100, "y": 100, "width": 400, "height": 400 }, "children": [
+                { "id": "disc", "type": "ellipse", "box": { "x": 0, "y": 0, "width": 400, "height": 400 }, "fill": "#e3eef2" },
+                { "id": "t", "type": "text", "text": "6207", "size": 40, "color": "#2c6176", "box": { "x": 140, "y": 170, "width": 140, "height": 60 } }
+            ] }
+        ] }"##;
+        assert!(!check_codes(raw).contains(&"low_contrast".to_string()));
     }
 }

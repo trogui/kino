@@ -91,6 +91,9 @@ fn resolve_marker(
             for (sign, term) in tokens {
                 let v = match term {
                     Term::Number(n) => n,
+                    Term::Marker(ref m) if !raw.contains_key(m) => {
+                        return Err((name.to_string(), TimeError::UnknownMarker(m.clone())));
+                    }
                     Term::Marker(ref m) => resolve_marker(m, raw, visiting, resolved)?,
                 };
                 sum += sign * v;

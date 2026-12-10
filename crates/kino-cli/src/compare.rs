@@ -1,4 +1,4 @@
-use crate::{eval_cli_time, load_scene, parent_dir};
+use crate::{ensure_previewable, eval_cli_time, load_scene, parent_dir};
 use anyhow::{anyhow, Context, Result};
 use kino_backend_ultrafast::UltrafastBackend;
 use kino_core::{
@@ -17,6 +17,10 @@ pub struct PairDistance {
     pub b: String,
     pub distance: f64,
     pub structural_distance: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_distance: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_structural_distance: Option<f64>,
     pub color_variant_warning: bool,
 }
 
@@ -62,6 +66,7 @@ pub fn render_compare(
 
     for (idx, path) in scene_paths.iter().enumerate() {
         let scene = load_scene(path)?;
+        ensure_previewable(path, &scene)?;
         let t = eval_cli_time(at_raw, &scene)
             .with_context(|| format!("--at for {}", path.display()))?;
         let resolved = resolve_scene(&scene)
@@ -147,7 +152,11 @@ pub fn render_compare(
     let mut writer = encoder.write_header()?;
     writer.write_image_data(&canvas)?;
 
-    let (distances, warnings) = compute_pair_distances(&fingerprints);
+    let (distances, warnings) = if compute_distance {
+        compute_pair_frame_distances(&fingerprints, &decoded)
+    } else {
+        (Vec::new(), Vec::new())
+    };
 
     Ok(CompareResult {
         output: out_path.display().to_string(),
@@ -160,33 +169,143 @@ pub fn render_compare(
     })
 }
 
-pub fn compute_pair_distances(
+pub fn compute_pair_frame_distances(
     fingerprints: &[(String, SceneFingerprint)],
+    decoded: &[(u32, u32, Vec<u8>)],
 ) -> (Vec<PairDistance>, Vec<String>) {
+    const W: u32 = 64;
+    const H: u32 = 36;
+    let thumbs: Vec<(Vec<f64>, Vec<f64>, Vec<f64>)> = decoded
+        .iter()
+        .map(|(w, h, rgba)| frame_signature(rgba, *w, *h, W, H))
+        .collect();
     let mut distances = Vec::new();
     let mut warnings = Vec::new();
     for i in 0..fingerprints.len() {
         for j in (i + 1)..fingerprints.len() {
             let (a_name, a_fp) = &fingerprints[i];
             let (b_name, b_fp) = &fingerprints[j];
-            let d = fingerprint_distance(a_fp, b_fp);
-            let sd = structural_distance(a_fp, b_fp);
-            let color_variant_warning = sd < 0.15 || d < 0.22;
+            let scene_d = fingerprint_distance(a_fp, b_fp);
+            let scene_sd = structural_distance(a_fp, b_fp);
+            let (frame_d, frame_sd) = match (thumbs.get(i), thumbs.get(j)) {
+                (Some(a), Some(b)) => compare_frame_signatures(a, b),
+                _ => (scene_d, scene_sd),
+            };
+            let color_variant_warning = frame_sd < 0.16 && (frame_d < 0.12 || scene_sd < 0.25);
             if color_variant_warning {
                 warnings.push(format!(
-                    "{a_name} vs {b_name}: structural_distance={sd:.3}, distance={d:.3} — likely a color variant rather than a distinct direction"
+                    "{a_name} vs {b_name}: structural_distance={frame_sd:.3}, distance={frame_d:.3} at this frame — likely a color variant rather than a distinct direction"
                 ));
             }
             distances.push(PairDistance {
                 a: a_name.clone(),
                 b: b_name.clone(),
-                distance: (d * 1000.0).round() / 1000.0,
-                structural_distance: (sd * 1000.0).round() / 1000.0,
+                distance: (frame_d * 1000.0).round() / 1000.0,
+                structural_distance: (frame_sd * 1000.0).round() / 1000.0,
+                scene_distance: Some((scene_d * 1000.0).round() / 1000.0),
+                scene_structural_distance: Some((scene_sd * 1000.0).round() / 1000.0),
                 color_variant_warning,
             });
         }
     }
     (distances, warnings)
+}
+
+fn frame_signature(rgba: &[u8], src_w: u32, src_h: u32, tw: u32, th: u32) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let n = (tw * th) as usize;
+    let mut rgb = vec![0.0_f64; n * 3];
+    let mut luma = vec![0.0_f64; n];
+    let sw = src_w.max(1) as f64;
+    let sh = src_h.max(1) as f64;
+    for dy in 0..th {
+        let sy0 = ((dy as f64) * sh / th as f64).floor() as u32;
+        let sy1 = (((dy + 1) as f64) * sh / th as f64).ceil() as u32;
+        let sy0 = sy0.min(src_h.saturating_sub(1));
+        let sy1 = sy1.max(sy0 + 1).min(src_h);
+        for dx in 0..tw {
+            let sx0 = ((dx as f64) * sw / tw as f64).floor() as u32;
+            let sx1 = (((dx + 1) as f64) * sw / tw as f64).ceil() as u32;
+            let sx0 = sx0.min(src_w.saturating_sub(1));
+            let sx1 = sx1.max(sx0 + 1).min(src_w);
+            let mut sr = 0.0;
+            let mut sg = 0.0;
+            let mut sb = 0.0;
+            let mut cnt = 0.0_f64;
+            for sy in sy0..sy1 {
+                for sx in sx0..sx1 {
+                    let idx = ((sy as usize) * (src_w as usize) + (sx as usize)) * 4;
+                    sr += rgba[idx] as f64 / 255.0;
+                    sg += rgba[idx + 1] as f64 / 255.0;
+                    sb += rgba[idx + 2] as f64 / 255.0;
+                    cnt += 1.0;
+                }
+            }
+            let c = cnt.max(1.0);
+            let r = sr / c;
+            let g = sg / c;
+            let b = sb / c;
+            let p = (dy * tw + dx) as usize;
+            rgb[p * 3] = r;
+            rgb[p * 3 + 1] = g;
+            rgb[p * 3 + 2] = b;
+            luma[p] = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        }
+    }
+    let mut edges = vec![0.0_f64; n];
+    let w = tw as usize;
+    let h = th as usize;
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w.saturating_sub(1) {
+            let gx = luma[y * w + (x + 1)] - luma[y * w + (x - 1)];
+            let gy = luma[(y + 1) * w + x] - luma[(y - 1) * w + x];
+            edges[y * w + x] = gx.hypot(gy);
+        }
+    }
+    (rgb, luma, edges)
+}
+
+fn compare_frame_signatures(
+    a: &(Vec<f64>, Vec<f64>, Vec<f64>),
+    b: &(Vec<f64>, Vec<f64>, Vec<f64>),
+) -> (f64, f64) {
+    let n = a.1.len().max(1) as f64;
+    let rgb_diff = a
+        .0
+        .iter()
+        .zip(&b.0)
+        .map(|(x, y)| (x - y).abs())
+        .sum::<f64>()
+        / (n * 3.0);
+
+    let norm_vec = |v: &[f64]| -> Vec<f64> {
+        let mean = v.iter().sum::<f64>() / v.len().max(1) as f64;
+        let var = v.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / v.len().max(1) as f64;
+        let std = var.sqrt();
+        if std < 1e-4 {
+            vec![0.0; v.len()]
+        } else {
+            v.iter().map(|x| (x - mean) / std).collect()
+        }
+    };
+    let corr_dist = |va: &[f64], vb: &[f64]| -> f64 {
+        let na = norm_vec(va);
+        let nb = norm_vec(vb);
+        let a_zero = na.iter().all(|&x| x == 0.0);
+        let b_zero = nb.iter().all(|&x| x == 0.0);
+        if a_zero && b_zero {
+            return 0.0;
+        }
+        if a_zero || b_zero {
+            return 1.0;
+        }
+        let dot: f64 = na.iter().zip(&nb).map(|(x, y)| x * y).sum::<f64>() / na.len().max(1) as f64;
+        (1.0 - dot.abs().clamp(0.0, 1.0)).clamp(0.0, 1.0)
+    };
+    let edge_dist = corr_dist(&a.2, &b.2);
+    let luma_dist = corr_dist(&a.1, &b.1);
+    let struct_dist = (0.65 * edge_dist + 0.35 * luma_dist).clamp(0.0, 1.0);
+    let frame_dist = (0.55 * rgb_diff.min(1.0) + 0.45 * struct_dist).clamp(0.0, 1.0);
+    (frame_dist, struct_dist)
 }
 
 pub fn convert_to_greyscale_thumb(path: &Path, target_w: u32, target_h: u32) -> Result<()> {
@@ -308,6 +427,7 @@ pub fn verify_loop(
     })?;
     let started = Instant::now();
     let scene = load_scene(scene_path)?;
+    ensure_previewable(scene_path, &scene)?;
     let resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
     let base_dir = parent_dir(scene_path);
     let backend = UltrafastBackend::discover();
@@ -532,5 +652,36 @@ mod tests {
         assert_eq!(default_preview_size(1080, 1080), "960x960");
         assert_eq!(default_preview_size(1080, 1350), "768x960");
         assert_eq!(default_preview_size(640, 360), "640x360");
+    }
+
+    #[test]
+    fn frame_distance_distinguishes_compositions_and_flags_color_swaps() {
+        let make = |bg: [u8; 3], fg: [u8; 3], left_box: bool| -> (u32, u32, Vec<u8>) {
+            let (w, h) = (64u32, 36u32);
+            let mut rgba = vec![0u8; (w * h * 4) as usize];
+            for y in 0..h {
+                for x in 0..w {
+                    let in_fg = if left_box {
+                        (4..24).contains(&x) && (6..30).contains(&y)
+                    } else {
+                        (38..60).contains(&x) && (12..24).contains(&y)
+                    };
+                    let c = if in_fg { fg } else { bg };
+                    let idx = ((y * w + x) * 4) as usize;
+                    rgba[idx] = c[0];
+                    rgba[idx + 1] = c[1];
+                    rgba[idx + 2] = c[2];
+                    rgba[idx + 3] = 255;
+                }
+            }
+            (w, h, rgba)
+        };
+        let a = frame_signature(&make([20, 40, 80], [240, 220, 200], true).2, 64, 36, 64, 36);
+        let swap = frame_signature(&make([80, 20, 40], [200, 240, 220], true).2, 64, 36, 64, 36);
+        let diff = frame_signature(&make([20, 40, 80], [240, 220, 200], false).2, 64, 36, 64, 36);
+        let (_, sd_swap) = compare_frame_signatures(&a, &swap);
+        let (_, sd_diff) = compare_frame_signatures(&a, &diff);
+        assert!(sd_swap < 0.16, "sd_swap={sd_swap}");
+        assert!(sd_diff > 0.5, "sd_diff={sd_diff}");
     }
 }

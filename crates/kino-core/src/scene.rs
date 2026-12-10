@@ -35,6 +35,14 @@ pub struct TreatmentMeta {
     pub sound: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spark: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -252,7 +260,7 @@ pub struct CameraFollowSpec {
     #[serde(alias = "events")]
     pub pointer: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub zoom: Option<f64>,
+    pub zoom: Option<Anim<f64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub click_zoom: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -305,6 +313,9 @@ pub struct Scene {
     #[serde(skip)]
     #[schemars(skip)]
     pub unknown_fields: Vec<UnknownField>,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub caption_sources: BTreeMap<String, String>,
 }
 
 pub fn parse_scene(raw: &str) -> Result<Scene, SceneParseError> {
@@ -433,6 +444,40 @@ fn parse_rect4(v: &Value) -> Option<[f64; 4]> {
     Some([arr[0].as_f64()?, arr[1].as_f64()?, arr[2].as_f64()?, arr[3].as_f64()?])
 }
 
+pub fn hydrate_caption_sources(scene: &mut Scene, base_dir: &Path) {
+    fn collect_nodes(nodes: &[Node], base_dir: &Path, out: &mut BTreeMap<String, String>) {
+        for n in nodes {
+            match &n.content {
+                NodeContent::Captions { src: Some(s), .. } => {
+                    if !out.contains_key(s) && !s.contains("{{") {
+                        let p = Path::new(s);
+                        let full = if p.is_absolute() {
+                            p.to_path_buf()
+                        } else {
+                            base_dir.join(p)
+                        };
+                        if let Ok(text) = std::fs::read_to_string(&full) {
+                            out.insert(s.clone(), text);
+                        }
+                    }
+                }
+                NodeContent::Group { children, .. }
+                | NodeContent::WindowFrame { children, .. } => {
+                    collect_nodes(children, base_dir, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = std::mem::take(&mut scene.caption_sources);
+    collect_nodes(&scene.nodes, base_dir, &mut out);
+    for shot in &scene.shots {
+        collect_nodes(&shot.nodes, base_dir, &mut out);
+    }
+    collect_nodes(&scene.hud, base_dir, &mut out);
+    scene.caption_sources = out;
+}
+
 pub fn load_scene_from_path(path: &Path) -> anyhow::Result<Scene> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("failed to read {}", path.display()))?;
@@ -444,6 +489,7 @@ pub fn load_scene_from_path(path: &Path) -> anyhow::Result<Scene> {
         .unwrap_or_else(|| Path::new("."));
     hydrate_targets(&mut scene, base)?;
     hydrate_events(&mut scene, base)?;
+    hydrate_caption_sources(&mut scene, base);
     Ok(scene)
 }
 
@@ -501,6 +547,8 @@ pub struct CameraFrameKey {
     pub inset: Option<[f64; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_zoom: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clamp_to_canvas: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ease: Option<Ease>,
 }
@@ -1615,7 +1663,11 @@ pub enum NodeContent {
     Captions {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         src: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "caption_words"
+        )]
         words: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         style: Option<String>,
@@ -1685,6 +1737,14 @@ pub enum NodeContent {
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         inputs: BTreeMap<String, String>,
     },
+}
+
+fn caption_words<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
+    Ok(match Option::<Value>::deserialize(de)? {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s),
+        Some(other) => Some(other.to_string()),
+    })
 }
 
 fn default_qr_fg() -> String {
@@ -2215,4 +2275,6 @@ pub struct ResolvedScene {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hud: Vec<ResolvedNode>,
     pub requires_gpu: bool,
+    #[serde(skip)]
+    pub caption_sources: BTreeMap<String, String>,
 }

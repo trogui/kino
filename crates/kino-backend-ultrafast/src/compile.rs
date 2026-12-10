@@ -10,6 +10,12 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
 pub fn compile_to_ultrafast(scene: &ResolvedScene) -> Value {
+    compile_to_ultrafast_with_sources(scene).0
+}
+
+pub fn compile_to_ultrafast_with_sources(
+    scene: &ResolvedScene,
+) -> (Value, BTreeMap<String, (String, String)>) {
     let layout = compute_layout(scene);
     let mut compiler = Compiler {
         scene,
@@ -17,10 +23,13 @@ pub fn compile_to_ultrafast(scene: &ResolvedScene) -> Value {
         stage_duration: scene.canvas.duration,
         nodes: Map::new(),
         compiled_ids: BTreeMap::new(),
+        node_sources: BTreeMap::new(),
+        current_source: None,
         pending_inputs: Vec::new(),
         seq: 0,
     };
-    compiler.compile()
+    let doc = compiler.compile();
+    (doc, compiler.node_sources)
 }
 
 struct Compiler<'a> {
@@ -29,6 +38,8 @@ struct Compiler<'a> {
     stage_duration: f64,
     nodes: Map<String, Value>,
     compiled_ids: BTreeMap<String, String>,
+    node_sources: BTreeMap<String, (String, String)>,
+    current_source: Option<(String, String)>,
     pending_inputs: Vec<(String, String, String)>,
     seq: usize,
 }
@@ -40,6 +51,9 @@ impl<'a> Compiler<'a> {
     }
 
     fn insert(&mut self, id: String, node: Value) -> String {
+        if let Some(src) = &self.current_source {
+            self.node_sources.insert(id.clone(), src.clone());
+        }
         self.nodes.insert(id.clone(), node);
         id
     }
@@ -232,6 +246,11 @@ impl<'a> Compiler<'a> {
                     bo.insert("duck".to_string(), Value::Object(dk));
                 }
                 mo.insert(name.clone(), Value::Object(bo));
+            }
+            let track_buses = self.scene.audio.iter().filter_map(|t| t.bus.as_ref());
+            let duck_buses = mix.buses.values().filter_map(|b| b.duck.as_ref().map(|d| &d.under));
+            for name in track_buses.chain(duck_buses) {
+                mo.entry(name.clone()).or_insert_with(|| json!({}));
             }
             if !mo.is_empty() {
                 doc.insert("mix".to_string(), Value::Object(mo));
@@ -674,6 +693,15 @@ impl<'a> Compiler<'a> {
     }
 
     fn compile_node(&mut self, node: &ResolvedNode, backdrop_ref: &str) -> Option<String> {
+        let prev_source = self
+            .current_source
+            .replace((node.id.clone(), node.pointer.clone()));
+        let res = self.compile_node_inner(node, backdrop_ref);
+        self.current_source = prev_source;
+        res
+    }
+
+    fn compile_node_inner(&mut self, node: &ResolvedNode, backdrop_ref: &str) -> Option<String> {
         let rect = self.node_rect(node);
 
         let mut current = match &node.content {
@@ -995,7 +1023,19 @@ impl<'a> Compiler<'a> {
                 params.insert("align".to_string(), json!(align_str));
                 if on_path.is_none() {
                     params.insert("position".to_string(), json!([px, rect.y]));
-                    if rect.width > 0.0 && number.is_none() {
+                    let weight_at_in = weight.as_ref().map(|w| w.eval(node.time_in)).unwrap_or(400.0);
+                    let tracking_at_in = tracking.as_ref().map(|t| t.eval(node.time_in)).unwrap_or(0.0);
+                    let wraps = node.box_spec.width.is_some()
+                        || kino_core::layout::estimate_line_count(
+                            text,
+                            font.as_deref(),
+                            *size,
+                            *line_height,
+                            rect.width + 1.0,
+                            tracking_at_in,
+                            weight_at_in,
+                        ) > text.split('\n').count();
+                    if rect.width > 0.0 && number.is_none() && wraps {
                         params.insert("width".to_string(), json!(rect.width));
                     }
                 } else {
@@ -1099,6 +1139,9 @@ impl<'a> Compiler<'a> {
                 }
                 if let Some(sc) = scramble {
                     params.insert("scramble".to_string(), anim_f64_to_uf(sc));
+                    if text.chars().any(|c| c.is_ascii_digit()) && !text.chars().any(char::is_alphabetic) {
+                        params.insert("scramble_chars".to_string(), json!("0123456789"));
+                    }
                 }
                 if let Some(sch) = scramble_chars {
                     params.insert("scramble_chars".to_string(), json!(sch));
@@ -1321,52 +1364,45 @@ impl<'a> Compiler<'a> {
                 safe,
                 linger,
             } => {
-                let id = self.fresh(&node.id);
-                let mut params = Map::new();
-                if let Some(v) = src {
-                    params.insert("src".to_string(), json!(v));
-                }
-                if let Some(v) = words {
-                    params.insert("words".to_string(), json!(v));
-                }
+                let mut base_params = Map::new();
                 if let Some(v) = style {
-                    params.insert("style".to_string(), json!(v));
+                    base_params.insert("style".to_string(), json!(v));
                 }
                 if let Some(v) = font {
-                    params.insert("font".to_string(), json!(v));
+                    base_params.insert("font".to_string(), json!(v));
                 }
                 if let Some(v) = size {
-                    params.insert("size".to_string(), json!(v));
+                    base_params.insert("size".to_string(), json!(v));
                 }
                 if let Some(v) = weight {
-                    params.insert("weight".to_string(), json!(v));
+                    base_params.insert("weight".to_string(), json!(v));
                 }
                 if let Some(v) = color {
-                    params.insert("color".to_string(), json!(v));
+                    base_params.insert("color".to_string(), json!(v));
                 }
                 if let Some(v) = highlight {
-                    params.insert("highlight".to_string(), json!(v));
+                    base_params.insert("highlight".to_string(), json!(v));
                 }
                 if let Some(v) = spoken {
-                    params.insert("spoken".to_string(), json!(v));
+                    base_params.insert("spoken".to_string(), json!(v));
                 }
                 if let Some(v) = highlight_background {
-                    params.insert("highlight_background".to_string(), json!(v));
+                    base_params.insert("highlight_background".to_string(), json!(v));
                 }
                 if let Some(v) = background {
-                    params.insert("background".to_string(), json!(v));
+                    base_params.insert("background".to_string(), json!(v));
                 }
                 if let Some(v) = uppercase {
-                    params.insert("uppercase".to_string(), json!(v));
+                    base_params.insert("uppercase".to_string(), json!(v));
                 }
                 if let Some(v) = tracking {
-                    params.insert("tracking".to_string(), json!(v));
+                    base_params.insert("tracking".to_string(), json!(v));
                 }
                 if let Some(v) = max_lines {
-                    params.insert("max_lines".to_string(), json!(v));
+                    base_params.insert("max_lines".to_string(), json!(v));
                 }
                 if let Some(v) = line_height {
-                    params.insert("line_height".to_string(), json!(v));
+                    base_params.insert("line_height".to_string(), json!(v));
                 }
                 if let Some(a) = align {
                     let s = match a {
@@ -1374,13 +1410,11 @@ impl<'a> Compiler<'a> {
                         TextAlign::Center => "center",
                         TextAlign::Right => "right",
                     };
-                    params.insert("align".to_string(), json!(s));
+                    base_params.insert("align".to_string(), json!(s));
                 }
-                if let Some(v) = safe {
-                    params.insert("safe".to_string(), json!(v));
-                }
-                if let Some(v) = linger {
-                    params.insert("linger".to_string(), json!(v));
+                let is_placed = node.box_spec.x.is_some() || node.box_spec.y.is_some();
+                if let Some(v) = safe.as_deref().or(is_placed.then_some("none")) {
+                    base_params.insert("safe".to_string(), json!(v));
                 }
                 if node.box_spec.x.is_some() || node.box_spec.y.is_some() {
                     let pos = if node.box_spec.width.is_some() || node.box_spec.height.is_some() {
@@ -1388,15 +1422,90 @@ impl<'a> Compiler<'a> {
                     } else {
                         [rect.x, rect.y]
                     };
-                    params.insert("position".to_string(), json!(pos));
+                    base_params.insert("position".to_string(), json!(pos));
                 }
                 if let Some(w) = node.box_spec.width {
-                    params.insert("width".to_string(), json!(w));
+                    base_params.insert("width".to_string(), json!(w));
                 }
-                self.insert(
-                    id,
-                    json!({ "op": "captions", "params": Value::Object(params) }),
-                )
+
+                let raw_transcript = words.as_deref().or_else(|| {
+                    src.as_deref()
+                        .and_then(|s| self.scene.caption_sources.get(s).map(String::as_str))
+                });
+                let cw = self.scene.canvas.width.max(1) as f64;
+                let ch = self.scene.canvas.height.max(1) as f64;
+                let eff_size = size.unwrap_or_else(|| cw.min(ch) * 0.065);
+                let eff_width = node.box_spec.width.unwrap_or(cw * 0.82);
+                let pages = raw_transcript
+                    .map(|raw| {
+                        kino_core::captions::split_caption_pages(
+                            raw,
+                            font.as_deref(),
+                            eff_size,
+                            weight.unwrap_or(800.0),
+                            tracking.unwrap_or(0.0),
+                            uppercase.unwrap_or(false),
+                            eff_width,
+                            max_lines.unwrap_or(2) as usize,
+                        )
+                    })
+                    .unwrap_or_default();
+
+                if pages.len() > 1 {
+                    let user_linger = linger.unwrap_or(0.6);
+                    let mut page_ids = Vec::with_capacity(pages.len());
+                    for (pi, page) in pages.iter().enumerate() {
+                        let mut p = base_params.clone();
+                        p.insert(
+                            "words".to_string(),
+                            json!(kino_core::captions::page_words_json(page)),
+                        );
+                        if let Some(next_page) = pages.get(pi + 1) {
+                            let cap_linger = (next_page.start - page.end - 0.01)
+                                .clamp(0.0, user_linger);
+                            p.insert("linger".to_string(), json!((cap_linger * 1000.0).round() / 1000.0));
+                        } else if let Some(v) = linger {
+                            p.insert("linger".to_string(), json!(v));
+                        }
+                        let pid = self.fresh(&format!("{}_p{}", node.id, pi));
+                        page_ids.push(self.insert(
+                            pid,
+                            json!({ "op": "captions", "params": Value::Object(p) }),
+                        ));
+                    }
+                    let over_id = self.fresh(&format!("{}_pages", node.id));
+                    self.insert(
+                        over_id,
+                        json!({
+                            "op": "over",
+                            "inputs": page_ids,
+                            "params": { "space": "srgb" }
+                        }),
+                    )
+                } else {
+                    let mut params = base_params;
+                    if let Some(page) = pages.first() {
+                        params.insert(
+                            "words".to_string(),
+                            json!(kino_core::captions::page_words_json(page)),
+                        );
+                    } else {
+                        if let Some(v) = src {
+                            params.insert("src".to_string(), json!(v));
+                        }
+                        if let Some(v) = words {
+                            params.insert("words".to_string(), json!(v));
+                        }
+                    }
+                    if let Some(v) = linger {
+                        params.insert("linger".to_string(), json!(v));
+                    }
+                    let id = self.fresh(&node.id);
+                    self.insert(
+                        id,
+                        json!({ "op": "captions", "params": Value::Object(params) }),
+                    )
+                }
             }
             ResolvedContent::Gpu { op, params, inputs } => {
                 let id = self.fresh(&node.id);
@@ -3414,5 +3523,38 @@ mod tests {
         for src in audio_srcs {
             assert!(std::path::Path::new(src).is_file(), "missing wav {src}");
         }
+    }
+
+    #[test]
+    fn mix_declares_every_bus_that_a_track_uses() {
+        let raw = r##"{ "canvas": { "width": 1920, "height": 1080, "duration": 2 }, "mix": { "loudness": -14 },
+            "nodes": [], "audio": [{ "sfx": "pop", "in": 0, "bus": "sfx" }] }"##;
+        let scene = kino_core::parse_scene(raw).unwrap();
+        let uf = compile_to_ultrafast(&kino_core::resolve_scene(&scene).unwrap());
+        assert!(uf["mix"]["sfx"].is_object());
+        assert_eq!(uf["mix"]["loudness"].as_f64(), Some(-14.0));
+    }
+
+    #[test]
+    fn compiles_path_morph_and_splits_caption_pages_with_source_map() {
+        let raw = r##"{ "canvas": { "width": 1080, "height": 1920, "duration": 4 }, "nodes": [
+            { "id": "morpher", "type": "path", "d": "M 0 0 L 100 0 L 100 100 Z", "to": "M 0 0 L 200 0 L 200 200 Z",
+              "morph": [{ "t": 0, "v": 0 }, { "t": 1, "v": 1 }], "fill": "#ffffff" },
+            { "id": "cap", "type": "captions", "words": [
+                { "word": "First.", "start": 0.2, "end": 0.8 },
+                { "word": "Second.", "start": 1.0, "end": 1.6 }
+            ], "box": { "x": 90, "y": 1200, "width": 900, "height": 220 } }
+        ] }"##;
+        let resolved = resolve_scene(&parse_scene(raw).unwrap()).unwrap();
+        let (uf, sources) = compile_to_ultrafast_with_sources(&resolved);
+        let nodes = uf["nodes"].as_object().unwrap();
+        let (morph_id, morph_node) = nodes.iter().find(|(_, v)| v["op"] == "path").unwrap();
+        assert_eq!(morph_node["params"]["to"].as_str(), Some("M 0 0 L 200 0 L 200 200 Z"));
+        assert!(morph_node["params"]["morph"].is_object());
+        assert_eq!(sources.get(morph_id), Some(&("morpher".to_string(), "/nodes/0".to_string())));
+
+        let cap_nodes: Vec<_> = nodes.iter().filter(|(_, v)| v["op"] == "captions").collect();
+        assert_eq!(cap_nodes.len(), 2);
+        assert_eq!(sources.get(cap_nodes[0].0), Some(&("cap".to_string(), "/nodes/1".to_string())));
     }
 }

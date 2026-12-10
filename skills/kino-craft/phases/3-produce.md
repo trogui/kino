@@ -22,6 +22,8 @@ Build the full timeline in two distinct passes — **Blocking** then **Splines**
 
 ## Pass 2 — Intent-Based Splines & Material Finish
 
+An `ease` shapes the move that starts at its key, so put the arrival curve on the earlier key.
+
 Replace `hold` only where motion is physically motivated. **Never** assign one global ease to the whole file.
 
 | Intent | Curve / Technique | Typical Duration |
@@ -50,7 +52,8 @@ kino sheet scene.kino.json --frames 9 -o sheet.png
 kino frame scene.kino.json --at @anchor -o anchor.png
 ```
 
-- Fix all hard errors (`out_of_bounds`, `keyframe_outside_window`, >3 flashes/s WCAG 2.3.1, broken markers, unresolved `{{vars}}`) and `image_upscale` warnings (capture screenshots at higher DPI when peak zoom exceeds `1.15×`) before handing off to Phase 4.
+- Fix all hard errors (`missing_asset`, `empty_time_window`, `resolve_failed`, `unresolved_placeholder`, `wcag_flash_risk`, `ultrafast_check` errors — `kino render` / `kino_render` refuses scenes with errors) and clear real warnings (`out_of_bounds`, `text_clipped`, `text_overlap`, `keyframe_outside_window`, `keyframe_after_end`, `ease_on_last_key`, `image_upscale`) before handing off to Phase 4.
+- Via MCP, the commands above are `kino_check {"scene":"...","taste":true}`, `kino_inspect {"scene":"...","rhythm":true}`, `kino_inspect {"scene":"...","at":"@anchor"}`, `kino_preview {"scene":"...","frames":9}`, and `kino_preview {"scene":"...","at":"@anchor"}`.
 - If the scene uses GPU shaders or `video` clips (`rhythm.shader_driven == true`), run `kino inspect scene.kino.json --visual --samples 36` (MCP: `kino_inspect { visual: true, samples: 36 }`) to measure real pixel-diff motion energy AND actual WCAG text contrast against the rendered GPU pixels behind every headline.
 - **Seamless loop check (when looping):** run `kino loop scene.kino.json -o loop_diff.png` (MCP: `kino_preview { loop: true }`) to verify PSNR (`>= 32 dB`) and inspect the 4× diff heatmap between `t = 0s` and `t = duration - 1/fps`.
-- **Fast incremental & bitrate-controlled delivery:** pass `--crf 22` (or `--bitrate 6M --max-bitrate 8M`), `--workers auto`, and `--keep-parts` to `kino render` / `kino_render` so 1080p60 masters stay compact (~3–6 MB) and subsequent text/outro edits only re-render changed frames.
+- **Fast incremental & bitrate-controlled delivery:** pass `--bitrate 6M --max-bitrate 8M`, `--workers auto`, and `--keep-parts` to `kino render` / `kino_render` so 1080p60 masters stay compact (~3–6 MB) on the zero-copy GPU encode path and subsequent text/outro edits only re-render changed frames. (Note: `--crf` forces CPU readback in `ultrafast` and is significantly slower than `--bitrate`.)

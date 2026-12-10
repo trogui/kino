@@ -116,6 +116,10 @@ pub fn analyze_visual_rhythm(
     let ch = scene.canvas.height.max(1) as f64;
     let mut text_colors: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     collect_text_colors(&scene.nodes, &mut text_colors);
+    for shot in &scene.shots {
+        collect_text_colors(&shot.nodes, &mut text_colors);
+    }
+    collect_text_colors(&scene.hud, &mut text_colors);
 
     let mut worst_by_node: std::collections::BTreeMap<String, VisualContrastCheck> =
         std::collections::BTreeMap::new();
@@ -126,13 +130,13 @@ pub fn analyze_visual_rhythm(
             if n.kind != "text" || !n.visible || n.opacity < 0.45 {
                 continue;
             }
-            let Some(color_hex) = text_colors.get(&n.id) else {
+            let Some(color_hex) = text_colors.get(&n.pointer) else {
                 continue;
             };
             let Some(fg_rgb) = kino_core::check::parse_hex_rgb(color_hex) else {
                 continue;
             };
-            let screen_box = project_box_through_camera(n.visual_box, scene, t);
+            let screen_box = project_node_box(n.ink_box, &n.pointer, scene, t);
             if screen_box.right() <= 0.0
                 || screen_box.bottom() <= 0.0
                 || screen_box.x >= cw
@@ -168,10 +172,10 @@ pub fn analyze_visual_rhythm(
                 contrast_ratio: (ratio * 100.0).round() / 100.0,
                 pass: ratio >= 3.0,
             };
-            match worst_by_node.get(&n.id) {
+            match worst_by_node.get(&n.pointer) {
                 Some(prev) if prev.contrast_ratio <= entry.contrast_ratio => {}
                 _ => {
-                    worst_by_node.insert(n.id.clone(), entry);
+                    worst_by_node.insert(n.pointer.clone(), entry);
                 }
             }
         }
@@ -210,10 +214,31 @@ fn detect_sheet_grid(sheet_w: usize, sheet_h: usize, cols: usize, rows: usize) -
     }
 }
 
-fn project_box_through_camera(rect: RectBox, scene: &ResolvedScene, t: f64) -> RectBox {
-    let Some(cam) = &scene.camera else {
+fn project_node_box(rect: RectBox, pointer: &str, scene: &ResolvedScene, t: f64) -> RectBox {
+    if pointer.starts_with("/hud") {
         return rect;
+    }
+    let shot = pointer
+        .strip_prefix("/shots/")
+        .and_then(|rest| rest.split('/').next())
+        .and_then(|idx| idx.parse::<usize>().ok())
+        .and_then(|idx| scene.shots.get(idx));
+    let (camera, local_t) = match shot {
+        Some(shot) => (shot.camera.as_ref(), t - shot.start),
+        None => (scene.camera.as_ref(), t),
     };
+    match camera {
+        Some(cam) => project_box_through_camera(rect, cam, scene, local_t),
+        None => rect,
+    }
+}
+
+fn project_box_through_camera(
+    rect: RectBox,
+    cam: &kino_core::scene::ResolvedCamera,
+    scene: &ResolvedScene,
+    t: f64,
+) -> RectBox {
     let cw = scene.canvas.width.max(1) as f64;
     let ch = scene.canvas.height.max(1) as f64;
     let cx = cw * 0.5;
@@ -372,7 +397,7 @@ fn collect_text_colors(
     for n in nodes {
         match &n.content {
             kino_core::ResolvedContent::Text { color, .. } => {
-                out.insert(n.id.clone(), color.clone());
+                out.insert(n.pointer.clone(), color.clone());
             }
             kino_core::ResolvedContent::Group { children, .. } => {
                 collect_text_colors(children, out);

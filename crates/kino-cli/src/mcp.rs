@@ -5,8 +5,8 @@ use crate::compare::{
 };
 use crate::visual::analyze_visual_rhythm;
 use crate::{
-    default_history_path, eval_cli_time as eval_time, history_path_for_scene, load_scene,
-    parent_dir, run_full_check,
+    default_history_path, ensure_previewable, ensure_renderable, eval_cli_time as eval_time,
+    history_path_for_scene, load_scene, parent_dir, run_full_check, schema_topic_for_cli,
 };
 use anyhow::{anyhow, Result};
 use base64::Engine;
@@ -14,7 +14,7 @@ use kino_backend_ultrafast::UltrafastBackend;
 use kino_core::{
     analyze_rhythm, analyze_slop, append_history, diff_scenes, fingerprint_scene,
     generate_spark_with_options, history_spark_stats, inspect_scene, load_history, resolve_scene,
-    scene_schema_topic, strip_text_nodes, Backend, FrameOptions, RenderOptions, SheetOptions,
+    strip_text_nodes, Backend, FrameOptions, RenderOptions, SheetOptions,
     SparkOptions,
 };
 use serde::Serialize;
@@ -163,7 +163,7 @@ pub fn run_mcp_stdio() -> Result<()> {
             Err(err) => json!({
                 "jsonrpc": "2.0",
                 "id": id,
-                "error": { "code": -32000, "message": err.to_string() }
+                "error": { "code": -32000, "message": format!("{err:#}") }
             }),
         };
 
@@ -265,6 +265,13 @@ const SKILL_RESOURCES: &[SkillResource] = &[
         title: None,
         description: None,
         content: include_str!("../../../skills/kino-craft/reference/troubleshooting.md"),
+    },
+    SkillResource {
+        uri: "skill://kino-critic/SKILL.md",
+        name: "kino-critic",
+        title: Some("The kino-critic review rubric"),
+        description: Some("Rubric for a reviewer that sees only the rendered frames. Used in Phase 4 of kino-craft."),
+        content: include_str!("../../../skills/kino-critic/SKILL.md"),
     },
     SkillResource {
         uri: "skill://kino-craft/lenses/_contract.md",
@@ -381,6 +388,44 @@ fn list_skill_resources() -> Vec<Value> {
         .collect()
 }
 
+pub(crate) fn list_skill_entries() -> Vec<(&'static str, &'static str, Option<&'static str>)> {
+    SKILL_RESOURCES
+        .iter()
+        .map(|r| (r.name, r.uri, r.title))
+        .collect()
+}
+
+pub(crate) fn find_skill_text(query: &str) -> Result<&'static str> {
+    let q = query.trim();
+    if q.is_empty() || q.eq_ignore_ascii_case("craft") || q.eq_ignore_ascii_case("kino-craft") {
+        return Ok(SKILL_RESOURCES[0].content);
+    }
+    if q.eq_ignore_ascii_case("critic") || q.eq_ignore_ascii_case("kino-critic") {
+        if let Some(r) = SKILL_RESOURCES.iter().find(|r| r.name == "kino-critic") {
+            return Ok(r.content);
+        }
+    }
+    let with_md = if q.ends_with(".md") {
+        q.to_string()
+    } else {
+        format!("{q}.md")
+    };
+    if let Some(found) = SKILL_RESOURCES.iter().find(|r| {
+        r.uri == q
+            || r.name == q
+            || r.name == with_md
+            || r.uri.ends_with(&format!("/{q}"))
+            || r.uri.ends_with(&format!("/{with_md}"))
+    }) {
+        return Ok(found.content);
+    }
+    let available: Vec<&str> = SKILL_RESOURCES.iter().map(|r| r.name).collect();
+    Err(anyhow!(
+        "unknown skill document `{query}`. Available: {}",
+        available.join(", ")
+    ))
+}
+
 fn read_skill_resource(uri: &str) -> Result<Value> {
     if !mcp_skill_enabled() {
         return Err(anyhow!("resource not found: `{uri}`"));
@@ -432,7 +477,7 @@ fn handle_request(method: &str, params: &Value) -> Result<Value> {
                 result.insert(
                     "instructions".to_string(),
                     json!(
-                        "kino is a headless motion and video engine. Loop: query `kino_utils` (`action: \"schema\"`, optional `topic: \"capture\"|\"shots\"|\"camera\"|\"pointer\"|\"nodes\"`), write a `.kino.json` scene, run `kino_check` to catch layout/overlap/contrast/flash issues, inspect with `kino_preview` (`sheet` / `frame`), then export with `kino_render`. If the `kino-craft` skill is not loaded yet, read `skill://kino-craft/SKILL.md` via MCP resources first. For multi-video brand consistency, read `skill://kino-craft/reference/brand-kit.md`. If setup, capture, or rendering fails, call `kino_utils` (`action: \"info\"`) and read `skill://kino-craft/reference/troubleshooting.md`."
+                        "kino makes videos from a JSON scene. Loop: read the format (`kino_utils` {\"action\": \"schema\", \"topic\": \"example\"}, then topics `scene` and `nodes`), write a `.kino.json` file, run `kino_check`, look at it with `kino_preview` (`at`: \"0.5,1.5,3\"), fix, then `kino_render`. To record a real web page, start with topic `example:demo`. Two rules that are easy to miss: an `ease` goes on the key where the move STARTS, and times inside a shot start at 0. For work where the design matters, read `skill://kino-craft/SKILL.md` first; it says which parts a short video can skip. For a series in one style, read `skill://kino-craft/reference/brand-kit.md`. If setup, capture or rendering fails, call `kino_utils` {\"action\": \"info\"} and read `skill://kino-craft/reference/troubleshooting.md`."
                     ),
                 );
             } else {
@@ -468,7 +513,7 @@ fn handle_request(method: &str, params: &Value) -> Result<Value> {
             match call_tool(name, &args) {
                 Ok(v) => Ok(v),
                 Err(err) => Ok(json!({
-                    "content": [{ "type": "text", "text": err.to_string() }],
+                    "content": [{ "type": "text", "text": format!("{err:#}") }],
                     "isError": true
                 })),
             }
@@ -481,93 +526,232 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": "kino_check",
-            "description": "Check",
+            "description": "Find errors and likely mistakes in a scene without rendering it: bad fields, missing files, unreadable, overlapping or cropped text, lost easing. Run it after every edit. kino_render refuses a scene with errors.",
             "inputSchema": {
                 "type": "object",
-                "required": ["scene"],
+                "required": [
+                    "scene"
+                ],
                 "properties": {
-                    "scene": { "type": "string" },
-                    "taste": { "type": "boolean" }
-                }
-            }
-        },
-        {
-            "name": "kino_inspect",
-            "description": "Inspect",
-            "inputSchema": {
-                "type": "object",
-                "required": ["scene"],
-                "properties": {
-                    "scene": { "type": "string" },
-                    "at": { "type": "string" },
-                    "node": { "type": "string" },
-                    "rhythm": { "type": "boolean" },
-                    "visual": { "type": "boolean" },
-                    "samples": { "type": "integer" },
-                    "diff_with": { "type": "string" }
+                    "scene": {
+                        "type": "string",
+                        "description": "Path of a .kino.json file"
+                    },
+                    "taste": {
+                        "type": "boolean",
+                        "description": "Also list design habits that look generic"
+                    }
                 }
             }
         },
         {
             "name": "kino_preview",
-            "description": "Preview",
+            "description": "See the video as one image. This is how you judge it, so look before you render. `at` with one time gives a frame; with several, a labelled sheet.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "scene": { "type": "string" },
-                    "at": { "type": "string" },
-                    "frames": { "type": "integer" },
-                    "cols": { "type": "integer" },
-                    "compare": { "type": "array", "items": { "type": "string" } },
-                    "size": { "type": "string" },
-                    "out": { "type": "string" },
-                    "mute": { "type": "boolean" },
-                    "thumb": { "type": "boolean" },
-                    "distance": { "type": "boolean" },
-                    "loop": { "type": "boolean" },
-                    "image": { "type": "boolean" }
+                    "scene": {
+                        "type": "string",
+                        "description": "Path of a .kino.json file"
+                    },
+                    "at": {
+                        "type": "string",
+                        "description": "\"1.5\", \"@marker\" or \"0.5,1.2,@end\""
+                    },
+                    "frames": {
+                        "type": "integer",
+                        "description": "Sheet of this many evenly spaced times"
+                    },
+                    "cols": {
+                        "type": "integer"
+                    },
+                    "size": {
+                        "type": "string",
+                        "description": "Frame size, such as 1920x1080. Default is half size"
+                    },
+                    "compare": {
+                        "type": "array",
+                        "description": "Scenes to show side by side at `at`",
+                        "items": {
+                            "type": "string"
+                        }
+                    },
+                    "distance": {
+                        "type": "boolean",
+                        "description": "With compare: how different the frames at `at` are"
+                    },
+                    "loop": {
+                        "type": "boolean",
+                        "description": "Check that the end joins the start"
+                    },
+                    "mute": {
+                        "type": "boolean",
+                        "description": "Hide all text"
+                    },
+                    "thumb": {
+                        "type": "boolean",
+                        "description": "160x90 grayscale"
+                    },
+                    "out": {
+                        "type": "string",
+                        "description": "Save the PNG here"
+                    },
+                    "image": {
+                        "type": "boolean",
+                        "description": "false returns only the path"
+                    }
+                }
+            }
+        },
+        {
+            "name": "kino_inspect",
+            "description": "Read exact values: boxes and visibility at a time, motion energy, text contrast on real pixels, or what changed between two scenes.",
+            "inputSchema": {
+                "type": "object",
+                "required": [
+                    "scene"
+                ],
+                "properties": {
+                    "scene": {
+                        "type": "string",
+                        "description": "Path of a .kino.json file"
+                    },
+                    "at": {
+                        "type": "string"
+                    },
+                    "node": {
+                        "type": "string",
+                        "description": "Only this node id"
+                    },
+                    "rhythm": {
+                        "type": "boolean",
+                        "description": "Motion energy over time, from the keyframes"
+                    },
+                    "visual": {
+                        "type": "boolean",
+                        "description": "Motion energy and text contrast, from rendered frames"
+                    },
+                    "samples": {
+                        "type": "integer",
+                        "description": "Frames for visual"
+                    },
+                    "diff_with": {
+                        "type": "string",
+                        "description": "Older scene to compare with"
+                    }
                 }
             }
         },
         {
             "name": "kino_render",
-            "description": "Render",
+            "description": "Export the video with its sound: .mp4, .mov or .webm.",
             "inputSchema": {
                 "type": "object",
-                "required": ["scene", "out"],
+                "required": [
+                    "scene",
+                    "out"
+                ],
                 "properties": {
-                    "scene": { "type": "string" },
-                    "out": { "type": "string" },
-                    "quality": { "type": "string" },
-                    "codec": { "type": "string" },
-                    "size": { "type": "string" },
-                    "fps": { "type": "number" },
-                    "crf": { "type": "integer" },
-                    "bitrate": { "type": "string" },
-                    "max_bitrate": { "type": "string" },
-                    "workers": { "type": "string" },
-                    "keep_parts": { "type": "boolean" },
-                    "alpha": { "type": "boolean" }
+                    "scene": {
+                        "type": "string",
+                        "description": "Path of a .kino.json file"
+                    },
+                    "out": {
+                        "type": "string"
+                    },
+                    "quality": {
+                        "type": "string",
+                        "description": "draft, standard or high"
+                    },
+                    "codec": {
+                        "type": "string"
+                    },
+                    "size": {
+                        "type": "string",
+                        "description": "WIDTHxHEIGHT"
+                    },
+                    "fps": {
+                        "type": "number"
+                    },
+                    "crf": {
+                        "type": "integer",
+                        "description": "Quality target; slower CPU encode than bitrate"
+                    },
+                    "bitrate": {
+                        "type": "string"
+                    },
+                    "max_bitrate": {
+                        "type": "string"
+                    },
+                    "workers": {
+                        "type": "string"
+                    },
+                    "keep_parts": {
+                        "type": "boolean",
+                        "description": "Faster re-render after a small edit"
+                    },
+                    "alpha": {
+                        "type": "boolean"
+                    },
+                    "force": {
+                        "type": "boolean",
+                        "description": "Render although the check has errors"
+                    }
                 }
             }
         },
         {
             "name": "kino_utils",
-            "description": "Utils",
+            "description": "Everything else. schema: the scene format; start with topic `example`. capture: record a web page as 60 fps clips with cursor events, from a `spec` file. beats: find beats in `audio`. sfx, fonts: what is built in. spark: random creative limits. slop, fingerprint: how generic a scene is. info: check the setup.",
             "inputSchema": {
                 "type": "object",
-                "required": ["action"],
+                "required": [
+                    "action"
+                ],
                 "properties": {
-                    "action": { "type": "string", "enum": ["schema", "spark", "fingerprint", "slop", "fonts", "beats", "capture", "sfx", "info"] },
-                    "topic": { "type": "string" },
-                    "scene": { "type": "string" },
-                    "spec": { "type": "string" },
-                    "out": { "type": "string" },
-                    "seed": { "type": "integer" },
-                    "duration": { "type": "number" },
-                    "has_asset": { "type": "boolean" },
-                    "has_audio": { "type": "boolean" },
-                    "audio": { "type": "string" }
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "schema",
+                            "capture",
+                            "beats",
+                            "sfx",
+                            "fonts",
+                            "spark",
+                            "slop",
+                            "fingerprint",
+                            "info"
+                        ]
+                    },
+                    "topic": {
+                        "type": "string",
+                        "description": "For schema: example, example:demo, example:captions, scene, nodes, shots, camera, audio, effects, capture, or a node type such as text"
+                    },
+                    "scene": {
+                        "type": "string"
+                    },
+                    "spec": {
+                        "type": "string",
+                        "description": "Capture spec path"
+                    },
+                    "out": {
+                        "type": "string"
+                    },
+                    "audio": {
+                        "type": "string"
+                    },
+                    "seed": {
+                        "type": "integer"
+                    },
+                    "duration": {
+                        "type": "number"
+                    },
+                    "has_asset": {
+                        "type": "boolean"
+                    },
+                    "has_audio": {
+                        "type": "boolean"
+                    }
                 }
             }
         }
@@ -669,6 +853,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
             } else {
                 let path = Path::new(req_str(args, "scene")?);
                 let scene = load_scene(path)?;
+                ensure_previewable(path, &scene)?;
                 let mut resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
                 let mute = args.get("mute").and_then(Value::as_bool).unwrap_or(false);
                 let thumb = args.get("thumb").and_then(Value::as_bool).unwrap_or(false);
@@ -745,12 +930,8 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                 }
             };
 
-            let keep_file = explicit_out.is_some() || !include_image;
             if include_image {
                 let bytes = std::fs::read(&out_path)?;
-                if !keep_file {
-                    let _ = std::fs::remove_file(&out_path);
-                }
                 let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
                 Ok(json!({
                     "content": [
@@ -771,6 +952,8 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
             let out = Path::new(req_str(args, "out")?);
             let scene = load_scene(path)?;
             let resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
+            let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
+            let warnings = ensure_renderable(path, &scene, force)?;
             let base_dir = parent_dir(path);
             let backend = UltrafastBackend::discover();
             let res = backend.render_video(
@@ -808,14 +991,16 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
             )?;
             let fp = fingerprint_scene(&resolved);
             let _ = append_history(&history_path_for_scene(path), &path.display().to_string(), &fp);
-            text_result(&serde_json::to_string_pretty(&res)?)
+            let mut summary = serde_json::to_value(&res)?;
+            summary["check_warnings"] = json!(warnings);
+            text_result(&serde_json::to_string_pretty(&summary)?)
         }
         "kino_utils" => {
             let action = req_str(args, "action")?;
             match action {
                 "schema" => {
                     let topic = args.get("topic").and_then(Value::as_str);
-                    let s = scene_schema_topic(topic)?;
+                    let s = schema_topic_for_cli(topic)?;
                     text_result(&serde_json::to_string(&s)?)
                 }
                 "spark" => {
@@ -937,7 +1122,7 @@ mod tests {
         let list = tools.as_array().unwrap();
         assert!(list.len() <= 5);
         let bytes = serde_json::to_string(&tools).unwrap().len();
-        assert!(bytes <= 1850, "tools/list schema grew to {bytes} bytes");
+        assert!(bytes <= 5000, "tools/list schema grew to {bytes} bytes");
     }
 
     #[test]

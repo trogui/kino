@@ -25,11 +25,12 @@ Keep each style-frame draft minimal (just enough keyframes around `@pre` and `@a
 A single frame hides the motion verb. Render both `@pre` (mid-action / setup) and `@anchor` (hero settle):
 
 ```sh
-kino compare a.kino.json b.kino.json c.kino.json --at @pre    -o pre.png
-kino compare a.kino.json b.kino.json c.kino.json --at @anchor -o anchor.png
+kino compare a.kino.json b.kino.json c.kino.json --at @pre    --distance -o pre.png
+kino compare a.kino.json b.kino.json c.kino.json --at @anchor --distance -o anchor.png
 ```
+(MCP: `kino_preview {"compare": ["a.kino.json", "b.kino.json", "c.kino.json"], "at": "@anchor", "distance": true}`)
 
-If `--distance` is available, pass it and inspect the pairwise fingerprint distance matrix. If any pair collapses into a near-duplicate color swap, discard the one closer to `.kino/history.jsonl` and rebuild it on a different topology.
+Inspect the pairwise frame distances at each instant. If any pair collapses into a near-duplicate color swap, discard the one closer to `.kino/history.jsonl` and rebuild it on a different topology.
 
 ## 4. Decision Matrix (Score 0–2 Each)
 

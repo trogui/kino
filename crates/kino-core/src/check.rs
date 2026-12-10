@@ -1,11 +1,14 @@
 use crate::curve::{Ease, ResolvedAnim};
 use crate::expand::resolve_scene;
 use crate::fingerprint::{fingerprint_distance, fingerprint_scene_with, load_history};
-use crate::layout::{apply_transform_to_box, compute_layout, strip_text_markup, LayoutMap, RectBox};
+use crate::layout::{
+    apply_ancestor_transforms, apply_transform_to_box, compute_layout, path_ink_box,
+    strip_text_markup, LayoutMap, RectBox,
+};
 use crate::rhythm::analyze_rhythm_with_layout;
 use crate::scene::{
     FillSpec, ImageFit, ResolvedCamera, ResolvedContent, ResolvedEffect, ResolvedNode,
-    ResolvedScene, Scene, StrokeSpec,
+    ResolvedScene, ResolvedTransform, Scene, StrokeSpec,
 };
 use crate::slop::analyze_slop_with;
 use serde::{Deserialize, Serialize};
@@ -143,11 +146,11 @@ pub fn check_scene_for_path(
             diagnostics.push(Diagnostic {
                 severity: Severity::Error,
                 code: "resolve_failed".to_string(),
-                message: err.to_string(),
-                json_pointer: "/".to_string(),
+                message: err.to_string().replace(&format!(" (at {})", err.pointer()), ""),
+                json_pointer: err.pointer(),
                 node_id: None,
                 time: None,
-                fix_hint: Some("Check marker names, cyclic references, and def names.".to_string()),
+                fix_hint: err.fix_hint(scene),
             });
             return build_report(diagnostics, false);
         }
@@ -158,6 +161,8 @@ pub fn check_scene_for_path(
     for (idx, track) in resolved.audio.iter().enumerate() {
         lint_audio(track, idx, base_dir, &mut diagnostics);
     }
+    lint_mix_buses(&resolved, &mut diagnostics);
+    lint_caption_backdrops(&resolved, &mut diagnostics);
 
     if let Some(cues) = &resolved.cues {
         if let Some(src) = &cues.src {
@@ -189,12 +194,13 @@ pub fn check_scene_for_path(
     }
 
     if let Some(cam) = &resolved.camera {
-        lint_camera(cam, "/camera", "camera", base_dir, &mut diagnostics);
+        lint_camera(cam, resolved.canvas.duration, "/camera", "camera", base_dir, &mut diagnostics);
     }
 
     let layout = compute_layout(&resolved);
     let bg_rgb = resolved.canvas.background.as_ref().and_then(fill_primary_rgb);
     let mut seen_ids = HashSet::new();
+    let empty_anc: Vec<(&ResolvedTransform, RectBox)> = Vec::new();
 
     lint_siblings(
         &resolved.nodes,
@@ -206,6 +212,7 @@ pub fn check_scene_for_path(
         false,
         base_dir,
         1.0,
+        &empty_anc,
         &mut seen_ids,
         &mut diagnostics,
     );
@@ -242,6 +249,7 @@ pub fn check_scene_for_path(
         if let Some(cam) = &shot.camera {
             lint_camera(
                 cam,
+                shot.duration,
                 &format!("{shot_ptr}/camera"),
                 &format!("{}.camera", shot.id),
                 base_dir,
@@ -263,6 +271,7 @@ pub fn check_scene_for_path(
             false,
             base_dir,
             1.0,
+            &empty_anc,
             &mut seen_ids,
             &mut diagnostics,
         );
@@ -279,11 +288,13 @@ pub fn check_scene_for_path(
             false,
             base_dir,
             1.0,
+            &empty_anc,
             &mut seen_ids,
             &mut diagnostics,
         );
     }
 
+    lint_text_reading_times(&resolved, &mut diagnostics);
     crate::geometry_check::lint_visual_geometry(&resolved, &layout, &mut diagnostics);
 
     let rhythm = analyze_rhythm_with_layout(&resolved, &layout);
@@ -362,7 +373,25 @@ pub fn check_scene_for_path(
     build_report(diagnostics, resolved.requires_gpu)
 }
 
-fn build_report(diagnostics: Vec<Diagnostic>, requires_gpu: bool) -> CheckReport {
+fn group_repeats(diagnostics: &mut Vec<Diagnostic>, code: &str) {
+    let hits: Vec<String> = diagnostics
+        .iter()
+        .filter(|d| d.code == code)
+        .map(|d| d.json_pointer.clone())
+        .collect();
+    if hits.len() < 3 {
+        return;
+    }
+    let mut first = true;
+    diagnostics.retain(|d| d.code != code || std::mem::take(&mut first));
+    if let Some(d) = diagnostics.iter_mut().find(|d| d.code == code) {
+        d.message = format!("{}. The same problem is at {} more: {}", d.message, hits.len() - 1, hits[1..].join(", "));
+    }
+}
+
+fn build_report(mut diagnostics: Vec<Diagnostic>, requires_gpu: bool) -> CheckReport {
+    group_repeats(&mut diagnostics, "ease_on_last_key");
+    group_repeats(&mut diagnostics, "empty_time_window");
     let errors = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -417,6 +446,7 @@ fn rect_covers(outer: RectBox, inner: RectBox) -> bool {
 
 fn lint_camera(
     cam: &ResolvedCamera,
+    stage_duration: f64,
     base_ptr: &str,
     cam_id: &str,
     base_dir: Option<&Path>,
@@ -453,12 +483,23 @@ fn lint_camera(
             });
         }
     }
+    if !cam.synthetic_motion {
+        for (prop, span) in [
+            ("pan", cam.pan.as_ref().and_then(key_span)),
+            ("zoom", cam.zoom.as_ref().and_then(key_span)),
+            ("rotation", cam.rotation.as_ref().and_then(key_span)),
+        ] {
+            if let Some((_, last)) = span {
+                lint_late_key(last, stage_duration, &format!("{base_ptr}/{prop}"), cam_id, diagnostics);
+            }
+        }
+    }
     lint_effects_anims(&cam.effects, base_ptr, cam_id, base_dir, diagnostics);
 }
 
 #[allow(clippy::too_many_arguments)]
-fn lint_siblings(
-    nodes: &[ResolvedNode],
+fn lint_siblings<'a>(
+    nodes: &'a [ResolvedNode],
     scene: &ResolvedScene,
     stage_duration: f64,
     stage_camera: Option<&ResolvedCamera>,
@@ -467,6 +508,7 @@ fn lint_siblings(
     clipped: bool,
     base_dir: Option<&Path>,
     parent_scale: f64,
+    ancestors: &[(&'a ResolvedTransform, RectBox)],
     seen_ids: &mut HashSet<String>,
     out: &mut Vec<Diagnostic>,
 ) {
@@ -500,10 +542,18 @@ fn lint_siblings(
             clipped,
             base_dir,
             parent_scale,
+            ancestors,
             seen_ids,
             out,
         );
-        if let Some(r) = layout.boxes.get(&node.id).copied() {
+        let backdrop_rect = match (&node.content, layout.boxes.get(&node.id).copied()) {
+            (ResolvedContent::Path { d, stroke, .. }, Some(r)) => {
+                let sw = stroke.as_ref().map(|s| s.width).unwrap_or(0.0);
+                path_ink_box(r, d, sw).or(Some(r))
+            }
+            (_, r) => r,
+        };
+        if let Some(r) = backdrop_rect {
             let mid = (node.time_in + node.time_out) * 0.5;
             if node.opacity.eval(mid) >= 0.85 {
                 match &node.content {
@@ -527,8 +577,10 @@ fn lint_siblings(
                         backdrops.push((r, node.time_in, node.time_out, SiblingBackdrop::DynamicGpu));
                     }
                     ResolvedContent::Rect { fill: Some(f), .. }
-                    | ResolvedContent::Group { fill: Some(f), .. } => {
-                        if let Some(rgb) = fill_primary_rgb(f) {
+                    | ResolvedContent::Ellipse { fill: Some(f), .. }
+                    | ResolvedContent::Group { fill: Some(f), .. }
+                    | ResolvedContent::Path { fill: Some(f), .. } => {
+                        if let Some(rgb) = fill_over(f, effective_bg) {
                             backdrops.push((r, node.time_in, node.time_out, SiblingBackdrop::Color(rgb)));
                         }
                     }
@@ -540,8 +592,8 @@ fn lint_siblings(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn lint_node(
-    node: &ResolvedNode,
+fn lint_node<'a>(
+    node: &'a ResolvedNode,
     scene: &ResolvedScene,
     stage_duration: f64,
     stage_camera: Option<&ResolvedCamera>,
@@ -550,6 +602,7 @@ fn lint_node(
     clipped: bool,
     base_dir: Option<&Path>,
     parent_scale: f64,
+    ancestors: &[(&'a ResolvedTransform, RectBox)],
     seen_ids: &mut HashSet<String>,
     out: &mut Vec<Diagnostic>,
 ) {
@@ -578,6 +631,7 @@ fn lint_node(
             time: Some(node.time_in),
             fix_hint: Some("Ensure `in` is strictly less than `out`.".to_string()),
         });
+        return;
     }
 
     if node.time_out <= 0.0 || node.time_in >= stage_duration {
@@ -624,28 +678,46 @@ fn lint_node(
         lint_placeholders(&mask.node, out);
     }
 
-    lint_keyframe_windows(node, out);
+    lint_keyframe_windows(node, stage_duration, out);
     lint_placeholders(node, out);
 
     let rect = layout.boxes.get(&node.id).copied();
     let sample_times = sample_window_times(node.time_in, node.time_out, stage_duration);
+    if let Some(mask) = &node.mask {
+        lint_mask_overlap(node, mask, layout, &sample_times, out);
+    }
 
     let is_clipped = clipped || node.mask.is_some();
-    if let Some(r) = rect {
+    let eff_rect = match (&node.content, rect) {
+        (ResolvedContent::Path { d, stroke, .. }, Some(r)) => {
+            let sw = stroke.as_ref().map(|s| s.width).unwrap_or(0.0);
+            path_ink_box(r, d, sw).or(Some(r))
+        }
+        _ => rect,
+    };
+    if let Some(r) = eff_rect {
         if r.width > 0.0 && r.height > 0.0 && !is_clipped {
+            let is_text = matches!(node.content, ResolvedContent::Text { .. });
+            let is_leaf = !matches!(node.content, ResolvedContent::Group { .. } | ResolvedContent::Gpu { .. });
+            if !is_text && is_leaf && node.depth.is_none() && stage_camera.is_none() {
+                lint_never_visible(node, r, ancestors, scene, &sample_times, out);
+            }
             let mut reported_oob = false;
-            for &t in &sample_times {
+            for &t in sample_times.iter().filter(|_| is_text) {
                 if node.opacity.eval(t) <= 0.05 {
                     continue;
                 }
-                let vis = apply_transform_to_box(r, node.transform.as_ref(), t);
+                let vis = apply_ancestor_transforms(
+                    apply_transform_to_box(r, node.transform.as_ref(), t),
+                    ancestors,
+                    t,
+                );
                 if vis.is_out_of_bounds(scene.canvas.width as f64, scene.canvas.height as f64)
                     && !reported_oob
                 {
                     reported_oob = true;
-                    let is_text = matches!(node.content, ResolvedContent::Text { .. });
                     out.push(Diagnostic {
-                        severity: if is_text { Severity::Warning } else { Severity::Info },
+                        severity: Severity::Warning,
                         code: "out_of_bounds".to_string(),
                         message: format!(
                             "node `{}` extends outside canvas {}x{} at t={:.2}s (box {:.0},{:.0}..{:.0},{:.0})",
@@ -671,7 +743,10 @@ fn lint_node(
     let next_bg = match &node.content {
         ResolvedContent::Group { glass: Some(_), .. } => None,
         ResolvedContent::Group { fill, .. } => {
-            fill.as_ref().and_then(fill_primary_rgb).or(inherited_bg)
+            match fill {
+                Some(f) => fill_over(f, inherited_bg),
+                None => inherited_bg,
+            }
         }
         _ => inherited_bg,
     };
@@ -696,7 +771,8 @@ fn lint_node(
             }
         }
         ResolvedContent::Text {
-            text,
+            font,
+            em_font,
             size,
             color,
             weight,
@@ -709,9 +785,14 @@ fn lint_node(
             path_offset,
             number,
             scramble,
-            skim,
             ..
         } => {
+            if let Some(f) = font.as_deref() {
+                lint_font_file_path(f, "font", node, base_dir, out);
+            }
+            if let Some(f) = em_font.as_deref() {
+                lint_font_file_path(f, "em_font", node, base_dir, out);
+            }
             for (name, a) in [
                 ("weight", weight),
                 ("tracking", tracking),
@@ -758,30 +839,6 @@ fn lint_node(
                     time: Some(node.time_in),
                     fix_hint: Some(format!("Increase `size` to at least {:.0}.", min_legible.ceil())),
                 });
-            }
-
-            if !skim {
-                let clean = strip_text_markup(text);
-                let words = clean.split_whitespace().count();
-                let visible_dur = estimate_visible_duration(node, stage_duration);
-                let needed = (0.6 + words as f64 * 0.22).min(4.0);
-                if words > 0 && visible_dur < needed {
-                    out.push(Diagnostic {
-                        severity: Severity::Warning,
-                        code: "too_brief".to_string(),
-                        message: format!(
-                            "text `{}` ({} words) is visible for {:.2}s; recommend at least {:.2}s",
-                            node.id, words, visible_dur, needed
-                        ),
-                        json_pointer: node.pointer.clone(),
-                        node_id: Some(node.id.clone()),
-                        time: Some(node.time_in),
-                        fix_hint: Some(format!(
-                            "Extend `out` by at least {:.2}s or mark `\"skim\": true` for ambient labels.",
-                            (needed - visible_dur).max(0.1)
-                        )),
-                    });
-                }
             }
 
             if let (Some(fg), Some(bg)) = (parse_hex_rgb(color), inherited_bg) {
@@ -901,7 +958,15 @@ fn lint_node(
                 }
             }
         }
-        ResolvedContent::Captions { src, words, .. } => {
+        ResolvedContent::Code { font, .. } => {
+            if let Some(f) = font.as_deref() {
+                lint_font_file_path(f, "font", node, base_dir, out);
+            }
+        }
+        ResolvedContent::Captions { src, words, font, .. } => {
+            if let Some(f) = font.as_deref() {
+                lint_font_file_path(f, "font", node, base_dir, out);
+            }
             if src.is_none() && words.is_none() {
                 out.push(Diagnostic {
                     severity: Severity::Error,
@@ -937,6 +1002,10 @@ fn lint_node(
                 .and_then(|t| t.scale.as_ref())
                 .map(|s| max_anim_vec2_window(s, t0, t1))
                 .unwrap_or(1.0);
+            let mut next_anc = ancestors.to_vec();
+            if let (Some(tr), Some(r)) = (&node.transform, rect) {
+                next_anc.push((tr, r));
+            }
             lint_siblings(
                 children,
                 scene,
@@ -947,6 +1016,7 @@ fn lint_node(
                 is_clipped || *clip,
                 base_dir,
                 parent_scale * group_s,
+                &next_anc,
                 seen_ids,
                 out,
             );
@@ -986,6 +1056,7 @@ fn lint_anim_f64(anim: &ResolvedAnim<f64>, pointer: &str, node_id: &str, out: &m
             }
             lint_ease(&w[0].ease, pointer, node_id, w[0].t, out);
         }
+        lint_trailing_ease(keys, pointer, node_id, out);
     }
 }
 
@@ -1025,6 +1096,390 @@ fn lint_anim_vec2(
             }
             lint_ease(&w[0].ease, pointer, node_id, w[0].t, out);
         }
+        lint_trailing_ease(keys, pointer, node_id, out);
+    }
+}
+
+fn is_font_file_ref(font: &str) -> bool {
+    if font.starts_with("ultrafast:") || has_placeholder(font) {
+        return false;
+    }
+    if font.contains('/') || font.contains('\\') {
+        return true;
+    }
+    matches!(
+        Path::new(font)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("ttf" | "otf" | "ttc" | "woff" | "woff2")
+    )
+}
+
+fn lint_font_file_path(
+    font: &str,
+    field: &str,
+    node: &ResolvedNode,
+    base_dir: Option<&Path>,
+    out: &mut Vec<Diagnostic>,
+) {
+    let Some(dir) = base_dir else {
+        return;
+    };
+    if !is_font_file_ref(font) {
+        return;
+    }
+    let p = resolve_asset_path(dir, font);
+    if !p.is_file() {
+        out.push(Diagnostic {
+            severity: Severity::Error,
+            code: "missing_asset".to_string(),
+            message: format!("font file on `{}` not found: `{}`", node.id, p.display()),
+            json_pointer: format!("{}/{field}", node.pointer),
+            node_id: Some(node.id.clone()),
+            time: Some(node.time_in),
+            fix_hint: Some(format!(
+                "Check the font path relative to the scene file, or use a bundled font ({}).",
+                crate::layout::BUNDLED_FONT_IDS.join(", ")
+            )),
+        });
+    }
+}
+
+struct TextReadingSpan<'a> {
+    norm_text: String,
+    words: usize,
+    global_in: f64,
+    global_out: f64,
+    visible_dur: f64,
+    node: &'a ResolvedNode,
+}
+
+fn collect_text_reading_spans<'a>(
+    nodes: &'a [ResolvedNode],
+    stage_offset: f64,
+    stage_duration: f64,
+    out: &mut Vec<TextReadingSpan<'a>>,
+) {
+    for node in nodes {
+        if node.hidden || node.time_in >= node.time_out {
+            continue;
+        }
+        match &node.content {
+            ResolvedContent::Text { text, skim, .. } => {
+                if *skim {
+                    continue;
+                }
+                let clean = strip_text_markup(text);
+                let words = clean.split_whitespace().count();
+                if words == 0 {
+                    continue;
+                }
+                let norm_text = clean
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .to_ascii_lowercase();
+                let visible_dur = estimate_visible_duration(node, stage_duration);
+                let global_in = stage_offset + node.time_in.clamp(0.0, stage_duration);
+                let global_out = stage_offset + node.time_out.clamp(0.0, stage_duration);
+                out.push(TextReadingSpan {
+                    norm_text,
+                    words,
+                    global_in,
+                    global_out,
+                    visible_dur,
+                    node,
+                });
+            }
+            ResolvedContent::Group { children, .. } => {
+                collect_text_reading_spans(children, stage_offset, stage_duration, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn lint_text_reading_times(scene: &ResolvedScene, out: &mut Vec<Diagnostic>) {
+    let mut spans = Vec::new();
+    collect_text_reading_spans(&scene.nodes, 0.0, scene.canvas.duration, &mut spans);
+    for shot in &scene.shots {
+        collect_text_reading_spans(&shot.nodes, shot.start, shot.duration, &mut spans);
+    }
+    collect_text_reading_spans(&scene.hud, 0.0, scene.canvas.duration, &mut spans);
+    spans.sort_by(|a, b| {
+        a.norm_text
+            .cmp(&b.norm_text)
+            .then_with(|| a.global_in.total_cmp(&b.global_in))
+    });
+
+    let mut i = 0usize;
+    while i < spans.len() {
+        let mut run_end = spans[i].global_out;
+        let mut total_visible = spans[i].visible_dur;
+        let mut j = i + 1;
+        while j < spans.len()
+            && spans[j].norm_text == spans[i].norm_text
+            && spans[j].global_in <= run_end + 0.35
+        {
+            let overlap = (run_end - spans[j].global_in).max(0.0);
+            total_visible += (spans[j].visible_dur - overlap).max(0.0);
+            run_end = run_end.max(spans[j].global_out);
+            j += 1;
+        }
+        let first = &spans[i];
+        let needed = (0.6 + first.words as f64 * 0.22).min(4.0);
+        if total_visible < needed {
+            out.push(Diagnostic {
+                severity: Severity::Warning,
+                code: "too_brief".to_string(),
+                message: format!(
+                    "text `{}` ({} words) is visible for {:.2}s; recommend at least {:.2}s",
+                    first.node.id, first.words, total_visible, needed
+                ),
+                json_pointer: first.node.pointer.clone(),
+                node_id: Some(first.node.id.clone()),
+                time: Some(first.node.time_in),
+                fix_hint: Some(format!(
+                    "Extend `out` by at least {:.2}s or mark `\"skim\": true` for ambient labels.",
+                    (needed - total_visible).max(0.1)
+                )),
+            });
+        }
+        i = j;
+    }
+}
+
+fn lint_mask_overlap(
+    node: &ResolvedNode,
+    mask: &crate::scene::ResolvedMask,
+    layout: &LayoutMap,
+    sample_times: &[f64],
+    out: &mut Vec<Diagnostic>,
+) {
+    if matches!(
+        mask.mode,
+        crate::scene::MaskMode::AlphaInverted | crate::scene::MaskMode::LumaInverted
+    ) {
+        return;
+    }
+    let node_base = match (&node.content, layout.boxes.get(&node.id).copied()) {
+        (ResolvedContent::Path { d, stroke, .. }, Some(r)) => {
+            let sw = stroke.as_ref().map(|s| s.width).unwrap_or(0.0);
+            path_ink_box(r, d, sw).or(Some(r))
+        }
+        (_, r) => r,
+    };
+    let mask_base = match (&mask.node.content, layout.boxes.get(&mask.node.id).copied()) {
+        (ResolvedContent::Path { d, stroke, .. }, Some(r)) => {
+            let sw = stroke.as_ref().map(|s| s.width).unwrap_or(0.0);
+            path_ink_box(r, d, sw).or(Some(r))
+        }
+        (_, r) => r,
+    };
+    let (Some(nb), Some(mb)) = (node_base, mask_base) else {
+        return;
+    };
+    if nb.width <= 0.5 || nb.height <= 0.5 || mb.width <= 0.5 || mb.height <= 0.5 || sample_times.is_empty() {
+        return;
+    }
+    let any_overlap = sample_times.iter().any(|&t| {
+        let nr = apply_transform_to_box(nb, node.transform.as_ref(), t);
+        let mr = apply_transform_to_box(mb, mask.node.transform.as_ref(), t);
+        nr.intersects(&mr)
+    });
+    if !any_overlap {
+        let nr = apply_transform_to_box(nb, node.transform.as_ref(), sample_times[0]);
+        let mr = apply_transform_to_box(mb, mask.node.transform.as_ref(), sample_times[0]);
+        out.push(Diagnostic {
+            severity: Severity::Warning,
+            code: "mask_misses_node".to_string(),
+            message: format!(
+                "mask `{}` (box {:.0},{:.0}..{:.0},{:.0}) never overlaps `{}` (box {:.0},{:.0}..{:.0},{:.0}), so `{}` is hidden",
+                mask.node.id,
+                mr.x,
+                mr.y,
+                mr.right(),
+                mr.bottom(),
+                node.id,
+                nr.x,
+                nr.y,
+                nr.right(),
+                nr.bottom(),
+                node.id
+            ),
+            json_pointer: format!("{}/mask/node/box", node.pointer),
+            node_id: Some(node.id.clone()),
+            time: Some(sample_times[0]),
+            fix_hint: Some(format!(
+                "Mask `node.box` uses canvas coordinates, not coordinates relative to `{}`. Place it at x={:.0}, y={:.0} or omit `x`/`y` to match `{}`.",
+                node.id, nb.x, nb.y, node.id
+            )),
+        });
+    }
+}
+
+fn lint_never_visible(
+    node: &ResolvedNode,
+    rect: RectBox,
+    ancestors: &[(&ResolvedTransform, RectBox)],
+    scene: &ResolvedScene,
+    times: &[f64],
+    out: &mut Vec<Diagnostic>,
+) {
+    let (cw, ch) = (scene.canvas.width as f64, scene.canvas.height as f64);
+    let outside = |t: &f64| {
+        let b = apply_ancestor_transforms(
+            apply_transform_to_box(rect, node.transform.as_ref(), *t),
+            ancestors,
+            *t,
+        );
+        b.right() <= 0.0 || b.bottom() <= 0.0 || b.x >= cw || b.y >= ch
+    };
+    if times.is_empty() || !times.iter().all(outside) {
+        return;
+    }
+    let first_b = apply_ancestor_transforms(
+        apply_transform_to_box(rect, node.transform.as_ref(), times[0]),
+        ancestors,
+        times[0],
+    );
+    out.push(Diagnostic {
+        severity: Severity::Warning,
+        code: "never_visible".to_string(),
+        message: format!(
+            "node `{}` stays outside the {}x{} canvas (box {:.0},{:.0}..{:.0},{:.0})",
+            node.id, scene.canvas.width, scene.canvas.height, first_b.x, first_b.y, first_b.right(), first_b.bottom()
+        ),
+        json_pointer: node.pointer.clone(),
+        node_id: Some(node.id.clone()),
+        time: Some(times[0]),
+        fix_hint: Some("Check `box` and `transform.translate`, or delete the node.".to_string()),
+    });
+}
+
+fn lint_trailing_ease<T>(
+    keys: &[crate::curve::ResolvedKeyframe<T>],
+    pointer: &str,
+    node_id: &str,
+    out: &mut Vec<Diagnostic>,
+) {
+    let [.., prev, last] = keys else {
+        return;
+    };
+    if last.ease == Ease::default() || prev.ease != Ease::default() {
+        return;
+    }
+    out.push(Diagnostic {
+        severity: Severity::Warning,
+        code: "ease_on_last_key".to_string(),
+        message: format!(
+            "`ease` on the last keyframe of `{node_id}` has no effect, so it moves linearly from {:.2}s to {:.2}s",
+            prev.t, last.t
+        ),
+        json_pointer: format!("{pointer}/{}/ease", keys.len() - 1),
+        node_id: Some(node_id.to_string()),
+        time: Some(prev.t),
+        fix_hint: Some("An ease shapes the move that starts at its keyframe. Put it on the earlier key.".to_string()),
+    });
+}
+
+fn lint_mix_buses(scene: &ResolvedScene, out: &mut Vec<Diagnostic>) {
+    let Some(mix) = &scene.mix else {
+        return;
+    };
+    let used: std::collections::BTreeSet<&str> =
+        scene.audio.iter().filter_map(|t| t.bus.as_deref()).collect();
+    let names = |set: Vec<&str>| {
+        if set.is_empty() {
+            "none".to_string()
+        } else {
+            set.join(", ")
+        }
+    };
+    for (name, bus) in &mix.buses {
+        if let Some(duck) = &bus.duck {
+            if !used.contains(duck.under.as_str()) {
+                out.push(Diagnostic {
+                    severity: Severity::Warning,
+                    code: "unused_bus".to_string(),
+                    message: format!(
+                        "bus `{name}` ducks under `{}`, but no audio track is in that bus",
+                        duck.under
+                    ),
+                    json_pointer: format!("/mix/{name}/duck/under"),
+                    node_id: None,
+                    time: None,
+                    fix_hint: Some(format!("Buses in use: {}.", names(used.iter().copied().collect()))),
+                });
+            }
+        }
+        if !used.contains(name.as_str()) && name != "sfx" {
+            out.push(Diagnostic {
+                severity: Severity::Warning,
+                code: "unused_bus".to_string(),
+                message: format!("`mix.{name}` has settings, but no audio track has `\"bus\": \"{name}\"`"),
+                json_pointer: format!("/mix/{name}"),
+                node_id: None,
+                time: None,
+                fix_hint: Some(format!("Buses in use: {}.", names(used.iter().copied().collect()))),
+            });
+        }
+    }
+}
+
+fn collect_caption_layers<'a>(
+    nodes: &'a [ResolvedNode],
+    offset: f64,
+    end: f64,
+    captions: &mut Vec<(&'a ResolvedNode, f64, f64)>,
+    footage: &mut Vec<(&'a ResolvedNode, f64, f64)>,
+) {
+    for node in nodes {
+        let window = ((offset + node.time_in).min(end), (offset + node.time_out).min(end));
+        match &node.content {
+            ResolvedContent::Captions { background: None, .. } => captions.push((node, window.0, window.1)),
+            ResolvedContent::Video { .. } | ResolvedContent::Image { .. } => {
+                footage.push((node, window.0, window.1));
+            }
+            ResolvedContent::Group { children, .. } => {
+                collect_caption_layers(children, offset, window.1, captions, footage);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn lint_caption_backdrops(scene: &ResolvedScene, out: &mut Vec<Diagnostic>) {
+    let mut captions = Vec::new();
+    let mut footage = Vec::new();
+    let end = scene.canvas.duration;
+    collect_caption_layers(&scene.nodes, 0.0, end, &mut captions, &mut footage);
+    for shot in &scene.shots {
+        let shot_end = (shot.start + shot.duration).min(end);
+        collect_caption_layers(&shot.nodes, shot.start, shot_end, &mut captions, &mut footage);
+    }
+    collect_caption_layers(&scene.hud, 0.0, end, &mut captions, &mut footage);
+    for (cap, c_in, c_out) in captions {
+        let Some((under, f_in, _)) = footage
+            .iter()
+            .find(|(_, f_in, f_out)| f_in.max(c_in) < f_out.min(c_out))
+        else {
+            continue;
+        };
+        out.push(Diagnostic {
+            severity: Severity::Warning,
+            code: "caption_over_footage".to_string(),
+            message: format!(
+                "captions `{}` play over `{}` with no `background`, so words can vanish where the picture matches their color",
+                cap.id, under.id
+            ),
+            json_pointer: cap.pointer.clone(),
+            node_id: Some(cap.id.clone()),
+            time: Some(f_in.max(c_in)),
+            fix_hint: Some("Set `background` (e.g. `\"#000000b3\"`), then look at a frame.".to_string()),
+        });
     }
 }
 
@@ -1292,7 +1747,30 @@ fn key_span<T>(anim: &ResolvedAnim<T>) -> Option<(f64, f64)> {
     }
 }
 
-fn lint_keyframe_windows(node: &ResolvedNode, out: &mut Vec<Diagnostic>) {
+fn lint_late_key(
+    last: f64,
+    stage_duration: f64,
+    pointer: &str,
+    id: &str,
+    out: &mut Vec<Diagnostic>,
+) {
+    if last <= stage_duration + 0.35 {
+        return;
+    }
+    out.push(Diagnostic {
+        severity: Severity::Warning,
+        code: "keyframe_after_end".to_string(),
+        message: format!(
+            "the last keyframe on `{id}` is at {last:.2}s, but its scene or shot ends at {stage_duration:.2}s, so the move is cut"
+        ),
+        json_pointer: pointer.to_string(),
+        node_id: Some(id.to_string()),
+        time: Some(stage_duration),
+        fix_hint: Some("Move the key before the end, or extend the duration. Times inside a shot start at 0.".to_string()),
+    });
+}
+
+fn lint_keyframe_windows(node: &ResolvedNode, stage_duration: f64, out: &mut Vec<Diagnostic>) {
     if node.time_in >= node.time_out {
         return;
     }
@@ -1431,6 +1909,7 @@ fn lint_keyframe_windows(node: &ResolvedNode, out: &mut Vec<Diagnostic>) {
         } else if first >= node.time_out - eps {
             ("starts after", first)
         } else {
+            lint_late_key(last, stage_duration, &format!("{}/{prop}", node.pointer), &node.id, out);
             continue;
         };
         out.push(Diagnostic {
@@ -1676,6 +2155,23 @@ fn estimate_visible_duration(node: &ResolvedNode, duration: f64) -> f64 {
         }
     }
     visible
+}
+
+fn fill_over(fill: &FillSpec, below: Option<[f64; 3]>) -> Option<[f64; 3]> {
+    let top = fill_primary_rgb(fill)?;
+    let color = match fill {
+        FillSpec::Color(c) => c.as_str(),
+        FillSpec::Gradient(g) => g.stops.first()?.color.as_str(),
+    };
+    let alpha = match color.trim().strip_prefix('#') {
+        Some(h) if h.len() == 8 => u8::from_str_radix(&h[6..8], 16).ok()? as f64 / 255.0,
+        _ => 1.0,
+    };
+    if alpha > 0.99 {
+        return Some(top);
+    }
+    let base = below?;
+    Some([0, 1, 2].map(|i| top[i] * alpha + base[i] * (1.0 - alpha)))
 }
 
 fn fill_primary_rgb(fill: &FillSpec) -> Option<[f64; 3]> {

@@ -1,7 +1,7 @@
 use crate::check::{sample_window_times, Diagnostic, Severity};
 use crate::layout::{
-    apply_transform_to_box, estimate_text_bounds_for_font, text_measured_ink_box, LayoutMap,
-    RectBox,
+    apply_ancestor_transforms, apply_transform_to_box, estimate_text_bounds_for_font,
+    text_measured_ink_box, LayoutMap, RectBox,
 };
 use crate::scene::{
     ResolvedCamera, ResolvedContent, ResolvedNode, ResolvedScene, ResolvedTransform, TextAlign,
@@ -12,54 +12,6 @@ fn rect_overlap_dims(a: RectBox, b: RectBox) -> (f64, f64) {
     let ox = (a.right().min(b.right()) - a.x.max(b.x)).max(0.0);
     let oy = (a.bottom().min(b.bottom()) - a.y.max(b.y)).max(0.0);
     (ox, oy)
-}
-
-fn apply_ancestor_transforms(
-    mut rect: RectBox,
-    ancestors: &[(&ResolvedTransform, RectBox)],
-    t: f64,
-) -> RectBox {
-    for &(tr, parent_rect) in ancestors.iter().rev() {
-        let [dx, dy] = tr.translate.as_ref().map(|a| a.eval(t)).unwrap_or([0.0, 0.0]);
-        let [sx, sy] = tr.scale.as_ref().map(|a| a.eval(t)).unwrap_or([1.0, 1.0]);
-        let rot_rad = tr.rotation.as_ref().map(|a| a.eval(t)).unwrap_or(0.0).to_radians();
-        let skew_tan = tr
-            .skew
-            .as_ref()
-            .map(|a| a.eval(t).to_radians().tan())
-            .unwrap_or(0.0);
-        let ax = parent_rect.x + parent_rect.width * tr.anchor[0];
-        let ay = parent_rect.y + parent_rect.height * tr.anchor[1];
-        let (cos, sin) = (rot_rad.cos(), rot_rad.sin());
-        let corners = [
-            [rect.x, rect.y],
-            [rect.right(), rect.y],
-            [rect.right(), rect.bottom()],
-            [rect.x, rect.bottom()],
-        ];
-        let mut min_x = f64::INFINITY;
-        let mut min_y = f64::INFINITY;
-        let mut max_x = f64::NEG_INFINITY;
-        let mut max_y = f64::NEG_INFINITY;
-        for [cx, cy] in corners {
-            let lx0 = (cx - ax) * sx;
-            let ly = (cy - ay) * sy;
-            let lx = lx0 + ly * skew_tan;
-            let rx = lx * cos - ly * sin + ax + dx;
-            let ry = lx * sin + ly * cos + ay + dy;
-            min_x = min_x.min(rx);
-            min_y = min_y.min(ry);
-            max_x = max_x.max(rx);
-            max_y = max_y.max(ry);
-        }
-        rect = RectBox {
-            x: min_x,
-            y: min_y,
-            width: (max_x - min_x).max(0.0),
-            height: (max_y - min_y).max(0.0),
-        };
-    }
-    rect
 }
 
 fn project_camera_screen_box(
@@ -155,8 +107,34 @@ struct BackdropEntry<'a> {
     radius: f64,
 }
 
+#[derive(Clone)]
+struct ClipArea<'a> {
+    node: &'a ResolvedNode,
+    ancestors: Vec<(&'a ResolvedTransform, RectBox)>,
+}
+
+fn clip_box(mut rect: RectBox, clips: &[ClipArea<'_>], layout: &LayoutMap, t: f64) -> Option<RectBox> {
+    for clip in clips {
+        let Some(area) = node_measured_box_at(clip.node, layout, &clip.ancestors, t) else {
+            continue;
+        };
+        let (w, h) = rect_overlap_dims(rect, area);
+        if w < 2.0 || h < 2.0 {
+            return None;
+        }
+        rect = RectBox {
+            x: rect.x.max(area.x),
+            y: rect.y.max(area.y),
+            width: w,
+            height: h,
+        };
+    }
+    Some(rect)
+}
+
 struct GlobalTextItem<'a> {
     node: &'a ResolvedNode,
+    clips: Vec<ClipArea<'a>>,
     ancestors: Vec<(&'a ResolvedTransform, RectBox)>,
     stage_offset: f64,
     stage_dur: f64,
@@ -175,6 +153,149 @@ struct StageTargetItem<'a> {
     stage_offset: f64,
     stage_dur: f64,
     camera: Option<&'a ResolvedCamera>,
+}
+
+pub(crate) fn caption_span(words: &str) -> Option<(f64, f64)> {
+    crate::captions::caption_time_span(words)
+}
+
+struct TextTrack<'a> {
+    node: &'a ResolvedNode,
+    is_captions: bool,
+    boxes: Vec<Option<RectBox>>,
+}
+
+fn caption_track<'a>(
+    node: &'a ResolvedNode,
+    scene: &ResolvedScene,
+    layout: &LayoutMap,
+    offset: f64,
+    stage_end: f64,
+    times: &[f64],
+) -> Option<TextTrack<'a>> {
+    let ResolvedContent::Captions {
+        src,
+        words,
+        size,
+        max_lines,
+        line_height,
+        linger,
+        ..
+    } = &node.content
+    else {
+        return None;
+    };
+    let raw = words
+        .as_deref()
+        .or_else(|| src.as_deref().and_then(|s| scene.caption_sources.get(s).map(String::as_str)))?;
+    let spec = &node.box_spec;
+    if node.hidden || spec.x.is_none() || spec.y.is_none() || spec.width.is_none() {
+        return None;
+    }
+    let (first, last) = caption_span(raw)?;
+    let from = offset + first.max(node.time_in);
+    let until = (offset + (last + linger.unwrap_or(0.6)).min(node.time_out)).min(stage_end);
+    let area = layout.boxes.get(&node.id).copied()?;
+    let lines = max_lines.unwrap_or(2).max(1) as f64;
+    let height = (size.unwrap_or(48.0) * line_height.unwrap_or(1.18) * lines).min(area.height.max(1.0));
+    let ink = RectBox {
+        x: area.x,
+        y: area.center()[1] - height * 0.5,
+        width: area.width,
+        height,
+    };
+    Some(TextTrack {
+        node,
+        is_captions: true,
+        boxes: times.iter().map(|t| (*t >= from && *t < until).then_some(ink)).collect(),
+    })
+}
+
+fn lint_text_overlaps(
+    scene: &ResolvedScene,
+    layout: &LayoutMap,
+    texts: &[GlobalTextItem<'_>],
+    out: &mut Vec<Diagnostic>,
+) {
+    const MIN_SECONDS: f64 = 0.25;
+    let (cw, ch) = (scene.canvas.width as f64, scene.canvas.height as f64);
+    let duration = scene.canvas.duration.max(0.1);
+    let step = (duration / 300.0).max(0.1);
+    let times: Vec<f64> = (0..(duration / step).ceil() as usize)
+        .map(|k| (k as f64 + 0.5) * step)
+        .collect();
+
+    let mut tracks: Vec<TextTrack<'_>> = texts
+        .iter()
+        .map(|item| TextTrack {
+            node: item.node,
+            is_captions: false,
+            boxes: times
+                .iter()
+                .map(|gt| {
+                    let t = gt - item.stage_offset;
+                    let visible = t >= item.node.time_in.max(0.0)
+                        && t < item.node.time_out.min(item.stage_dur)
+                        && item.node.opacity.eval(t) > 0.15;
+                    if !visible {
+                        return None;
+                    }
+                    let world = node_measured_box_at(item.node, layout, &item.ancestors, t)?;
+                    let clipped = clip_box(world, &item.clips, layout, t)?;
+                    Some(project_camera_screen_box(clipped, item.camera, cw, ch, t))
+                })
+                .collect(),
+        })
+        .collect();
+    let stages = std::iter::once((&scene.nodes, 0.0, duration))
+        .chain(scene.shots.iter().map(|s| (&s.nodes, s.start, s.start + s.duration)))
+        .chain(std::iter::once((&scene.hud, 0.0, duration)));
+    for (nodes, offset, end) in stages {
+        tracks.extend(nodes.iter().filter_map(|n| caption_track(n, scene, layout, offset, end, &times)));
+    }
+
+    for (i, a) in tracks.iter().enumerate() {
+        for b in &tracks[i + 1..] {
+            let mut hits: Vec<(f64, f64, f64)> = Vec::new();
+            for (k, pair) in a.boxes.iter().zip(&b.boxes).enumerate() {
+                let (Some(ba), Some(bb)) = pair else { continue };
+                let (ox, oy) = rect_overlap_dims(*ba, *bb);
+                if ox >= 2.0 && oy >= 2.0 {
+                    hits.push((times[k], ox, oy));
+                }
+            }
+            if hits.is_empty() || (hits.len() as f64) * step < MIN_SECONDS {
+                continue;
+            }
+            let (gt, ox, oy) = hits[hits.len() / 2];
+            let seconds = hits.len() as f64 * step;
+            let label = |t: &TextTrack<'_>| format!("{} `{}`", if t.is_captions { "captions" } else { "text" }, t.node.id);
+            let hint = if a.is_captions && b.is_captions {
+                format!(
+                    "A page stays for `linger` seconds (default 0.6) after its last word. Set `\"linger\": 0` on `{}`, or start `{}` later.",
+                    a.node.id, b.node.id
+                )
+            } else {
+                format!(
+                    "Separate `{}` and `{}` in y/x position or stagger their in/out windows.",
+                    a.node.id, b.node.id
+                )
+            };
+            out.push(Diagnostic {
+                severity: Severity::Warning,
+                code: "text_overlap".to_string(),
+                message: format!(
+                    "{} overlaps {} for {seconds:.1}s around t={gt:.2}s ({ox:.0}x{oy:.0}px)",
+                    label(a),
+                    label(b)
+                ),
+                json_pointer: b.node.pointer.clone(),
+                node_id: Some(b.node.id.clone()),
+                time: Some(gt),
+                fix_hint: Some(hint),
+            });
+        }
+    }
 }
 
 pub(crate) fn lint_visual_geometry(
@@ -203,6 +324,7 @@ pub(crate) fn lint_visual_geometry(
         false,
         None,
         &empty_anc,
+        &[],
         &mut all_texts,
         &mut hud_blockers,
         &mut stage_targets,
@@ -222,6 +344,7 @@ pub(crate) fn lint_visual_geometry(
             false,
             None,
             &empty_anc,
+            &[],
             &mut all_texts,
             &mut hud_blockers,
             &mut stage_targets,
@@ -275,6 +398,7 @@ pub(crate) fn lint_visual_geometry(
             false,
             None,
             &empty_anc,
+            &[],
             &mut all_texts,
             &mut hud_blockers,
             &mut stage_targets,
@@ -282,56 +406,7 @@ pub(crate) fn lint_visual_geometry(
         );
     }
 
-    for i in 0..all_texts.len() {
-        for j in (i + 1)..all_texts.len() {
-            let a = &all_texts[i];
-            let b = &all_texts[j];
-            let a_g_in = a.stage_offset + a.node.time_in.clamp(0.0, a.stage_dur);
-            let a_g_out = a.stage_offset + a.node.time_out.clamp(0.0, a.stage_dur);
-            let b_g_in = b.stage_offset + b.node.time_in.clamp(0.0, b.stage_dur);
-            let b_g_out = b.stage_offset + b.node.time_out.clamp(0.0, b.stage_dur);
-            let ov_in = a_g_in.max(b_g_in);
-            let ov_out = a_g_out.min(b_g_out);
-            if ov_out - ov_in < 0.05 {
-                continue;
-            }
-            for step in 0..5 {
-                let gt = ov_in + (ov_out - ov_in) * ((step as f64 + 0.5) / 5.0);
-                let ta = gt - a.stage_offset;
-                let tb = gt - b.stage_offset;
-                if a.node.opacity.eval(ta) <= 0.15 || b.node.opacity.eval(tb) <= 0.15 {
-                    continue;
-                }
-                let Some(ba_world) = node_measured_box_at(a.node, layout, &a.ancestors, ta) else {
-                    continue;
-                };
-                let Some(bb_world) = node_measured_box_at(b.node, layout, &b.ancestors, tb) else {
-                    continue;
-                };
-                let ba = project_camera_screen_box(ba_world, a.camera, cw, ch, ta);
-                let bb = project_camera_screen_box(bb_world, b.camera, cw, ch, tb);
-                let (ox, oy) = rect_overlap_dims(ba, bb);
-                if ox >= 2.0 && oy >= 2.0 {
-                    out.push(Diagnostic {
-                        severity: Severity::Warning,
-                        code: "text_overlap".to_string(),
-                        message: format!(
-                            "text `{}` overlaps text `{}` at t={:.2}s ({:.0}x{:.0}px overlap)",
-                            a.node.id, b.node.id, gt, ox, oy
-                        ),
-                        json_pointer: b.node.pointer.clone(),
-                        node_id: Some(b.node.id.clone()),
-                        time: Some(gt),
-                        fix_hint: Some(format!(
-                            "Separate `{}` and `{}` in y/x position or stagger their in/out windows.",
-                            a.node.id, b.node.id
-                        )),
-                    });
-                    break;
-                }
-            }
-        }
-    }
+    lint_text_overlaps(scene, layout, &all_texts, out);
 
     for hb in &hud_blockers {
         for tgt in &stage_targets {
@@ -395,6 +470,7 @@ fn audit_sibling_geometry<'a>(
     clipped: bool,
     container_box: Option<(&'a str, RectBox, bool)>,
     ancestors: &[(&'a ResolvedTransform, RectBox)],
+    clips: &[ClipArea<'a>],
     all_texts: &mut Vec<GlobalTextItem<'a>>,
     hud_blockers: &mut Vec<HudBlocker<'a>>,
     stage_targets: &mut Vec<StageTargetItem<'a>>,
@@ -495,6 +571,7 @@ fn audit_sibling_geometry<'a>(
             } => {
                 all_texts.push(GlobalTextItem {
                     node,
+                    clips: clips.to_vec(),
                     ancestors: ancestors.to_vec(),
                     stage_offset,
                     stage_dur,
@@ -656,6 +733,69 @@ fn audit_sibling_geometry<'a>(
                         }
                     }
 
+                    if !*skim && !clips.is_empty() {
+                        let samples = sample_window_times(node.time_in, node.time_out, stage_dur);
+                        let mut best_fit: Option<(f64, f64, &str)> = None;
+                        for &st in &samples {
+                            if node.opacity.eval(st) <= 0.15 {
+                                continue;
+                            }
+                            let Some(ink_w) = node_measured_box_at(node, layout, ancestors, st) else {
+                                continue;
+                            };
+                            let mut worst_over = 0.0_f64;
+                            let mut worst_clip_id = "";
+                            let mut overlaps_any = true;
+                            for clip in clips {
+                                let Some(area) = node_measured_box_at(clip.node, layout, &clip.ancestors, st) else {
+                                    continue;
+                                };
+                                let (ow, oh) = rect_overlap_dims(ink_w, area);
+                                if ow < 2.0 || oh < 2.0 {
+                                    overlaps_any = false;
+                                    break;
+                                }
+                                let over = (area.x - ink_w.x)
+                                    .max(ink_w.right() - area.right())
+                                    .max(area.y - ink_w.y)
+                                    .max(ink_w.bottom() - area.bottom())
+                                    .max(0.0);
+                                if over > worst_over {
+                                    worst_over = over;
+                                    worst_clip_id = clip.node.id.as_str();
+                                }
+                            }
+                            if !overlaps_any {
+                                continue;
+                            }
+                            if best_fit.map(|(b, _, _)| worst_over < b).unwrap_or(true) {
+                                best_fit = Some((worst_over, st, worst_clip_id));
+                            }
+                        }
+                        if let Some((min_over, st, clip_id)) = best_fit {
+                            if min_over > 6.0 {
+                                out.push(Diagnostic {
+                                    severity: Severity::Warning,
+                                    code: "text_clipped".to_string(),
+                                    message: format!(
+                                        "text `{}` is cut by clip group `{}` by at least {:.0}px at t={:.2}s",
+                                        node.id,
+                                        clip_id,
+                                        min_over,
+                                        stage_offset + st
+                                    ),
+                                    json_pointer: node.pointer.clone(),
+                                    node_id: Some(node.id.clone()),
+                                    time: Some(stage_offset + st),
+                                    fix_hint: Some(format!(
+                                        "Enlarge clip group `{clip_id}`, reduce text `size`, or widen `box` so `{}` fits inside.",
+                                        node.id
+                                    )),
+                                });
+                            }
+                        }
+                    }
+
                     if !*skim && !is_hud {
                         if let Some(cam) = camera {
                             let samples = sample_window_times(node.time_in, node.time_out, stage_dur);
@@ -668,7 +808,9 @@ fn audit_sibling_geometry<'a>(
                                 if (z - 1.0).abs() < 0.01 && px.abs() < 1.0 && py.abs() < 1.0 {
                                     continue;
                                 }
-                                let Some(ink_w) = node_measured_box_at(node, layout, ancestors, st) else {
+                                let Some(ink_w) = node_measured_box_at(node, layout, ancestors, st)
+                                    .and_then(|b| clip_box(b, clips, layout, st))
+                                else {
                                     continue;
                                 };
                                 let screen = project_camera_screen_box(ink_w, Some(cam), cw, ch, st);
@@ -726,6 +868,13 @@ fn audit_sibling_geometry<'a>(
                 if let (Some(tr), Some(r)) = (&node.transform, rect) {
                     next_anc.push((tr, r));
                 }
+                let mut next_clips = clips.to_vec();
+                if *clip {
+                    next_clips.push(ClipArea {
+                        node,
+                        ancestors: ancestors.to_vec(),
+                    });
+                }
                 let next_container = if (fill.is_some() || stroke.is_some())
                     && !node.id.ends_with("_body")
                     && rect.map(|r| r.width > 1.0 && r.height > 1.0).unwrap_or(false)
@@ -756,6 +905,7 @@ fn audit_sibling_geometry<'a>(
                     clipped || *clip || node.mask.is_some(),
                     next_container,
                     &next_anc,
+                    &next_clips,
                     all_texts,
                     hud_blockers,
                     stage_targets,

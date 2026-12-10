@@ -1,9 +1,14 @@
 use crate::check::{Diagnostic, Severity};
 use crate::fingerprint::{fingerprint_scene_with, hex_to_oklab, OklabColor, SceneFingerprint};
-use crate::layout::{compute_layout, LayoutMap};
+use crate::geometry_check::caption_span;
+use crate::layout::{
+    apply_ancestor_transforms, apply_transform_to_box, compute_layout, path_ink_box,
+    text_measured_ink_box, LayoutMap, RectBox,
+};
 use crate::rhythm::{analyze_rhythm_with_layout, RhythmReport};
 use crate::scene::{
-    FillSpec, ResolvedContent, ResolvedEffect, ResolvedNode, ResolvedScene, TextAlign,
+    FillSpec, ResolvedContent, ResolvedEffect, ResolvedNode, ResolvedScene, ResolvedTransform,
+    TextAlign,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -29,18 +34,21 @@ pub fn analyze_slop_with(
 ) -> SlopReport {
     let mut findings = Vec::new();
 
-    let canvas_area = (scene.canvas.width as f64 * scene.canvas.height as f64).max(1.0);
+    let cw = scene.canvas.width.max(1) as f64;
+    let ch = scene.canvas.height.max(1) as f64;
+    let canvas_area = (cw * ch).max(1.0);
     let mut stats = SceneScan::default();
+    let empty_anc: Vec<(&ResolvedTransform, RectBox)> = Vec::new();
     for n in &scene.nodes {
-        scan_node(n, &layout.boxes, canvas_area, 0.0, &mut stats);
+        scan_node(n, &layout.boxes, cw, ch, canvas_area, 0.0, scene.canvas.duration, &empty_anc, &mut stats);
     }
     for shot in &scene.shots {
         for n in &shot.nodes {
-            scan_node(n, &layout.boxes, canvas_area, shot.start, &mut stats);
+            scan_node(n, &layout.boxes, cw, ch, canvas_area, shot.start, shot.duration, &empty_anc, &mut stats);
         }
     }
     for n in &scene.hud {
-        scan_node(n, &layout.boxes, canvas_area, 0.0, &mut stats);
+        scan_node(n, &layout.boxes, cw, ch, canvas_area, 0.0, scene.canvas.duration, &empty_anc, &mut stats);
     }
 
     let bg = fp.background_oklab;
@@ -135,25 +143,67 @@ pub fn analyze_slop_with(
         );
     }
 
-    let mut peak_cov = 0.0_f64;
     let samples = 16usize;
     let dur = scene.canvas.duration.max(0.1);
-    let mut covs = Vec::with_capacity(samples);
+    let mut covs: Vec<(f64, usize)> = Vec::with_capacity(samples);
+    const GRID: usize = 48;
     for i in 0..samples {
         let t = (i as f64 + 0.5) / samples as f64 * dur;
-        let area: f64 = stats
-            .fg_leaves
-            .iter()
-            .filter(|&&(t_in, t_out, _)| t >= t_in && t <= t_out)
-            .map(|&(_, _, a)| a)
-            .sum();
-        let c = (area / canvas_area).min(2.0);
-        peak_cov = peak_cov.max(c);
-        covs.push(c);
+        let mut cells = [false; GRID * GRID];
+        let mut active_count = 0usize;
+        for item in &stats.fg_items {
+            let lt = t - item.offset;
+            if lt < 0.0 || lt > item.stage_dur || lt < item.node.time_in || lt > item.node.time_out {
+                continue;
+            }
+            if item.node.opacity.eval(lt) <= 0.1 {
+                continue;
+            }
+            if let ResolvedContent::Captions {
+                src,
+                words,
+                linger,
+                ..
+            } = &item.node.content
+            {
+                let raw = words
+                    .as_deref()
+                    .or_else(|| src.as_deref().and_then(|s| scene.caption_sources.get(s).map(String::as_str)));
+                if let Some((first, last)) = raw.and_then(caption_span) {
+                    let until = last + linger.unwrap_or(0.6);
+                    if lt < first || lt > until {
+                        continue;
+                    }
+                }
+            }
+            let b = apply_ancestor_transforms(
+                apply_transform_to_box(item.base_box, item.node.transform.as_ref(), lt),
+                &item.ancestors,
+                lt,
+            );
+            if b.width <= 0.5 || b.height <= 0.5 {
+                continue;
+            }
+            let x0 = ((b.x / cw) * GRID as f64).floor().clamp(0.0, GRID as f64) as usize;
+            let x1 = ((b.right() / cw) * GRID as f64).ceil().clamp(0.0, GRID as f64) as usize;
+            let y0 = ((b.y / ch) * GRID as f64).floor().clamp(0.0, GRID as f64) as usize;
+            let y1 = ((b.bottom() / ch) * GRID as f64).ceil().clamp(0.0, GRID as f64) as usize;
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            active_count += 1;
+            for gy in y0..y1 {
+                for gx in x0..x1 {
+                    cells[gy * GRID + gx] = true;
+                }
+            }
+        }
+        let filled = cells.iter().filter(|&&c| c).count();
+        covs.push((filled as f64 / (GRID * GRID) as f64, active_count));
     }
-    covs.sort_by(|a, b| a.total_cmp(b));
-    let p75_cov = covs.get((samples * 3) / 4).copied().unwrap_or(peak_cov);
-    if p75_cov > 0.92 && stats.fg_leaves.len() >= 6 {
+    covs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (p75_cov, p75_count) = covs.get((samples * 3) / 4).copied().unwrap_or((0.0, 0));
+    if p75_cov > 0.85 && p75_count >= 6 {
         push_info(
             &mut findings,
             "V11",
@@ -439,12 +489,20 @@ pub fn analyze_slop_with(
     SlopReport { count, findings }
 }
 
+struct FgItem<'a> {
+    node: &'a ResolvedNode,
+    base_box: RectBox,
+    offset: f64,
+    stage_dur: f64,
+    ancestors: Vec<(&'a ResolvedTransform, RectBox)>,
+}
+
 #[derive(Default)]
-struct SceneScan {
+struct SceneScan<'a> {
     translucent_dark_cards: usize,
     ambient_glow_ellipses: usize,
     has_light_surface: bool,
-    fg_leaves: Vec<(f64, f64, f64)>,
+    fg_items: Vec<FgItem<'a>>,
     leaf_count: usize,
     blur_or_bloom_count: usize,
     rounded_rects: usize,
@@ -456,12 +514,17 @@ struct SceneScan {
     entry_times: Vec<f64>,
 }
 
-fn scan_node(
-    node: &ResolvedNode,
-    boxes: &std::collections::BTreeMap<String, crate::layout::RectBox>,
+#[allow(clippy::too_many_arguments)]
+fn scan_node<'a>(
+    node: &'a ResolvedNode,
+    boxes: &std::collections::BTreeMap<String, RectBox>,
+    cw: f64,
+    ch: f64,
     canvas_area: f64,
     time_offset: f64,
-    stats: &mut SceneScan,
+    stage_dur: f64,
+    ancestors: &[(&'a ResolvedTransform, RectBox)],
+    stats: &mut SceneScan<'a>,
 ) {
     if node.hidden {
         return;
@@ -472,20 +535,72 @@ fn scan_node(
         }
     }
 
-    let node_area = boxes
-        .get(&node.id)
+    let raw_box = boxes.get(&node.id).copied();
+    let eff_box = match (&node.content, raw_box) {
+        (
+            ResolvedContent::Text {
+                text,
+                font,
+                size,
+                weight,
+                line_height,
+                tracking,
+                align,
+                ..
+            },
+            Some(r),
+        ) => {
+            let w_val = weight.as_ref().map(|a| a.eval(node.time_in)).unwrap_or(400.0);
+            let tr_val = tracking.as_ref().map(|a| a.eval(node.time_in)).unwrap_or(0.0);
+            Some(text_measured_ink_box(
+                r,
+                text,
+                font.as_deref(),
+                *size,
+                w_val,
+                *line_height,
+                tr_val,
+                *align,
+            ))
+        }
+        (ResolvedContent::Path { d, stroke, .. }, Some(r)) => {
+            let sw = stroke.as_ref().map(|s| s.width).unwrap_or(0.0);
+            path_ink_box(r, d, sw).or(Some(r))
+        }
+        _ => raw_box,
+    };
+    let node_area = eff_box
         .map(|b| (b.width * b.height).max(0.0))
         .unwrap_or(0.0);
 
     if !matches!(node.content, ResolvedContent::Group { .. }) {
         stats.leaf_count += 1;
         stats.entry_times.push(time_offset + node.time_in);
+        let full_bleed_band = matches!(
+            node.content,
+            ResolvedContent::Rect { .. } | ResolvedContent::Path { .. }
+        ) && eff_box
+            .map(|b| b.width >= cw * 0.92 || b.height >= ch * 0.92)
+            .unwrap_or(false);
+        let stroke_only = match &node.content {
+            ResolvedContent::Path { fill, .. } => fill.is_none(),
+            ResolvedContent::Rect { fill, .. } | ResolvedContent::Ellipse { fill, .. } => fill.is_none(),
+            _ => false,
+        };
         let is_backdrop = matches!(node.content, ResolvedContent::Gpu { .. })
-            || node_area >= canvas_area * 0.85;
-        if !is_backdrop && node_area > 0.0 {
-            stats
-                .fg_leaves
-                .push((time_offset + node.time_in, time_offset + node.time_out, node_area));
+            || stroke_only
+            || node_area >= canvas_area * 0.85
+            || full_bleed_band;
+        if !is_backdrop {
+            if let Some(b) = eff_box.filter(|b| b.width > 0.5 && b.height > 0.5) {
+                stats.fg_items.push(FgItem {
+                    node,
+                    base_box: b,
+                    offset: time_offset,
+                    stage_dur,
+                    ancestors: ancestors.to_vec(),
+                });
+            }
         }
     }
 
@@ -506,8 +621,12 @@ fn scan_node(
                     stats.translucent_dark_cards += 1;
                 }
             }
+            let mut next_anc = ancestors.to_vec();
+            if let (Some(tr), Some(r)) = (&node.transform, raw_box) {
+                next_anc.push((tr, r));
+            }
             for c in children {
-                scan_node(c, boxes, canvas_area, time_offset, stats);
+                scan_node(c, boxes, cw, ch, canvas_area, time_offset, stage_dur, &next_anc, stats);
             }
         }
         ResolvedContent::Rect { fill, radius, .. } => {
@@ -543,7 +662,7 @@ fn scan_node(
             if matches!(align, TextAlign::Center) {
                 stats.centered_text_count += 1;
             }
-            if *size < 19.0 {
+            if *size < 19.0 && !node.pointer.ends_with("/title") {
                 stats.tiny_text_ids.push(node.id.clone());
             }
             stats.text_colors.insert(color.to_ascii_lowercase());

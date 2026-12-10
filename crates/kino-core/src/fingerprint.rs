@@ -326,7 +326,9 @@ pub fn append_history(path: &Path, scene_path: &str, fp: &SceneFingerprint) -> a
         .as_secs();
     let entry = HistoryEntry {
         timestamp,
-        scene_path: scene_path.to_string(),
+        scene_path: fs::canonicalize(scene_path)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| scene_path.to_string()),
         fingerprint: fp.clone(),
     };
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;

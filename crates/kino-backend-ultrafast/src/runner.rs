@@ -1,9 +1,10 @@
-use crate::compile::compile_to_ultrafast;
+use crate::compile::{compile_to_ultrafast, compile_to_ultrafast_with_sources};
 use anyhow::{anyhow, Context, Result};
 use kino_core::{
     Backend, BackendInfo, FrameOptions, RenderOptions, RenderResult, ResolvedScene, SheetOptions,
 };
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -21,6 +22,10 @@ pub struct UfCheckIssue {
     pub message: String,
     #[serde(default)]
     pub node: Option<String>,
+    #[serde(skip)]
+    pub source_node: Option<String>,
+    #[serde(skip)]
+    pub pointer: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -75,14 +80,22 @@ impl UltrafastBackend {
 
     pub fn check_compiled(&self, scene: &ResolvedScene, base_dir: &Path) -> Result<UfCheckReport> {
         let bin = self.require_binary()?;
-        let doc = self.write_temp_doc(scene, base_dir)?;
+        let (doc, sources) = self.write_temp_doc_with_sources(scene, base_dir)?;
         let output = Command::new(bin)
             .arg("check")
             .arg(&doc.path)
             .output()
             .context("failed to invoke uf check")?;
         let stdout = String::from_utf8_lossy(&output.stdout);
-        if let Ok(parsed) = serde_json::from_str::<UfCheckReport>(stdout.trim()) {
+        if let Ok(mut parsed) = serde_json::from_str::<UfCheckReport>(stdout.trim()) {
+            for issue in &mut parsed.issues {
+                if let Some(uf_id) = issue.node.as_deref() {
+                    if let Some((src_id, ptr)) = sources.get(uf_id) {
+                        issue.source_node = Some(src_id.clone());
+                        issue.pointer = Some(ptr.clone());
+                    }
+                }
+            }
             return Ok(parsed);
         }
         if output.status.success() {
@@ -93,6 +106,46 @@ impl UltrafastBackend {
         }
         let stderr = String::from_utf8_lossy(&output.stderr);
         Err(anyhow!("uf check failed: {stderr}{stdout}"))
+    }
+
+    pub fn ops_index(&self) -> Result<String> {
+        let bin = self.require_binary()?;
+        let output = Command::new(bin)
+            .args(["ops", "--index"])
+            .output()
+            .context("failed to invoke uf ops --index")?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(anyhow!("uf ops --index failed: {stderr}"));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    pub fn op_detail(&self, op: &str) -> Result<String> {
+        let bin = self.require_binary()?;
+        let output = Command::new(bin)
+            .args(["ops", op])
+            .output()
+            .context("failed to invoke uf ops")?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            return Err(anyhow!("uf ops `{op}` failed: {stderr}{stdout}"));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    pub fn font_falls_back(&self, font: &str) -> Option<bool> {
+        let bin = self.binary.get()?;
+        let advance = |name: &str| -> Option<f64> {
+            let params = serde_json::json!({ "text": "Hamburgefonstiv 0123456789 WMil", "font": name, "size": 100 });
+            let output = Command::new(bin).arg("measure").arg(params.to_string()).output().ok()?;
+            serde_json::from_slice::<serde_json::Value>(&output.stdout)
+                .ok()?
+                .get("advance")?
+                .as_f64()
+        };
+        Some((advance(font)? - advance("kino-missing-font")?).abs() < 1e-6)
     }
 
     fn require_binary(&self) -> Result<&Path> {
@@ -113,6 +166,20 @@ impl UltrafastBackend {
 
     fn write_temp_doc(&self, scene: &ResolvedScene, base_dir: &Path) -> Result<TempDoc> {
         let compiled = compile_to_ultrafast(scene);
+        self.write_temp_value(&compiled, base_dir)
+    }
+
+    fn write_temp_doc_with_sources(
+        &self,
+        scene: &ResolvedScene,
+        base_dir: &Path,
+    ) -> Result<(TempDoc, BTreeMap<String, (String, String)>)> {
+        let (compiled, sources) = compile_to_ultrafast_with_sources(scene);
+        let doc = self.write_temp_value(&compiled, base_dir)?;
+        Ok((doc, sources))
+    }
+
+    fn write_temp_value(&self, compiled: &serde_json::Value, base_dir: &Path) -> Result<TempDoc> {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -123,7 +190,7 @@ impl UltrafastBackend {
             std::env::temp_dir()
         };
         let path = dir.join(format!(".kino_uf_{}_{}.json", std::process::id(), stamp));
-        let text = serde_json::to_string(&compiled)?;
+        let text = serde_json::to_string(compiled)?;
         std::fs::write(&path, text)
             .with_context(|| format!("failed to write compiled ultrafast graph to {}", path.display()))?;
         Ok(TempDoc { path })
@@ -249,9 +316,9 @@ impl Backend for UltrafastBackend {
             } else {
                 cmd.arg("--count").arg(opts.count.to_string());
             }
-            if let Some(cols) = opts.columns {
-                cmd.arg("--columns").arg(cols.to_string());
-            }
+            let frame_count = opts.times.as_ref().map(|t| t.len()).unwrap_or(opts.count);
+            let cols = opts.columns.unwrap_or_else(|| default_sheet_columns(frame_count));
+            cmd.arg("--columns").arg(cols.to_string());
             cmd
         };
 
@@ -294,29 +361,26 @@ impl Backend for UltrafastBackend {
                 .as_deref()
                 .map(|c| c.eq_ignore_ascii_case("h264"))
                 .unwrap_or(true);
-        let auto_h264_crf = is_mp4_h264
+        let auto_h264_bitrate = is_mp4_h264
             && opts.crf.is_none()
             && opts.bitrate.is_none()
             && !opts.alpha
             && !opts.quality.eq_ignore_ascii_case("draft")
             && eff_fps >= 48.0
             && (scene.canvas.width >= 1920 || scene.canvas.height >= 1080);
-        let effective_crf = opts.crf.or_else(|| {
-            if auto_h264_crf {
-                Some(if opts.quality.eq_ignore_ascii_case("high")
-                    || opts.quality.eq_ignore_ascii_case("master")
-                {
-                    15
-                } else {
-                    17
-                })
+        let high_q = opts.quality.eq_ignore_ascii_case("high")
+            || opts.quality.eq_ignore_ascii_case("master");
+        let effective_crf = opts.crf;
+        let effective_bitrate = opts.bitrate.clone().or_else(|| {
+            if auto_h264_bitrate {
+                Some(if high_q { "14M" } else { "10M" }.to_string())
             } else {
                 None
             }
         });
         let effective_max_bitrate = opts.max_bitrate.clone().or_else(|| {
-            if auto_h264_crf {
-                Some("12M".to_string())
+            if auto_h264_bitrate {
+                Some(if high_q { "16M" } else { "12M" }.to_string())
             } else {
                 None
             }
@@ -341,7 +405,7 @@ impl Backend for UltrafastBackend {
             if let Some(crf) = effective_crf {
                 cmd.arg("--crf").arg(crf.to_string());
             }
-            if let Some(bitrate) = &opts.bitrate {
+            if let Some(bitrate) = &effective_bitrate {
                 cmd.arg("--bitrate").arg(bitrate);
             }
             if let Some(max_bitrate) = &effective_max_bitrate {
@@ -404,7 +468,13 @@ impl Backend for UltrafastBackend {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let stdout = String::from_utf8_lossy(&output.stdout);
             let status_desc = format_exit_status(&output.status);
-            return Err(anyhow!("uf export failed ({status_desc}): {stderr}{stdout}"));
+            let detail = format!("{stderr}{stdout}");
+            let hint = if detail.trim().is_empty() {
+                " (ultrafast exited without a message; run `kino check` on this scene to check for missing fonts, assets, or shader errors)"
+            } else {
+                ""
+            };
+            return Err(anyhow!("uf export failed ({status_desc}): {detail}{hint}"));
         }
 
         Ok(RenderResult {
@@ -430,6 +500,18 @@ impl Backend for UltrafastBackend {
         let parsed: serde_json::Value = serde_json::from_slice(&output.stdout)
             .context("failed to parse uf beats JSON output")?;
         Ok(parsed)
+    }
+}
+
+pub fn default_sheet_columns(count: usize) -> usize {
+    match count {
+        0..=1 => 1,
+        2 => 2,
+        3 => 3,
+        4 => 2,
+        5..=9 => 3,
+        10..=16 => 4,
+        _ => 5,
     }
 }
 
@@ -1153,5 +1235,16 @@ mod tests {
         assert!(!lin_arm.supported);
         assert!(lin_arm.note.contains("Vulkan"));
         assert!(lin_arm.note.contains("KINO_UF_BIN"));
+    }
+
+    #[test]
+    fn default_sheet_columns_avoids_empty_columns_for_small_counts() {
+        assert_eq!(default_sheet_columns(1), 1);
+        assert_eq!(default_sheet_columns(2), 2);
+        assert_eq!(default_sheet_columns(3), 3);
+        assert_eq!(default_sheet_columns(4), 2);
+        assert_eq!(default_sheet_columns(6), 3);
+        assert_eq!(default_sheet_columns(9), 3);
+        assert_eq!(default_sheet_columns(12), 4);
     }
 }

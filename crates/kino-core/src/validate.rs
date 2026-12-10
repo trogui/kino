@@ -235,6 +235,10 @@ const TREATMENT_KEYS: &[&str] = &[
     "lens",
     "sound",
     "notes",
+    "image",
+    "anchor",
+    "cut",
+    "spark",
 ];
 const SPARK_KEYS: &[&str] = &["seed", "ids"];
 const CANVAS_KEYS: &[&str] = &["width", "height", "fps", "duration", "background", "motion_blur"];
@@ -256,7 +260,7 @@ const CAMERA_KEYS: &[&str] = &[
     "effects",
 ];
 
-const CAMERA_FRAME_KEYS: &[&str] = &["t", "target", "padding", "inset", "max_zoom", "ease"];
+const CAMERA_FRAME_KEYS: &[&str] = &["t", "target", "padding", "inset", "max_zoom", "clamp_to_canvas", "ease"];
 const CAMERA_FOLLOW_KEYS: &[&str] = &[
     "pointer",
     "events",
@@ -523,6 +527,10 @@ const JUSTIFIES: &[&str] = &[
 ];
 const TEXT_ALIGNS: &[&str] = &["left", "center", "right"];
 const IMAGE_FITS: &[&str] = &["contain", "cover", "fill"];
+const POINTER_STYLES: &[&str] = &["arrow", "dot", "ring", "crosshair", "hand", "none"];
+const WINDOW_CHROMES: &[&str] = &["macos", "macos_mono", "windows", "minimal", "none"];
+const CAPTION_STYLES: &[&str] = &["karaoke", "pop", "reveal", "plain"];
+const CAPTION_SAFE_AREAS: &[&str] = &["auto", "social", "margin", "none"];
 const GRADIENT_KINDS: &[&str] = &["linear", "radial", "conic"];
 
 const EFFECT_TYPES: &[&str] = &[
@@ -979,7 +987,12 @@ impl<'a> Validator<'a> {
                         Some(tg) => self.validate_target_rect(tg, &format!("{fptr}/target"))?,
                         None => return Err(self.err(&fptr, "missing required `target` on camera frame key", None)),
                     }
-                    if let Some(ins) = fobj.get("inset") {
+                    if let Some(zoom) = fobj.get("zoom") {
+                    if !zoom.is_null() {
+                        self.validate_anim_f64(zoom, &format!("{fptr}/zoom"))?;
+                    }
+                }
+                if let Some(ins) = fobj.get("inset") {
                         if !ins.is_null() {
                             self.validate_num_array(ins, 4, &format!("{fptr}/inset"))?;
                         }
@@ -1424,6 +1437,8 @@ impl<'a> Validator<'a> {
             self.validate_effects(effs, &format!("{ptr}/effects"))?;
         }
 
+        self.validate_scalars(kind, obj, ptr)?;
+
         match kind {
             "group" => {
                 if let Some(l) = obj.get("layout") {
@@ -1485,6 +1500,11 @@ impl<'a> Validator<'a> {
                 if let Some(s) = obj.get("stroke") {
                     if !s.is_null() {
                         self.validate_stroke(s, &format!("{ptr}/stroke"))?;
+                    }
+                }
+                if let Some(to) = obj.get("to") {
+                    if !to.is_null() && !to.is_string() {
+                        return Err(self.err(&format!("{ptr}/to"), "`to` on path node must be a string", None));
                     }
                 }
                 if let Some(r) = obj.get("rough") {
@@ -1606,6 +1626,7 @@ impl<'a> Validator<'a> {
                 }
             }
             "pointer" => {
+                self.validate_optional_enum(obj, "style", POINTER_STYLES, "pointer style", ptr)?;
                 if let Some(pos) = obj.get("position") {
                     if !pos.is_null() {
                         self.validate_anim_vec2(pos, &format!("{ptr}/position"))?;
@@ -1775,7 +1796,20 @@ impl<'a> Validator<'a> {
             }
             "captions" => {
                 let has_src = obj.get("src").map(Value::is_string).unwrap_or(false);
-                let has_words = obj.get("words").map(Value::is_string).unwrap_or(false);
+                if let Some(Value::Array(words)) = obj.get("words") {
+                    for (i, w) in words.iter().enumerate() {
+                        let ok = w.get("word").is_some_and(Value::is_string)
+                            && ["start", "end"].iter().all(|k| w.get(*k).is_some_and(Value::is_number));
+                        if !ok {
+                            return Err(self.err(
+                                &format!("{ptr}/words/{i}"),
+                                format!("caption word must have `word`, `start` and `end`, got `{w}`"),
+                                Some(r#"use {"word": "Why", "start": 0.3, "end": 0.6}"#.to_string()),
+                            ));
+                        }
+                    }
+                }
+                let has_words = obj.get("words").is_some_and(|w| w.is_string() || w.is_array());
                 if !has_src && !has_words {
                     return Err(self.err(ptr, "captions node requires `src` (words JSON/SRT/VTT) or inline `words`", None));
                 }
@@ -1784,8 +1818,11 @@ impl<'a> Validator<'a> {
                         self.validate_enum_str(al, TEXT_ALIGNS, "captions align", &format!("{ptr}/align"))?;
                     }
                 }
+                self.validate_optional_enum(obj, "style", CAPTION_STYLES, "captions style", ptr)?;
+                self.validate_optional_enum(obj, "safe", CAPTION_SAFE_AREAS, "captions safe area", ptr)?;
             }
             "window_frame" => {
+                self.validate_optional_enum(obj, "chrome", WINDOW_CHROMES, "window chrome", ptr)?;
                 if let Some(ch) = obj.get("children") {
                     let Some(arr) = ch.as_array() else {
                         return Err(self.err(&format!("{ptr}/children"), "expected array for `children`", None));
@@ -2203,6 +2240,134 @@ impl<'a> Validator<'a> {
         Err(self.err(ptr, format!("unknown {label} `{s}`"), Some(hint)))
     }
 
+    fn validate_optional_enum(
+        &self,
+        obj: &serde_json::Map<String, Value>,
+        key: &str,
+        allowed: &[&str],
+        label: &str,
+        ptr: &str,
+    ) -> Result<(), SceneParseError> {
+        match obj.get(key) {
+            Some(v) if !v.is_null() && !is_placeholder(v) => {
+                self.validate_enum_str(v, allowed, label, &format!("{ptr}/{key}"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn validate_scalars(
+        &self,
+        kind: &str,
+        obj: &serde_json::Map<String, Value>,
+        ptr: &str,
+    ) -> Result<(), SceneParseError> {
+        let (numbers, strings, bools): (&[&str], &[&str], &[&str]) = match kind {
+            "group" => (&["radius"], &[], &["clip"]),
+            "rect" => (&["radius"], &[], &[]),
+            "path" => (&[], &["cap", "join"], &[]),
+            "text" => (
+                &["size", "line_height", "decimals"],
+                &["text", "font", "color", "em_color", "em_font", "on_path", "prefix", "suffix"],
+                &["skim"],
+            ),
+            "video" => (&["trim_in", "speed"], &[], &["loop"]),
+            "pointer" => (
+                &["size"],
+                &["fill", "stroke", "events"],
+                &["constant_screen_size"],
+            ),
+            "spotlight" => (&["radius", "feather", "padding"], &["dim"], &[]),
+            "ui_states" => (&["radius"], &[], &[]),
+            "use" => (&["time_offset"], &["def"], &[]),
+            "repeat" => (&["count", "stagger"], &["def"], &[]),
+            "code" => (
+                &["type_speed", "size", "line_height", "padding", "radius"],
+                &["code", "language", "theme", "title", "highlight", "font"],
+                &["window", "background", "line_numbers", "caret"],
+            ),
+            "qr" => (&["quiet_zone", "radius"], &["fg", "bg", "ecc"], &[]),
+            "captions" => (
+                &["size", "weight", "tracking", "max_lines", "line_height", "linger"],
+                &[
+                    "src",
+                    "font",
+                    "color",
+                    "highlight",
+                    "spoken",
+                    "highlight_background",
+                    "background",
+                ],
+                &["uppercase"],
+            ),
+            "window_frame" => (
+                &["bar_height", "border_width", "radius"],
+                &["title", "bar_color", "title_color", "border_color"],
+                &["shadow"],
+            ),
+            _ => (&[], &[], &[]),
+        };
+        for (keys, expected) in [(numbers, "a number"), (strings, "a string"), (bools, "true or false")] {
+            for key in keys {
+                let Some(v) = obj.get(*key) else { continue };
+                let ok = v.is_null()
+                    || is_placeholder(v)
+                    || match expected {
+                        "a number" => v.is_number(),
+                        "a string" => v.is_string(),
+                        _ => v.is_boolean(),
+                    };
+                if ok {
+                    continue;
+                }
+                return Err(self.err(
+                    &format!("{ptr}/{key}"),
+                    format!("`{key}` on {kind} node must be {expected}, got `{v}`"),
+                    scalar_hint(key, expected, v),
+                ));
+            }
+        }
+        let colors: &[&str] = match kind {
+            "text" => &["color", "em_color"],
+            "pointer" => &["fill", "stroke"],
+            "qr" => &["fg", "bg"],
+            "spotlight" => &["dim"],
+            "captions" => &["color", "highlight", "spoken", "highlight_background", "background"],
+            "window_frame" => &["bar_color", "title_color", "border_color"],
+            _ => &[],
+        };
+        for key in colors {
+            let Some(c) = obj.get(*key).and_then(Value::as_str) else {
+                continue;
+            };
+            if c.contains("{{") || is_hex_color(c) {
+                continue;
+            }
+            return Err(self.err(
+                &format!("{ptr}/{key}"),
+                format!("`{key}` on {kind} node is not a color: `{c}`"),
+                Some("use #rgb, #rrggbb or #rrggbbaa".to_string()),
+            ));
+        }
+        for key in ["font", "em_font"] {
+            let Some(id) = obj.get(key).and_then(Value::as_str) else {
+                continue;
+            };
+            let bundled = crate::layout::BUNDLED_FONT_IDS;
+            if id.starts_with("ultrafast:") && !id.contains("{{") && !bundled.contains(&id) {
+                let hint = closest_match(id, bundled)
+                    .map(|m| format!("did you mean `{m}`?"))
+                    .unwrap_or_else(|| format!("bundled fonts: {}", bundled.join(", ")));
+                return Err(self.err(
+                    &format!("{ptr}/{key}"),
+                    format!("unknown bundled font `{id}`"),
+                    Some(hint),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn validate_ease(&mut self, val: &Value, ptr: &str) -> Result<(), SceneParseError> {
         if let Some(s) = val.as_str() {
             if NAMED_EASES.contains(&s) {
@@ -2354,6 +2519,33 @@ impl<'a> Validator<'a> {
         }
         Ok(())
     }
+}
+
+fn is_hex_color(c: &str) -> bool {
+    c.strip_prefix('#')
+        .is_some_and(|h| matches!(h.len(), 3 | 4 | 6 | 8) && h.chars().all(|d| d.is_ascii_hexdigit()))
+}
+
+fn is_placeholder(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| s.contains("{{"))
+}
+
+fn scalar_hint(key: &str, expected: &str, v: &Value) -> Option<String> {
+    if v.is_array() && expected == "a number" {
+        return Some(format!("`{key}` can't be animated; animate `transform.scale` or `opacity` instead"));
+    }
+    if expected == "a number" {
+        let digits: String = v
+            .as_str()?
+            .trim()
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        if !digits.is_empty() {
+            return Some(format!("write `\"{key}\": {digits}`"));
+        }
+    }
+    None
 }
 
 fn closest_match<'a>(needle: &str, candidates: &[&'a str]) -> Option<&'a str> {
