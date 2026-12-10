@@ -78,30 +78,45 @@ async function fetchBuffer(url) {
   return Buffer.from(await res.arrayBuffer());
 }
 
+function systemTar() {
+  if (process.platform === "win32") {
+    const bundled = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
+    if (fs.existsSync(bundled)) return bundled;
+  }
+  return "tar";
+}
+
+function expandZipWithPowershell(archivePath, destDir) {
+  const env = { ...process.env, KINO_PS_SRC: archivePath, KINO_PS_DEST: destDir };
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === "psmodulepath") delete env[key];
+  }
+  const ps = spawnSync(
+    "powershell",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath $env:KINO_PS_SRC -DestinationPath $env:KINO_PS_DEST -Force",
+    ],
+    { encoding: "utf8", env }
+  );
+  if (ps.status !== 0) {
+    throw new Error(`Expand-Archive failed: ${ps.stderr || ps.stdout || ps.error}`);
+  }
+}
+
 function extractArchive(archivePath, tmpDir, ext) {
   const tarArgs = ext === "zip" ? ["-xf", archivePath, "-C", tmpDir] : ["-xzf", archivePath, "-C", tmpDir];
-  const tar = spawnSync("tar", tarArgs, { encoding: "utf8" });
+  const tar = spawnSync(systemTar(), tarArgs, { encoding: "utf8" });
   if (tar.status === 0) {
     return;
   }
   if (ext === "zip" && process.platform === "win32") {
-    const ps = spawnSync(
-      "powershell",
-      [
-        "-NoProfile",
-        "-Command",
-        "Expand-Archive -LiteralPath $args[0] -DestinationPath $args[1] -Force",
-        archivePath,
-        tmpDir,
-      ],
-      { encoding: "utf8" }
-    );
-    if (ps.status === 0) {
-      return;
-    }
-    throw new Error(`Expand-Archive failed: ${ps.stderr || ps.stdout}`);
+    expandZipWithPowershell(archivePath, tmpDir);
+    return;
   }
-  throw new Error(`archive extraction failed: ${tar.stderr || tar.stdout}`);
+  throw new Error(`archive extraction failed: ${tar.stderr || tar.stdout || tar.error}`);
 }
 
 async function ensureBinary() {
@@ -201,5 +216,5 @@ if (require.main === module) {
     process.exit(1);
   });
 } else {
-  module.exports = { resolveTarget, parseSha256, cacheDir };
+  module.exports = { resolveTarget, parseSha256, cacheDir, extractArchive, expandZipWithPowershell };
 }

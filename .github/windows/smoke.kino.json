@@ -1,0 +1,8 @@
+{
+  "canvas": { "width": 640, "height": 360, "fps": 30, "duration": 1, "background": "#f4efe6" },
+  "nodes": [
+    { "id": "bar", "type": "rect", "fill": "#d9480f", "box": { "x": 40, "y": 240, "width": 200, "height": 40 }, "transform": { "translate": [{ "t": 0, "v": [0, 0], "ease": "out_cubic" }, { "t": 1, "v": [360, 0] }] } },
+    { "id": "title", "type": "text", "text": "Windows", "font": "ultrafast:sans", "size": 72, "weight": 700, "color": "#1d2a26", "box": { "x": 40, "y": 80 } }
+  ],
+  "audio": [{ "sfx": "pop", "in": 0.2 }]
+}

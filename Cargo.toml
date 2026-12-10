@@ -7,7 +7,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 license = "Apache-2.0 OR MIT"
 
@@ -19,6 +19,7 @@ png = "0.17"
 schemars = { version = "0.8", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
 taffy = "0.7"
 thiserror = "2"
 kino-core = { path = "crates/kino-core" }

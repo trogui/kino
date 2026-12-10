@@ -5,6 +5,7 @@ use kino_core::{
     Backend, BackendInfo, FrameOptions, RenderOptions, RenderResult, ResolvedScene, SheetOptions,
 };
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -72,6 +73,10 @@ impl UltrafastBackend {
 
     pub fn install_ultrafast(&self) -> Result<PathBuf> {
         if let Some(p) = self.binary.get() {
+            let cached = cached_ultrafast_dir();
+            if p.parent() == Some(cached.as_path()) {
+                ensure_windows_ffmpeg(&cached);
+            }
             return Ok(p.clone());
         }
         let installed = fetch_and_install_ultrafast()?;
@@ -735,7 +740,7 @@ pub fn platform_support_for(os: &str, arch: &str, rosetta: bool) -> PlatformSupp
             arch: arch.to_string(),
             supported: true,
             target: Some("x86_64-pc-windows-gnu".to_string()),
-            note: "Windows x86_64 (experimental: requires a Vulkan GPU driver; NVENC hardware encode on NVIDIA)".to_string(),
+            note: "Windows x86_64 (experimental: requires a Vulkan GPU driver; NVENC hardware encode on NVIDIA, libx264 on the CPU with other GPUs)".to_string(),
         },
         ("windows", _) => PlatformSupport {
             os: os.to_string(),
@@ -805,21 +810,14 @@ fn download_file(url: &str, dest: &Path) -> Result<()> {
         return Err(anyhow!("curl download failed for {url}: {err}"));
     }
     if cfg!(windows) {
-        let ps = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-Command",
-                "Invoke-WebRequest -UseBasicParsing -Uri $args[0] -OutFile $args[1]",
-                url,
-            ])
-            .arg(dest)
-            .output()
-            .context("failed to run curl.exe or powershell to download ultrafast")?;
-        if !ps.status.success() {
-            let err = String::from_utf8_lossy(&ps.stderr).trim().to_string();
-            return Err(anyhow!("powershell download failed for {url}: {err}"));
-        }
-        return Ok(());
+        return run_powershell(
+            "$ProgressPreference = 'SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; Invoke-WebRequest -UseBasicParsing -Uri $env:KINO_PS_URL -OutFile $env:KINO_PS_DEST",
+            &[
+                ("KINO_PS_URL", std::ffi::OsStr::new(url)),
+                ("KINO_PS_DEST", dest.as_os_str()),
+            ],
+        )
+        .with_context(|| format!("curl.exe is unavailable and the powershell download failed for {url}"));
     }
     let wget = Command::new("wget")
         .args(["-q", "--https-only", "-O"])
@@ -844,39 +842,36 @@ fn parse_sha256_output(raw: &str) -> Option<String> {
 }
 
 fn sha256_file(path: &Path) -> Result<String> {
-    if let Ok(out) = Command::new("shasum").args(["-a", "256"]).arg(path).output() {
-        if out.status.success() {
-            if let Some(hex) = parse_sha256_output(&String::from_utf8_lossy(&out.stdout)) {
-                return Ok(hex);
-            }
-        }
+    let mut file = std::fs::File::open(path)
+        .with_context(|| format!("failed to open {} to verify download", path.display()))?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher)
+        .with_context(|| format!("failed to read {} to verify download", path.display()))?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn run_powershell(script: &str, vars: &[(&str, &std::ffi::OsStr)]) -> Result<()> {
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(format!("$ErrorActionPreference = 'Stop'; {script}"))
+        .envs(vars.iter().copied())
+        .env_remove("PSModulePath")
+        .output()
+        .context("failed to run powershell")?;
+    if !out.status.success() {
+        return Err(anyhow!("{}", String::from_utf8_lossy(&out.stderr).trim()));
     }
-    if let Ok(out) = Command::new("sha256sum").arg(path).output() {
-        if out.status.success() {
-            if let Some(hex) = parse_sha256_output(&String::from_utf8_lossy(&out.stdout)) {
-                return Ok(hex);
-            }
-        }
-    }
-    if cfg!(windows) {
-        let out = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-Command",
-                "(Get-FileHash -Algorithm SHA256 -LiteralPath $args[0]).Hash",
-            ])
-            .arg(path)
-            .output()
-            .context("failed to run PowerShell Get-FileHash to verify download")?;
-        if !out.status.success() {
-            return Err(anyhow!("Get-FileHash failed for {}", path.display()));
-        }
-        return parse_sha256_output(&String::from_utf8_lossy(&out.stdout))
-            .ok_or_else(|| anyhow!("unexpected Get-FileHash output for {}", path.display()));
-    }
-    Err(anyhow!(
-        "neither `shasum` nor `sha256sum` is available to verify ultrafast download"
-    ))
+    Ok(())
+}
+
+fn expand_zip_with_powershell(archive: &Path, dest: &Path) -> Result<()> {
+    run_powershell(
+        "Expand-Archive -LiteralPath $env:KINO_PS_SRC -DestinationPath $env:KINO_PS_DEST -Force",
+        &[
+            ("KINO_PS_SRC", archive.as_os_str()),
+            ("KINO_PS_DEST", dest.as_os_str()),
+        ],
+    )
 }
 
 fn extract_archive(archive: &Path, dest: &Path, is_zip: bool) -> Result<()> {
@@ -897,21 +892,8 @@ fn extract_archive(archive: &Path, dest: &Path, is_zip: bool) -> Result<()> {
         }
     }
     if is_zip && cfg!(windows) {
-        let out = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-Command",
-                "Expand-Archive -LiteralPath $args[0] -DestinationPath $args[1] -Force",
-            ])
-            .arg(archive)
-            .arg(dest)
-            .output()
-            .context("failed to extract zip archive with tar or Expand-Archive")?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            return Err(anyhow!("Expand-Archive failed: {err}"));
-        }
-        return Ok(());
+        return expand_zip_with_powershell(archive, dest)
+            .context("failed to extract zip archive with tar or Expand-Archive");
     }
     Err(anyhow!("failed to extract archive {}", archive.display()))
 }
@@ -1292,6 +1274,36 @@ mod tests {
         );
         assert_eq!(parsed.as_deref(), mac.pinned_sha256);
         assert!(parse_sha256_output("not-a-hash file").is_none());
+    }
+
+    #[test]
+    fn hashes_files_without_external_tools() {
+        let path = std::env::temp_dir().join(format!("kino sha {}.bin", std::process::id()));
+        std::fs::write(&path, b"hello").unwrap();
+        assert_eq!(
+            sha256_file(&path).unwrap(),
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn powershell_fallback_expands_zip_in_path_with_spaces_and_quotes() {
+        let dir = std::env::temp_dir().join(format!("kino ps o'test {}", std::process::id()));
+        let dest = dir.join("out dir");
+        std::fs::create_dir_all(&dest).unwrap();
+        let src = dir.join("hello.txt");
+        let zip = dir.join("hello.zip");
+        std::fs::write(&src, b"hello").unwrap();
+        run_powershell(
+            "Compress-Archive -LiteralPath $env:KINO_PS_SRC -DestinationPath $env:KINO_PS_DEST",
+            &[("KINO_PS_SRC", src.as_os_str()), ("KINO_PS_DEST", zip.as_os_str())],
+        )
+        .unwrap();
+        expand_zip_with_powershell(&zip, &dest).unwrap();
+        assert_eq!(std::fs::read(dest.join("hello.txt")).unwrap(), b"hello");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

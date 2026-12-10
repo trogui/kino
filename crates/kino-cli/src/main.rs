@@ -641,6 +641,7 @@ pub(crate) struct DoctorData {
     pub report: serde_json::Value,
     pub platform: kino_backend_ultrafast::PlatformSupport,
     pub uf_info: kino_core::BackendInfo,
+    pub uf_installed: bool,
     pub install_error: Option<String>,
     pub ffmpeg: Option<String>,
     pub ffmpeg_required: bool,
@@ -653,7 +654,7 @@ pub(crate) fn collect_doctor_data(install: bool) -> DoctorData {
     let platform = check_platform_support();
     let uf = UltrafastBackend::discover();
     let mut install_error: Option<String> = None;
-    if install && !uf.is_available() {
+    if install {
         if let Err(e) = uf.install_ultrafast() {
             install_error = Some(e.to_string());
         }
@@ -721,6 +722,7 @@ pub(crate) fn collect_doctor_data(install: bool) -> DoctorData {
         report,
         platform,
         uf_info,
+        uf_installed: uf.is_available(),
         install_error,
         ffmpeg,
         ffmpeg_required,
@@ -768,6 +770,8 @@ fn main() -> Result<()> {
                         "ok"
                     } else if data.uf_info.available {
                         "no GPU"
+                    } else if data.uf_installed {
+                        "failed"
                     } else {
                         "missing"
                     },
@@ -793,6 +797,15 @@ fn main() -> Result<()> {
                     println!(
                         "\nNote: GPU rendering is not supported on {}/{}. Static checks (`kino check`, `kino inspect`, `kino schema`) still work without a GPU.",
                         data.platform.os, data.platform.arch
+                    );
+                } else if data.uf_installed && !data.uf_info.available {
+                    println!(
+                        "\nultrafast is installed but cannot use the GPU. {}",
+                        if cfg!(target_os = "macos") {
+                            "Run `kino doctor --json` and read `ultrafast.detail`."
+                        } else {
+                            "Update the GPU driver from the vendor (Vulkan 1.3 is required), then run `kino doctor` again."
+                        }
                     );
                 } else if !data.uf_info.available {
                     println!("\nRun `kino doctor --install` to download ultrafast v{ULTRAFAST_VERSION} automatically.");

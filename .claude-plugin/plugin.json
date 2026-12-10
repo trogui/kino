@@ -1,7 +1,7 @@
 {
   "name": "kino",
   "displayName": "kino",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Headless motion graphics and live 60 fps product demo engine for AI agents. Bundles the kino-craft skill and the local `kino mcp` server.",
   "author": {
     "name": "trogui",
