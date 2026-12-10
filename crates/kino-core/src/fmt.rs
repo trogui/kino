@@ -22,7 +22,7 @@ pub fn format_scene_raw(raw: &str) -> Result<String> {
 const CAPTURE_SPEC_SCHEMA: &str = r##"{
   "description": "Input JSON schema for `kino capture <spec.json>`",
   "properties": {
-    "url": "string (required)",
+    "url": "string (required; http(s)://, file://, or local HTML path relative to the spec)",
     "out_dir": "string (optional, default: captures)",
     "viewport": "[width, height] (default [1920, 1080])",
     "scale": "number deviceScaleFactor (default 2.0)",

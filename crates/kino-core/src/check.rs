@@ -1874,8 +1874,10 @@ fn lint_keyframe_windows(node: &ResolvedNode, stage_duration: f64, out: &mut Vec
         if let Some(a) = &tr.translate {
             spans.push(("transform/translate".to_string(), key_span(a)));
         }
-        if let Some(a) = &tr.scale {
-            spans.push(("transform/scale".to_string(), key_span(a)));
+        if !node.synthetic_scale {
+            if let Some(a) = &tr.scale {
+                spans.push(("transform/scale".to_string(), key_span(a)));
+            }
         }
         if let Some(a) = &tr.rotation {
             spans.push(("transform/rotation".to_string(), key_span(a)));
@@ -2445,4 +2447,47 @@ fn read_image_dimensions(path: &Path) -> Option<(u32, u32)> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod synthetic_scale_tests {
+    use super::*;
+    use crate::scene::parse_scene;
+
+    #[test]
+    fn pointer_before_shot_transition_does_not_warn_keyframe_after_end() {
+        let json = r##"{
+            "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 6.0, "background": "#111317" },
+            "shots": [
+                {
+                    "id": "app",
+                    "duration": 4.0,
+                    "camera": { "zoom": [{ "t": 0.0, "v": 1.0 }, { "t": 2.0, "v": 1.3 }, { "t": 3.5, "v": 1.0 }] },
+                    "nodes": [
+                        {
+                            "id": "cursor",
+                            "type": "pointer",
+                            "waypoints": [{ "t": 0.0, "pos": [400, 400] }, { "t": 2.0, "pos": [900, 500] }],
+                            "clicks": [{ "t": 2.0 }]
+                        }
+                    ]
+                },
+                {
+                    "id": "outro",
+                    "duration": 2.0,
+                    "transition": { "kind": "slide", "duration": 0.5 },
+                    "nodes": [
+                        { "id": "done", "type": "text", "text": "Done", "font": "ultrafast:sans", "size": 72, "color": "#ffffff", "box": { "x": 200, "y": 460, "width": 800 } }
+                    ]
+                }
+            ]
+        }"##;
+        let scene = parse_scene(json).unwrap();
+        let report = check_scene(&scene);
+        assert!(
+            !report.diagnostics.iter().any(|d| d.code == "keyframe_after_end"),
+            "unexpected keyframe_after_end: {:?}",
+            report.diagnostics
+        );
+    }
 }

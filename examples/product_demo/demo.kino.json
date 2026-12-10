@@ -1,0 +1,383 @@
+{
+  "version": "0.1",
+  "canvas": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 60,
+    "duration": 11.0,
+    "background": "{{dark}}"
+  },
+  "vars": {
+    "dark": "#111317",
+    "paper": "#f3efe6",
+    "ink_light": "#f7f5f0",
+    "ink_muted": "#9ca3af",
+    "ink_dark": "#16171a",
+    "accent": "#d94626",
+    "ok": "#22c55e"
+  },
+  "events_file": "captures/events.json",
+  "mix": {
+    "loudness": -14,
+    "true_peak": -1.5,
+    "bed": {
+      "gain_db": -16,
+      "duck": { "under": "sfx", "by": 4, "attack": 0.04, "release": 0.25 }
+    }
+  },
+  "audio": [
+    {
+      "id": "ambient_bed",
+      "sfx": "room_tone",
+      "bus": "bed",
+      "in": 0.0,
+      "duration": 11.0,
+      "fade_in": 0.3,
+      "fade_out": 0.5
+    }
+  ],
+  "defs": {
+    "metric_card": {
+      "type": "group",
+      "in": "@cards",
+      "box": { "height": 248, "flex_grow": 1.0 },
+      "layout": {
+        "display": "flex",
+        "direction": "column",
+        "gap": 18,
+        "padding": [32, 34],
+        "justify": "space_between"
+      },
+      "fill": "#191c22",
+      "stroke": { "color": "#ffffff1c", "width": 1.5 },
+      "radius": 20,
+      "opacity": [
+        { "t": "@cards", "v": 0.0, "ease": "out_cubic" },
+        { "t": "@cards + 0.32s", "v": 1.0 }
+      ],
+      "transform": {
+        "translate": [
+          { "t": "@cards", "v": [0, 36], "ease": "snappy" },
+          { "t": "@cards + 0.5s", "v": [0, 0] }
+        ]
+      },
+      "children": [
+        {
+          "id": "tag",
+          "type": "text",
+          "text": "{{item.tag}}",
+          "font": "ultrafast:mono",
+          "size": 20,
+          "color": "{{item.accent}}",
+          "tracking": 2.4,
+          "skim": true
+        },
+        {
+          "id": "value",
+          "type": "text",
+          "text": "{{item.value}}",
+          "font": "ultrafast:display",
+          "size": 72,
+          "weight": 600,
+          "color": "{{ink_light}}",
+          "skim": true
+        },
+        {
+          "id": "caption",
+          "type": "text",
+          "text": "{{item.caption}}",
+          "font": "ultrafast:sans",
+          "size": 24,
+          "color": "{{ink_muted}}"
+        }
+      ]
+    }
+  },
+  "shots": [
+    {
+      "id": "hook",
+      "duration": 2.9,
+      "background": "{{dark}}",
+      "markers": {
+        "pill": "0.10s",
+        "title": "0.26s",
+        "sub": "0.62s"
+      },
+      "audio": [
+        { "id": "hook_tap", "sfx": "wood_tap", "in": "@pill", "gain_db": -6 },
+        { "id": "hook_whoosh", "sfx": "whoosh_soft", "peak_at": "@title", "gain_db": -9 }
+      ],
+      "nodes": [
+        {
+          "id": "hook_stack",
+          "type": "group",
+          "box": { "x": 160, "y": 230, "width": 1600, "height": 620 },
+          "layout": {
+            "display": "flex",
+            "direction": "column",
+            "align": "center",
+            "justify": "center",
+            "gap": 34
+          },
+          "children": [
+            {
+              "id": "badge",
+              "type": "group",
+              "in": "@pill",
+              "layout": { "display": "flex", "align": "center", "justify": "center", "padding": [12, 26] },
+              "fill": "#1c2028",
+              "stroke": { "color": "#ffffff22", "width": 1.5 },
+              "radius": 999,
+              "opacity": [
+                { "t": "@pill", "v": 0.0, "ease": "out_cubic" },
+                { "t": "@pill + 0.28s", "v": 1.0 }
+              ],
+              "children": [
+                {
+                  "id": "badge_text",
+                  "type": "text",
+                  "text": "MERIDIAN  ·  RELEASE DESK v2.4",
+                  "font": "ultrafast:mono",
+                  "size": 20,
+                  "tracking": 2.4,
+                  "color": "{{ink_light}}",
+                  "skim": true
+                }
+              ]
+            },
+            {
+              "id": "headline",
+              "type": "text",
+              "in": "@title",
+              "text": "Ship to *100%* in one click.",
+              "font": "ultrafast:display",
+              "size": 116,
+              "weight": 600,
+              "tracking": -2.0,
+              "color": "{{ink_light}}",
+              "em_color": "{{accent}}",
+              "align": "center",
+              "opacity": [
+                { "t": "@title", "v": 0.0, "ease": "snappy" },
+                { "t": "@title + 0.35s", "v": 1.0 }
+              ],
+              "transform": {
+                "translate": [
+                  { "t": "@title", "v": [0, 38], "ease": "snappy" },
+                  { "t": "@title + 0.52s", "v": [0, 0] }
+                ]
+              }
+            },
+            {
+              "id": "subhead",
+              "type": "text",
+              "in": "@sub",
+              "text": "Canary checks, changelog note, and zero-downtime promotion.",
+              "font": "ultrafast:sans",
+              "size": 32,
+              "color": "{{ink_muted}}",
+              "align": "center",
+              "opacity": [
+                { "t": "@sub", "v": 0.0, "ease": "out_cubic" },
+                { "t": "@sub + 0.32s", "v": 1.0 }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "live_app",
+      "duration": 5.4,
+      "background": "{{paper}}",
+      "transition": {
+        "kind": "push",
+        "duration": 0.45,
+        "sfx": "whoosh_soft"
+      },
+      "camera": {
+        "follow": {
+          "pointer": "cursor",
+          "zoom": [
+            { "t": 0.0, "v": 1.0, "ease": "in_out_cubic" },
+            { "t": 0.55, "v": 1.04, "ease": "in_out_cubic" },
+            { "t": 4.45, "v": 1.0 }
+          ],
+          "click_zoom": 1.32,
+          "click_hold": 0.9,
+          "dead_zone": 88,
+          "smoothing": 0.28,
+          "clamp_to_canvas": true
+        }
+      },
+      "nodes": [
+        {
+          "id": "window",
+          "type": "window_frame",
+          "chrome": "macos",
+          "title": "meridian.app/releases/v2.4.0",
+          "bar_color": "#fbf9f4",
+          "title_color": "#575b63",
+          "border_color": "#dcd6c9",
+          "border_width": 1.5,
+          "radius": 16,
+          "shadow": true,
+          "box": { "x": 320, "y": 144, "width": 1280, "height": 758 },
+          "children": [
+            {
+              "id": "footage",
+              "type": "video",
+              "src": "captures/rollout.mp4",
+              "box": { "width": 1280, "height": 720 }
+            }
+          ]
+        },
+        {
+          "id": "cursor",
+          "type": "pointer",
+          "events": "rollout",
+          "style": "arrow",
+          "size": 36,
+          "fill": "#16171a",
+          "stroke": "#ffffff",
+          "click_ring_color": "{{accent}}",
+          "click_ring_radius": 34,
+          "click_sfx": "click_soft",
+          "key_sfx": "key_tap",
+          "shadow": true
+        }
+      ]
+    },
+    {
+      "id": "payoff",
+      "duration": 2.7,
+      "background": "{{dark}}",
+      "transition": {
+        "kind": "slide",
+        "duration": 0.4,
+        "sfx": "whoosh_fast"
+      },
+      "markers": {
+        "cards": "0.26s"
+      },
+      "audio": [
+        {
+          "id": "resolve_chime",
+          "sfx": {
+            "preset": "chime",
+            "chord": ["C4", "G4", "B4"],
+            "strum": 0.04,
+            "damping": 0.35
+          },
+          "in": "@cards",
+          "gain_db": -9
+        }
+      ],
+      "nodes": [
+        {
+          "id": "payoff_stack",
+          "type": "group",
+          "box": { "x": 160, "y": 180, "width": 1600, "height": 720 },
+          "layout": {
+            "display": "flex",
+            "direction": "column",
+            "gap": 46,
+            "justify": "center"
+          },
+          "children": [
+            {
+              "id": "payoff_title",
+              "type": "text",
+              "text": "Live in *production*.",
+              "font": "ultrafast:display",
+              "size": 92,
+              "weight": 600,
+              "tracking": -1.8,
+              "color": "{{ink_light}}",
+              "em_color": "{{accent}}"
+            },
+            {
+              "id": "cards_row",
+              "type": "group",
+              "box": { "width": 1600, "height": 250 },
+              "layout": {
+                "display": "flex",
+                "direction": "row",
+                "gap": 28
+              },
+              "children": [
+                {
+                  "id": "card_item",
+                  "type": "repeat",
+                  "def": "metric_card",
+                  "stagger": 0.09,
+                  "items": [
+                    { "tag": "TRAFFIC", "value": "100%", "caption": "Global edge rollout active", "accent": "#22c55e" },
+                    { "tag": "EU-WEST P99", "value": "11 ms", "caption": "Down from 14 ms pre-rollout", "accent": "#d94626" },
+                    { "tag": "ERROR RATE", "value": "0.00%", "caption": "14/14 health checks passing", "accent": "#f59e0b" }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "footer",
+              "type": "text",
+              "text": "MERIDIAN  ·  CAPTURED & RENDERED WITH KINO",
+              "font": "ultrafast:mono",
+              "size": 20,
+              "tracking": 2.4,
+              "color": "{{ink_muted}}",
+              "skim": true
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "hud": [
+    {
+      "id": "live_hud",
+      "type": "group",
+      "in": 3.35,
+      "out": 7.95,
+      "box": { "x": 64, "y": 982 },
+      "layout": {
+        "display": "flex",
+        "direction": "row",
+        "align": "center",
+        "gap": 14,
+        "padding": [10, 22]
+      },
+      "fill": "#16171ae6",
+      "stroke": { "color": "#ffffff29", "width": 1.5 },
+      "radius": 999,
+      "effects": [
+        { "type": "drop_shadow", "color": "#000000", "offset": [0, 8], "opacity": 0.22, "radius": 18 }
+      ],
+      "opacity": [
+        { "t": 3.35, "v": 0.0, "ease": "out_cubic" },
+        { "t": 3.65, "v": 1.0, "ease": "hold" },
+        { "t": 7.65, "v": 1.0, "ease": "in_cubic" },
+        { "t": 7.95, "v": 0.0 }
+      ],
+      "children": [
+        {
+          "id": "live_dot",
+          "type": "ellipse",
+          "box": { "width": 10, "height": 10 },
+          "fill": "{{accent}}"
+        },
+        {
+          "id": "live_pill_label",
+          "type": "text",
+          "text": "LIVE CAPTURE  ·  60 FPS PLAYWRIGHT  ·  SYNCED CURSOR",
+          "font": "ultrafast:mono",
+          "size": 20,
+          "tracking": 1.8,
+          "color": "{{ink_light}}",
+          "skim": true
+        }
+      ]
+    }
+  ]
+}

@@ -7,3 +7,4 @@ out/
 *.webm
 .DS_Store
 .kino/
+examples/product_demo/captures/

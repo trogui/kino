@@ -1,0 +1,28 @@
+{
+  "url": "app.html",
+  "out_dir": "captures",
+  "viewport": [1280, 720],
+  "scale": 2.0,
+  "clips": [
+    {
+      "name": "rollout",
+      "mode": "step",
+      "fps": 60,
+      "settle_ms": 250,
+      "tail_ms": 950,
+      "selectors": {
+        "rollout_card": ".card",
+        "promote_btn": "#promote"
+      },
+      "steps": [
+        { "action": "wait", "ms": 350 },
+        { "action": "click", "selector": "#note", "move_ms": 360 },
+        { "action": "type", "selector": "#note", "text": "Adaptive batching in eu-west", "delay_ms": 42 },
+        { "action": "click", "selector": "#notify-changelog", "move_ms": 320 },
+        { "action": "click", "selector": "#tier-100", "move_ms": 380 },
+        { "action": "wait", "ms": 220 },
+        { "action": "click", "selector": "#promote", "move_ms": 360 }
+      ]
+    }
+  ]
+}
