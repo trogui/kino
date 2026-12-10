@@ -144,3 +144,30 @@ jobs:
             dist/*.zip
             dist/*.sha256
             dist/checksums.txt
+
+  publish-npm:
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Ensure npm supports OIDC trusted publishing
+        run: npm install -g npm@latest
+      - name: Verify npm version matches tag
+        run: |
+          set -euo pipefail
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          PKG_VER="$(node -p "require('./npm/package.json').version")"
+          if [[ "${TAG_VER}" != "${PKG_VER}" ]]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match npm/package.json version ${PKG_VER}" >&2
+            exit 1
+          fi
+      - name: Publish @trogui/kino to npm
+        working-directory: npm
+        run: npm publish --provenance --access public
