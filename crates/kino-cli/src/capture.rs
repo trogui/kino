@@ -334,11 +334,80 @@ fn find_ffmpeg_binary() -> Option<String> {
         .then(|| beside_ultrafast.display().to_string())
 }
 
+fn has_url_scheme(raw: &str) -> bool {
+    let Some(colon) = raw.find(':') else {
+        return false;
+    };
+    if colon < 2 {
+        return false;
+    }
+    let bytes = raw.as_bytes();
+    if !bytes[0].is_ascii_alphabetic() {
+        return false;
+    }
+    bytes[1..colon]
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+fn path_to_file_url(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let trimmed = raw
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!("//{rest}"))
+        .or_else(|| raw.strip_prefix(r"\\?\").map(|rest| rest.to_string()))
+        .unwrap_or_else(|| raw.into_owned());
+    let slashed = trimmed.replace('\\', "/");
+    let has_drive = slashed.len() >= 2
+        && slashed.as_bytes()[0].is_ascii_alphabetic()
+        && slashed.as_bytes()[1] == b':';
+    let mut encoded = String::with_capacity(slashed.len() + 16);
+    if !slashed.starts_with('/') {
+        encoded.push('/');
+    }
+    for (idx, b) in slashed.bytes().enumerate() {
+        let keep = b.is_ascii_alphanumeric()
+            || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~')
+            || (has_drive && idx == 1 && b == b':');
+        if keep {
+            encoded.push(b as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(&mut encoded, "%{b:02X}");
+        }
+    }
+    format!("file://{encoded}")
+}
+
+fn resolve_capture_url(raw: &str, base_dir: &Path) -> String {
+    if has_url_scheme(raw) {
+        return raw.to_string();
+    }
+    let split_at = raw.find(['?', '#']).unwrap_or(raw.len());
+    let (path_part, suffix) = raw.split_at(split_at);
+    let candidate = Path::new(path_part);
+    let joined = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        base_dir.join(candidate)
+    };
+    let resolved = joined.canonicalize().unwrap_or_else(|_| {
+        if joined.is_absolute() {
+            joined
+        } else {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(&joined))
+                .unwrap_or(joined)
+        }
+    });
+    format!("{}{suffix}", path_to_file_url(&resolved))
+}
+
 pub fn run_capture(spec_path: &Path, out_override: Option<&Path>) -> Result<CaptureReport> {
     let started = Instant::now();
     let raw = std::fs::read_to_string(spec_path)
         .with_context(|| format!("failed to read capture spec {}", spec_path.display()))?;
-    let spec: CaptureSpec = serde_json::from_str(&raw)
+    let mut spec: CaptureSpec = serde_json::from_str(&raw)
         .with_context(|| format!("failed to parse capture spec {}", spec_path.display()))?;
 
     let ffmpeg_bin = find_ffmpeg_binary();
@@ -353,6 +422,17 @@ pub fn run_capture(spec_path: &Path, out_override: Option<&Path>) -> Result<Capt
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    spec.url = resolve_capture_url(&spec.url, base_dir);
+    for shot in &mut spec.shots {
+        if let Some(u) = &shot.url {
+            shot.url = Some(resolve_capture_url(u, base_dir));
+        }
+    }
+    for clip in &mut spec.clips {
+        if let Some(u) = &clip.url {
+            clip.url = Some(resolve_capture_url(u, base_dir));
+        }
+    }
     let out_dir: PathBuf = if let Some(o) = out_override {
         o.to_path_buf()
     } else if let Some(rel) = &spec.out_dir {
@@ -1363,5 +1443,25 @@ mod tests {
             Some(r"\\server\share\x")
         );
         assert_eq!(strip_verbatim_prefix("/home/a/demo"), None);
+    }
+
+    #[test]
+    fn resolves_relative_local_html_and_preserves_remote_urls() {
+        let base = Path::new("/tmp/kino-demo");
+        assert_eq!(
+            resolve_capture_url("https://example.com/app", base),
+            "https://example.com/app"
+        );
+        assert_eq!(
+            resolve_capture_url("http://localhost:3000/?a=1", base),
+            "http://localhost:3000/?a=1"
+        );
+        assert_eq!(
+            resolve_capture_url("file:///tmp/app.html", base),
+            "file:///tmp/app.html"
+        );
+        let local = resolve_capture_url("my app.html?step=2#top", base);
+        assert!(local.starts_with("file:///"), "got {local}");
+        assert!(local.ends_with("/my%20app.html?step=2#top"), "got {local}");
     }
 }

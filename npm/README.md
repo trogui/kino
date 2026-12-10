@@ -1,8 +1,8 @@
 # @trogui/kino
 
-A local, GPU-accelerated motion graphics and video engine (and MCP server) for AI agents.
+Open-source live 60 fps product demos, launch videos, and 2D/2.5D motion graphics for AI agents (CLI + MCP server, MIT / Apache-2.0).
 
-Give Claude Code, Codex, Cursor, or any MCP-compatible agent the tools to create motion graphics and live 60 fps product demos locally on your GPU — no cloud render queue, no locked-in templates.
+Give Claude Code, Codex, Cursor, or any MCP-compatible agent the tools to record real browser demos with Playwright, lay out typography and cards with Flexbox/Grid, mix 56 procedural stereo sound effects with auto-ducking, and export 1080p60 MP4s locally on your GPU — no cloud render queue, no hosted-service restrictions.
 
 ## Requirements
 

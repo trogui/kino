@@ -2,7 +2,7 @@
   "name": "@trogui/kino",
   "version": "0.2.1",
   "mcpName": "io.github.trogui/kino",
-  "description": "Headless motion and video engine and MCP server for AI agents",
+  "description": "Open-source live 60 fps product demo and motion graphics engine (CLI + MCP server) for AI agents",
   "license": "Apache-2.0 OR MIT",
   "repository": {
     "type": "git",

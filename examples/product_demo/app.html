@@ -1,0 +1,543 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Meridian · Release Desk</title>
+<style>
+  :root {
+    --bg: #f6f3ec;
+    --surface: #ffffff;
+    --surface-soft: #faf8f4;
+    --border: #e4dfd4;
+    --border-strong: #d3ccbe;
+    --ink: #16171a;
+    --ink-2: #575b63;
+    --ink-3: #8a8e96;
+    --accent: #d94626;
+    --accent-dark: #b9361a;
+    --accent-soft: #fbece8;
+    --ok: #16794b;
+    --ok-soft: #e7f6ee;
+    --ok-border: #b8e3cb;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    width: 1280px;
+    height: 720px;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    display: flex;
+    flex-direction: column;
+  }
+  .topbar {
+    height: 58px;
+    padding: 0 36px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .mark {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    background: var(--ink);
+    position: relative;
+    overflow: hidden;
+  }
+  .mark::after {
+    content: "";
+    position: absolute;
+    right: -4px;
+    bottom: -4px;
+    width: 14px;
+    height: 14px;
+    background: var(--accent);
+    transform: rotate(45deg);
+  }
+  .crumb { color: var(--ink-3); font-weight: 400; }
+  .crumb strong { color: var(--ink); font-weight: 600; }
+  .top-right { display: flex; align-items: center; gap: 14px; }
+  .env-tag {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--ink-2);
+    background: var(--surface-soft);
+    border: 1px solid var(--border);
+    padding: 6px 13px;
+    border-radius: 999px;
+  }
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent-dark);
+    border: 1px solid #f2c9bf;
+    transition: all 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .status-pill.live {
+    background: var(--ok-soft);
+    color: var(--ok);
+    border-color: var(--ok-border);
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: currentColor;
+  }
+  .main {
+    flex: 1;
+    padding: 28px 36px 32px;
+    display: grid;
+    grid-template-columns: 1.38fr 1fr;
+    gap: 24px;
+    align-items: start;
+  }
+  .col { display: flex; flex-direction: column; gap: 18px; }
+  .head-row {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+  }
+  .eyebrow {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: var(--ink-2);
+    text-transform: uppercase;
+    margin-bottom: 4px;
+  }
+  h1 {
+    font-family: Georgia, "Iowan Old Style", serif;
+    font-size: 36px;
+    font-weight: 600;
+    letter-spacing: -0.025em;
+    line-height: 1.08;
+  }
+  .sha {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--ink-2);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    padding: 6px 12px;
+    border-radius: 7px;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 22px 24px;
+    box-shadow: 0 2px 10px rgba(22, 23, 26, 0.03);
+  }
+  .card-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 14px;
+  }
+  .card-title {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .pct {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 32px;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    color: var(--accent);
+    transition: color 280ms ease;
+  }
+  .pct.live { color: var(--ok); }
+  .track {
+    height: 12px;
+    border-radius: 999px;
+    background: #ede9e0;
+    overflow: hidden;
+    margin-bottom: 16px;
+  }
+  .fill {
+    height: 100%;
+    width: 25%;
+    border-radius: 999px;
+    background: var(--accent);
+    transition: width 460ms cubic-bezier(0.22, 1, 0.36, 1), background-color 320ms ease;
+  }
+  .fill.live { background: var(--ok); }
+  .tiers {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+  }
+  .tier {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--surface-soft);
+    border-radius: 10px;
+    padding: 10px 12px;
+    text-align: left;
+    cursor: pointer;
+    transition: all 180ms ease;
+  }
+  .tier-pct {
+    display: block;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+  .tier-lbl {
+    display: block;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--ink-2);
+    margin-top: 2px;
+  }
+  .tier.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+  }
+  .tier.active .tier-pct { color: var(--accent-dark); }
+  .tier.active.live {
+    background: var(--ok-soft);
+    border-color: var(--ok);
+  }
+  .tier.active.live .tier-pct { color: var(--ok); }
+  .checks { display: flex; flex-direction: column; gap: 10px; }
+  .check-row {
+    display: grid;
+    grid-template-columns: 1.3fr 0.7fr 0.7fr 0.8fr;
+    align-items: center;
+    padding: 12px 15px;
+    border-radius: 10px;
+    background: var(--surface-soft);
+    border: 1px solid var(--border);
+    font-size: 14px;
+    transition: border-color 260ms ease, background-color 260ms ease;
+  }
+  .check-row.promoted {
+    border-color: var(--ok-border);
+    background: #f3fbf6;
+  }
+  .region {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .metric {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    color: var(--ink-2);
+  }
+  .metric strong { color: var(--ink); }
+  .ok-tag {
+    justify-self: end;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ok);
+    background: var(--ok-soft);
+    padding: 4px 10px;
+    border-radius: 999px;
+  }
+  .field-label {
+    display: block;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ink-2);
+    margin-bottom: 7px;
+  }
+  .note-input {
+    width: 100%;
+    height: 46px;
+    padding: 0 14px;
+    border-radius: 10px;
+    border: 1.5px solid var(--border-strong);
+    background: var(--surface-soft);
+    color: var(--ink);
+    font-size: 15px;
+    font-weight: 500;
+    font-family: inherit;
+    outline: none;
+    transition: border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
+  }
+  .note-input:focus {
+    background: #ffffff;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 4px rgba(217, 70, 38, 0.14);
+  }
+  .toggles {
+    margin: 16px 0 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-soft);
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--ink);
+    cursor: pointer;
+    transition: border-color 180ms ease;
+  }
+  .toggle-row.on { border-color: var(--border-strong); background: #ffffff; }
+  .switch {
+    width: 38px;
+    height: 22px;
+    border-radius: 999px;
+    background: #d5cfc3;
+    position: relative;
+    transition: background-color 200ms ease;
+  }
+  .switch::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 16px;
+    height: 16px;
+    border-radius: 999px;
+    background: #ffffff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+    transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .toggle-row.on .switch { background: var(--ink); }
+  .toggle-row.on .switch::after { transform: translateX(16px); }
+  .promote-btn {
+    width: 100%;
+    height: 48px;
+    border: none;
+    border-radius: 11px;
+    background: var(--accent);
+    color: #ffffff;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    cursor: pointer;
+    box-shadow: 0 6px 18px rgba(217, 70, 38, 0.24);
+    transition: all 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .promote-btn.done {
+    background: var(--ok);
+    box-shadow: 0 6px 18px rgba(22, 121, 75, 0.24);
+  }
+  .audit {
+    margin-top: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .audit-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 13px;
+    border-radius: 9px;
+    background: var(--surface-soft);
+    border: 1px solid var(--border);
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--ink-2);
+  }
+  .audit-item.fresh {
+    background: var(--ok-soft);
+    border-color: var(--ok-border);
+    color: var(--ok);
+    font-weight: 600;
+    opacity: 0;
+    transform: translateY(-6px);
+    transition: opacity 280ms ease, transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .audit-item.fresh.show {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  .audit-time {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 11px;
+    opacity: 0.8;
+  }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="mark"></div>
+      <span class="crumb">meridian / edge-gateway / <strong>v2.4.0</strong></span>
+    </div>
+    <div class="top-right">
+      <span class="env-tag">eu-west · us-east · ap-south</span>
+      <span id="status-pill" class="status-pill"><span class="dot"></span><span id="status-text">CANARY · 25%</span></span>
+    </div>
+  </header>
+  <main class="main">
+    <section class="col">
+      <div class="head-row">
+        <div>
+          <div class="eyebrow">Production Rollout</div>
+          <h1>Release v2.4.0</h1>
+        </div>
+        <div class="sha">8f3c21a · 14/14 checks</div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">Traffic allocation</span>
+          <span id="pct-readout" class="pct">25%</span>
+        </div>
+        <div class="track"><div id="bar-fill" class="fill"></div></div>
+        <div class="tiers">
+          <button id="tier-25" class="tier active" type="button" data-pct="25">
+            <span class="tier-pct">25%</span>
+            <span class="tier-lbl">Canary ring</span>
+          </button>
+          <button id="tier-50" class="tier" type="button" data-pct="50">
+            <span class="tier-pct">50%</span>
+            <span class="tier-lbl">Regional split</span>
+          </button>
+          <button id="tier-100" class="tier" type="button" data-pct="100">
+            <span class="tier-pct">100%</span>
+            <span class="tier-lbl">Global production</span>
+          </button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">Edge health telemetry</span>
+          <span id="telemetry-note" class="eyebrow" style="margin:0">Live 60s window</span>
+        </div>
+        <div class="checks">
+          <div class="check-row" data-p99-after="11 ms">
+            <span class="region">eu-west-edge</span>
+            <span class="metric">p99 <strong class="p99">14 ms</strong></span>
+            <span class="metric">0.00% err</span>
+            <span class="ok-tag">HEALTHY</span>
+          </div>
+          <div class="check-row" data-p99-after="15 ms">
+            <span class="region">us-east-edge</span>
+            <span class="metric">p99 <strong class="p99">19 ms</strong></span>
+            <span class="metric">0.00% err</span>
+            <span class="ok-tag">HEALTHY</span>
+          </div>
+          <div class="check-row" data-p99-after="18 ms">
+            <span class="region">ap-south-edge</span>
+            <span class="metric">p99 <strong class="p99">24 ms</strong></span>
+            <span class="metric">0.00% err</span>
+            <span class="ok-tag">HEALTHY</span>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section class="col">
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">Promote release</span>
+          <span class="eyebrow" style="margin:0">Zero-downtime</span>
+        </div>
+        <label class="field-label" for="note">Changelog note</label>
+        <input id="note" class="note-input" type="text" placeholder="Describe this rollout..." autocomplete="off" />
+        <div class="toggles">
+          <div id="auto-rollback" class="toggle-row on">
+            <span>Auto-rollback if p99 &gt; 40 ms</span>
+            <span class="switch"></span>
+          </div>
+          <div id="notify-changelog" class="toggle-row">
+            <span>Publish note to #releases</span>
+            <span class="switch"></span>
+          </div>
+        </div>
+        <button id="promote" class="promote-btn" type="button">Promote to 100% Production</button>
+        <div class="audit" id="audit-log">
+          <div id="fresh-audit" class="audit-item fresh">
+            <span id="fresh-audit-text">Promoted v2.4.0 to 100%</span>
+            <span class="audit-time">just now</span>
+          </div>
+          <div class="audit-item">
+            <span>Canary 25% verified across 3 regions</span>
+            <span class="audit-time">2m ago</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+<script>
+  let selectedPct = 25;
+  const pctEl = document.getElementById("pct-readout");
+  const fillEl = document.getElementById("bar-fill");
+  const pillEl = document.getElementById("status-pill");
+  const statusText = document.getElementById("status-text");
+  const promoteBtn = document.getElementById("promote");
+  const noteInput = document.getElementById("note");
+  const freshAudit = document.getElementById("fresh-audit");
+  const freshAuditText = document.getElementById("fresh-audit-text");
+
+  function setTier(pct, live) {
+    selectedPct = pct;
+    pctEl.textContent = pct + "%";
+    fillEl.style.width = pct + "%";
+    document.querySelectorAll(".tier").forEach((btn) => {
+      const active = Number(btn.dataset.pct) === pct;
+      btn.classList.toggle("active", active);
+      btn.classList.toggle("live", active && live);
+    });
+    if (live) {
+      pctEl.classList.add("live");
+      fillEl.classList.add("live");
+      pillEl.classList.add("live");
+      statusText.textContent = "LIVE · 100%";
+    }
+  }
+
+  document.querySelectorAll(".tier").forEach((btn) => {
+    btn.addEventListener("click", () => setTier(Number(btn.dataset.pct), false));
+  });
+
+  document.querySelectorAll(".toggle-row").forEach((row) => {
+    row.addEventListener("click", () => row.classList.toggle("on"));
+  });
+
+  promoteBtn.addEventListener("click", () => {
+    setTier(100, true);
+    promoteBtn.classList.add("done");
+    promoteBtn.textContent = "✓ Live in Production (100%)";
+    const summary = noteInput.value.trim() || "v2.4.0 promoted to 100%";
+    freshAuditText.textContent = "Live 100% · " + summary;
+    freshAudit.classList.add("show");
+    document.querySelectorAll(".check-row").forEach((row) => {
+      row.classList.add("promoted");
+      const p99 = row.querySelector(".p99");
+      if (p99 && row.dataset.p99After) p99.textContent = row.dataset.p99After;
+    });
+  });
+</script>
+</body>
+</html>
