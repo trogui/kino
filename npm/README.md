@@ -10,7 +10,7 @@ Give Claude Code, Codex, Cursor, or any MCP-compatible agent the tools to create
 
 - **macOS Apple Silicon (`arm64`, M1+):** Full support (Metal + VideoToolbox). `ffmpeg` and Node/Playwright are only needed for browser capture (`kino capture`).
 - **Linux (`x86_64` + Vulkan GPU):** Full support (Vulkan + NVENC). Requires Vulkan drivers and `ffmpeg`.
-- **Windows (`x86_64` + Vulkan GPU):** Experimental native support (`kino.exe` + `ultrafast.exe`, Vulkan + NVENC). Use native Windows rather than WSL2.
+- **Windows (`x86_64` + Vulkan GPU):** Experimental native support (`kino.exe` + `ultrafast.exe`, Vulkan 1.3). NVIDIA GPUs encode with NVENC; Intel and AMD GPUs encode on the CPU (`libx264`), which is slower. Use native Windows rather than WSL2.
 - **Intel Macs, Linux/Windows `arm64`, GPU-less servers/CI:** Validation works, but GPU rendering is not supported yet.
 
 ## MCP Quickstart

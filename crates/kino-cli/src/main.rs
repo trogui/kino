@@ -653,7 +653,7 @@ pub(crate) fn collect_doctor_data(install: bool) -> DoctorData {
     let platform = check_platform_support();
     let uf = UltrafastBackend::discover();
     let mut install_error: Option<String> = None;
-    if install && !uf.is_available() {
+    if install {
         if let Err(e) = uf.install_ultrafast() {
             install_error = Some(e.to_string());
         }

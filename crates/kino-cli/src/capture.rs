@@ -1,4 +1,5 @@
 use anyhow::{anyhow, Context, Result};
+use kino_backend_ultrafast::cached_ultrafast_dir;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -289,6 +290,25 @@ impl Drop for TempFileGuard {
     }
 }
 
+const FFMPEG_EXE: &str = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+
+fn absolute_path(path: &Path) -> PathBuf {
+    let Ok(full) = path.canonicalize() else {
+        return path.to_path_buf();
+    };
+    strip_verbatim_prefix(&full.to_string_lossy())
+        .map(PathBuf::from)
+        .unwrap_or(full)
+}
+
+fn strip_verbatim_prefix(path: &str) -> Option<String> {
+    let rest = path.strip_prefix(r"\\?\")?;
+    match rest.strip_prefix(r"UNC\") {
+        Some(share) => Some(format!(r"\\{share}")),
+        None => Some(rest.to_string()),
+    }
+}
+
 fn find_ffmpeg_binary() -> Option<String> {
     if let Ok(p) = std::env::var("KINO_FFMPEG_BIN") {
         if Path::new(&p).is_file() {
@@ -297,7 +317,7 @@ fn find_ffmpeg_binary() -> Option<String> {
     }
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            let cand = dir.join("ffmpeg");
+            let cand = dir.join(FFMPEG_EXE);
             if cand.is_file() {
                 return Some(cand.display().to_string());
             }
@@ -308,7 +328,10 @@ fn find_ffmpeg_binary() -> Option<String> {
             return Some(cand.to_string());
         }
     }
-    None
+    let beside_ultrafast = cached_ultrafast_dir().join(FFMPEG_EXE);
+    beside_ultrafast
+        .is_file()
+        .then(|| beside_ultrafast.display().to_string())
 }
 
 pub fn run_capture(spec_path: &Path, out_override: Option<&Path>) -> Result<CaptureReport> {
@@ -321,7 +344,8 @@ pub fn run_capture(spec_path: &Path, out_override: Option<&Path>) -> Result<Capt
     let ffmpeg_bin = find_ffmpeg_binary();
     if !spec.clips.is_empty() && ffmpeg_bin.is_none() {
         return Err(anyhow!(
-            "ffmpeg not found (required for `clips` video capture). Install ffmpeg or set KINO_FFMPEG_BIN."
+            "ffmpeg not found (required for `clips` video capture). {} or set KINO_FFMPEG_BIN.",
+            if cfg!(windows) { "Run `kino doctor --install`, install ffmpeg," } else { "Install ffmpeg" }
         ));
     }
 
@@ -360,8 +384,8 @@ pub fn run_capture(spec_path: &Path, out_override: Option<&Path>) -> Result<Capt
 
     let payload = serde_json::json!({
         "spec": spec,
-        "base_dir": base_dir.canonicalize().unwrap_or_else(|_| base_dir.to_path_buf()),
-        "out_dir": out_dir.canonicalize().unwrap_or_else(|_| out_dir.clone()),
+        "base_dir": absolute_path(base_dir),
+        "out_dir": absolute_path(&out_dir),
         "ffmpeg_bin": ffmpeg_bin,
     });
     std::fs::write(&config_path, serde_json::to_string(&payload)?)?;
@@ -380,9 +404,7 @@ pub fn run_capture(spec_path: &Path, out_override: Option<&Path>) -> Result<Capt
             node_paths.push(pw);
         }
     }
-    let mut cur = base_dir
-        .canonicalize()
-        .unwrap_or_else(|_| base_dir.to_path_buf());
+    let mut cur = absolute_path(base_dir);
     for _ in 0..6 {
         let nm = cur.join("node_modules");
         if nm.is_dir() {
@@ -1325,3 +1347,21 @@ process.stdout.write(JSON.stringify({
   elapsed_ms: 0,
 }));
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_windows_verbatim_prefixes() {
+        assert_eq!(
+            strip_verbatim_prefix(r"\\?\C:\Users\a b\demo").as_deref(),
+            Some(r"C:\Users\a b\demo")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(r"\\?\UNC\server\share\x").as_deref(),
+            Some(r"\\server\share\x")
+        );
+        assert_eq!(strip_verbatim_prefix("/home/a/demo"), None);
+    }
+}

@@ -122,7 +122,7 @@ Scene validation and layout checks work on any machine; GPU rendering requires o
 | --- | --- | --- |
 | **macOS Apple Silicon (`arm64`, M1+)** | Full support | Metal + VideoToolbox. `ultrafast` downloads automatically on first render. |
 | **Linux (`x86_64` + Vulkan GPU)** | Full support | Vulkan + NVENC. Requires Vulkan drivers and `ffmpeg`. |
-| **Windows (`x86_64` + Vulkan GPU)** | Experimental | Native `kino.exe` (Vulkan + NVENC). `ultrafast.exe`, Slang, and `ffmpeg.exe` auto-download. Use native Windows rather than WSL2, which does not expose NVIDIA Vulkan drivers. |
+| **Windows (`x86_64` + Vulkan GPU)** | Experimental | Native `kino.exe` (Vulkan 1.3). NVIDIA GPUs encode with NVENC; Intel and AMD GPUs encode on the CPU (`libx264`), which is slower. `ultrafast.exe`, Slang, and `ffmpeg.exe` auto-download. Use native Windows rather than WSL2, which does not expose NVIDIA Vulkan drivers. |
 | **Intel Macs, Linux/Windows `arm64`, GPU-less servers/CI** | Not supported | Validation and inspection work, but rendering requires a supported GPU. |
 
 `ffmpeg` (on macOS) and Node/Playwright are only needed for browser recording (`kino capture`). If setup or rendering fails, ask your agent to run `kino_utils` (`action: "info"`) or run `kino doctor --json` and follow [`troubleshooting.md`](skills/kino-craft/reference/troubleshooting.md).
