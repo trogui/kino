@@ -443,6 +443,99 @@ fn probe_playwright() -> Option<String> {
     None
 }
 
+pub(crate) struct DoctorData {
+    pub report: serde_json::Value,
+    pub platform: kino_backend_ultrafast::PlatformSupport,
+    pub uf_info: kino_core::BackendInfo,
+    pub install_error: Option<String>,
+    pub ffmpeg: Option<String>,
+    pub ffmpeg_required: bool,
+    pub ffmpeg_note: &'static str,
+    pub node: Option<String>,
+    pub playwright: Option<String>,
+}
+
+pub(crate) fn collect_doctor_data(install: bool) -> DoctorData {
+    let platform = check_platform_support();
+    let uf = UltrafastBackend::discover();
+    let mut install_error: Option<String> = None;
+    if install && !uf.is_available() {
+        if let Err(e) = uf.install_ultrafast() {
+            install_error = Some(e.to_string());
+        }
+    }
+    let uf_info = uf.info();
+    let ffmpeg = probe_tool_version("ffmpeg", &["-version"]).or_else(|| {
+        let beside = uf
+            .binary_path()
+            .and_then(|p| p.parent())
+            .map(|d| d.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" }));
+        beside
+            .filter(|p| p.is_file())
+            .and_then(|p| probe_tool_version(&p.display().to_string(), &["-version"]))
+    });
+    let ffmpeg_required = cfg!(any(target_os = "linux", target_os = "windows"));
+    let ffmpeg_note = if cfg!(target_os = "linux") {
+        "required on Linux for video exports (and for `kino capture` clips)"
+    } else if cfg!(target_os = "windows") {
+        "required on Windows for video exports (auto-downloaded beside ultrafast.exe, or install via `winget install Gyan.FFmpeg`)"
+    } else {
+        "optional on macOS (only needed for `kino capture` live clips)"
+    };
+    let node = probe_tool_version("node", &["-v"]);
+    let playwright = probe_playwright();
+    let ok = platform.supported
+        && uf_info.available
+        && uf_info.gpu
+        && (!ffmpeg_required || ffmpeg.is_some())
+        && install_error.is_none();
+    let report = serde_json::json!({
+        "kino": {
+            "version": env!("CARGO_PKG_VERSION"),
+            "exe": std::env::current_exe().ok().map(|p| p.display().to_string()),
+            "cache_dir": kino_cache_dir().display().to_string(),
+        },
+        "platform": platform,
+        "ultrafast": {
+            "available": uf_info.available,
+            "gpu": uf_info.gpu,
+            "path": uf.binary_path().map(|p| p.display().to_string()),
+            "pinned_version": ULTRAFAST_VERSION,
+            "cache_dir": cached_ultrafast_dir().display().to_string(),
+            "detail": uf_info.detail,
+            "install_error": install_error,
+        },
+        "ffmpeg": {
+            "available": ffmpeg.is_some(),
+            "required": ffmpeg_required,
+            "requirement": ffmpeg_note,
+            "version": ffmpeg,
+        },
+        "node": {
+            "available": node.is_some(),
+            "required_for": "kino capture",
+            "version": node,
+        },
+        "playwright": {
+            "available": playwright.is_some(),
+            "required_for": "kino capture",
+            "path": playwright,
+        },
+        "ok": ok,
+    });
+    DoctorData {
+        report,
+        platform,
+        uf_info,
+        install_error,
+        ffmpeg,
+        ffmpeg_required,
+        ffmpeg_note,
+        node,
+        playwright,
+    }
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
@@ -463,118 +556,53 @@ fn main() -> Result<()> {
             }
         }
         Commands::Doctor { install, json } => {
-            let platform = check_platform_support();
-            let uf = UltrafastBackend::discover();
-            let mut install_error: Option<String> = None;
-            if install && !uf.is_available() {
-                if let Err(e) = uf.install_ultrafast() {
-                    install_error = Some(e.to_string());
-                }
-            }
-            let uf_info = uf.info();
-            let ffmpeg = probe_tool_version("ffmpeg", &["-version"]).or_else(|| {
-                let beside = uf
-                    .binary_path()
-                    .and_then(|p| p.parent())
-                    .map(|d| d.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" }));
-                beside
-                    .filter(|p| p.is_file())
-                    .and_then(|p| probe_tool_version(&p.display().to_string(), &["-version"]))
-            });
-            let ffmpeg_required = cfg!(any(target_os = "linux", target_os = "windows"));
-            let ffmpeg_note = if cfg!(target_os = "linux") {
-                "required on Linux for video exports (and for `kino capture` clips)"
-            } else if cfg!(target_os = "windows") {
-                "required on Windows for video exports (auto-downloaded beside ultrafast.exe, or install via `winget install Gyan.FFmpeg`)"
-            } else {
-                "optional on macOS (only needed for `kino capture` live clips)"
-            };
-            let node = probe_tool_version("node", &["-v"]);
-            let playwright = probe_playwright();
-            let ok = platform.supported
-                && uf_info.available
-                && uf_info.gpu
-                && (!ffmpeg_required || ffmpeg.is_some())
-                && install_error.is_none();
-            let report = serde_json::json!({
-                "kino": {
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "exe": std::env::current_exe().ok().map(|p| p.display().to_string()),
-                    "cache_dir": kino_cache_dir().display().to_string(),
-                },
-                "platform": platform,
-                "ultrafast": {
-                    "available": uf_info.available,
-                    "gpu": uf_info.gpu,
-                    "path": uf.binary_path().map(|p| p.display().to_string()),
-                    "pinned_version": ULTRAFAST_VERSION,
-                    "cache_dir": cached_ultrafast_dir().display().to_string(),
-                    "detail": uf_info.detail,
-                    "install_error": install_error,
-                },
-                "ffmpeg": {
-                    "available": ffmpeg.is_some(),
-                    "required": ffmpeg_required,
-                    "requirement": ffmpeg_note,
-                    "version": ffmpeg,
-                },
-                "node": {
-                    "available": node.is_some(),
-                    "required_for": "kino capture",
-                    "version": node,
-                },
-                "playwright": {
-                    "available": playwright.is_some(),
-                    "required_for": "kino capture",
-                    "path": playwright,
-                },
-                "ok": ok,
-            });
+            let data = collect_doctor_data(install);
             if json {
-                println!("{}", serde_json::to_string_pretty(&report)?);
+                println!("{}", serde_json::to_string_pretty(&data.report)?);
             } else {
                 println!("kino       v{}", env!("CARGO_PKG_VERSION"));
                 println!(
                     "platform   {}/{} ({}) — {}",
-                    platform.os,
-                    platform.arch,
-                    if platform.supported { "supported" } else { "unsupported for GPU render" },
-                    platform.note
+                    data.platform.os,
+                    data.platform.arch,
+                    if data.platform.supported { "supported" } else { "unsupported for GPU render" },
+                    data.platform.note
                 );
                 println!(
                     "ultrafast  {} — {}",
-                    if uf_info.available && uf_info.gpu {
+                    if data.uf_info.available && data.uf_info.gpu {
                         "ok"
-                    } else if uf_info.available {
+                    } else if data.uf_info.available {
                         "no GPU"
                     } else {
                         "missing"
                     },
-                    uf_info.detail
+                    data.uf_info.detail
                 );
-                if let Some(err) = &install_error {
+                if let Some(err) = &data.install_error {
                     println!("           install error: {err}");
                 }
                 println!(
-                    "ffmpeg     {} ({ffmpeg_note})",
-                    ffmpeg.as_deref().unwrap_or(if ffmpeg_required { "MISSING" } else { "missing" })
+                    "ffmpeg     {} ({})",
+                    data.ffmpeg.as_deref().unwrap_or(if data.ffmpeg_required { "MISSING" } else { "missing" }),
+                    data.ffmpeg_note
                 );
                 println!(
                     "node       {} (optional; needed for `kino capture`)",
-                    node.as_deref().unwrap_or("missing")
+                    data.node.as_deref().unwrap_or("missing")
                 );
                 println!(
                     "playwright {} (optional; needed for `kino capture`)",
-                    playwright.as_deref().unwrap_or("missing")
+                    data.playwright.as_deref().unwrap_or("missing")
                 );
-                if !platform.supported {
+                if !data.platform.supported {
                     println!(
                         "\nNote: GPU rendering is not supported on {}/{}. Static checks (`kino check`, `kino inspect`, `kino schema`) still work without a GPU.",
-                        platform.os, platform.arch
+                        data.platform.os, data.platform.arch
                     );
-                } else if !uf_info.available {
+                } else if !data.uf_info.available {
                     println!("\nRun `kino doctor --install` to download ultrafast v{ULTRAFAST_VERSION} automatically.");
-                } else if ffmpeg_required && ffmpeg.is_none() {
+                } else if data.ffmpeg_required && data.ffmpeg.is_none() {
                     if cfg!(windows) {
                         println!("\nInstall `ffmpeg` (e.g. `winget install Gyan.FFmpeg`) or re-run `kino doctor --install`.");
                     } else {
@@ -582,7 +610,7 @@ fn main() -> Result<()> {
                     }
                 }
             }
-            if install_error.is_some() {
+            if data.install_error.is_some() {
                 std::process::exit(1);
             }
         }

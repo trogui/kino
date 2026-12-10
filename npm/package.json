@@ -6,14 +6,14 @@
   "license": "Apache-2.0 OR MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/trogui/kino.git"
+    "url": "git+https://github.com/trogui/kino.git"
   },
   "homepage": "https://github.com/trogui/kino",
   "bugs": {
     "url": "https://github.com/trogui/kino/issues"
   },
   "bin": {
-    "kino": "./bin/kino.js"
+    "kino": "bin/kino.js"
   },
   "files": [
     "bin/kino.js",

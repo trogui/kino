@@ -27,6 +27,8 @@ Execute in strict order. Do not advance past a gate until it passes.
 | **3. Produce** | `phases/3-produce.md` | Pose-to-pose blocking (`hold`) → verify `kino inspect --rhythm` against `ARC` → intent-based splines → `kino check` + `kino slop` + `kino sheet` + clean `kino frame --at @anchor`. |
 | **4. Critique** | `phases/4-critique.md` | Run `kino-critic` in a **clean context** (no scene JSON, no author reasoning). Apply ≤3 concrete edits without deleting `RISK`. Max 3 rounds, then `kino render`. |
 
+> **Series / Brand Kit Mode:** When producing multiple videos for a locked brand identity, load `reference/brand-kit.md` — freeze `vars`, `defs`, `mix`, `hud`, and 1 kinetic law in a workspace `brand-kit/`, skip `kino spark` and Phase 2 style-frame exploration on videos #2..N, and compare the new `@anchor` against Video #1's `anchor.png`.
+
 ## Bundled Fonts Truth Table (Never Guess)
 
 Verify with `kino fonts` (MCP: `kino_utils {"action":"fonts"}`). Bundled OFL faces in ultrafast:
@@ -64,3 +66,5 @@ A scene is a compact program, not a 600-line node dump:
 - `reference/motion-grammar.md` — 15 physics/editing axioms, speed-graph curves, reading-time math (`T_hold`), 8 title mechanisms, 8 compositional grammars, 12 kinetic motors.
 - `reference/material-finish.md` — Concrete `kino` recipes for axonometric geometry, paper/concrete GPU noise, Slang shaders, OKLCH 70/25/5, and tangibility.
 - `reference/sound.md` — `kino beats`, beat-leading (1–2 frames ahead), anti-mickey-mousing, J/L cuts, pre-drop silence.
+- `reference/brand-kit.md` — Freezing a reusable `brand-kit/` (`brand-kit.md` + `base.kino.json` + `anchor.png`) for consistent multi-video series and aspect-ratio cutdowns.
+- `reference/troubleshooting.md` — Self-debugging & triage playbook (`kino doctor --json` / `kino_utils {"action":"info"}`, layer isolation, OS/GPU/capture fixes, minimal repro & issue filing).

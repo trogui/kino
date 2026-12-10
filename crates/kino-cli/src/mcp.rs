@@ -200,6 +200,20 @@ const SKILL_RESOURCES: &[SkillResource] = &[
         content: include_str!("../../../skills/kino-craft/reference/sound.md"),
     },
     SkillResource {
+        uri: "skill://kino-craft/reference/brand-kit.md",
+        name: "reference/brand-kit.md",
+        title: None,
+        description: None,
+        content: include_str!("../../../skills/kino-craft/reference/brand-kit.md"),
+    },
+    SkillResource {
+        uri: "skill://kino-craft/reference/troubleshooting.md",
+        name: "reference/troubleshooting.md",
+        title: None,
+        description: None,
+        content: include_str!("../../../skills/kino-craft/reference/troubleshooting.md"),
+    },
+    SkillResource {
         uri: "skill://kino-craft/lenses/_contract.md",
         name: "lenses/_contract.md",
         title: None,
@@ -365,7 +379,7 @@ fn handle_request(method: &str, params: &Value) -> Result<Value> {
                 result.insert(
                     "instructions".to_string(),
                     json!(
-                        "kino is a headless motion and video engine. Loop: query `kino_utils` (`action: \"schema\"`, optional `topic: \"capture\"|\"shots\"|\"camera\"|\"pointer\"|\"nodes\"`), write a `.kino.json` scene, run `kino_check` to catch layout/overlap/contrast/flash issues, inspect with `kino_preview` (`sheet` / `frame`), then export with `kino_render`. If the `kino-craft` skill is not loaded yet, read `skill://kino-craft/SKILL.md` via MCP resources first."
+                        "kino is a headless motion and video engine. Loop: query `kino_utils` (`action: \"schema\"`, optional `topic: \"capture\"|\"shots\"|\"camera\"|\"pointer\"|\"nodes\"`), write a `.kino.json` scene, run `kino_check` to catch layout/overlap/contrast/flash issues, inspect with `kino_preview` (`sheet` / `frame`), then export with `kino_render`. If the `kino-craft` skill is not loaded yet, read `skill://kino-craft/SKILL.md` via MCP resources first. For multi-video brand consistency, read `skill://kino-craft/reference/brand-kit.md`. If setup, capture, or rendering fails, call `kino_utils` (`action: \"info\"`) and read `skill://kino-craft/reference/troubleshooting.md`."
                     ),
                 );
             } else {
@@ -818,11 +832,8 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                 "sfx" => text_result(&serde_json::to_string(&kino_core::SFX_PRESETS)?),
                 "fonts" => text_result(&serde_json::to_string(&font_catalog())?),
                 "info" => {
-                    let backend = UltrafastBackend::discover();
-                    json_result(
-                        serde_json::to_value(&backend.info())?,
-                        started.elapsed().as_millis() as u64,
-                    )
+                    let data = crate::collect_doctor_data(false);
+                    json_result(data.report, started.elapsed().as_millis() as u64)
                 }
                 other => Err(anyhow!("unknown kino_utils action `{other}`")),
             }
@@ -914,11 +925,15 @@ mod tests {
     }
 
     #[test]
-    fn mcp_utils_info_includes_elapsed_ms() {
+    fn mcp_utils_info_includes_doctor_fields_and_elapsed_ms() {
         let res = call_tool("kino_utils", &json!({ "action": "info" })).unwrap();
         let text = res["content"][0]["text"].as_str().unwrap();
         let parsed: Value = serde_json::from_str(text).unwrap();
         assert!(parsed.get("elapsed_ms").and_then(Value::as_u64).is_some());
+        assert!(parsed.get("platform").is_some());
+        assert!(parsed.get("ultrafast").is_some());
+        assert!(parsed.get("ffmpeg").is_some());
+        assert!(parsed.get("ok").and_then(Value::as_bool).is_some());
     }
 
     #[test]
@@ -953,6 +968,18 @@ mod tests {
         .unwrap();
         let text = read["contents"][0]["text"].as_str().unwrap();
         assert!(text.contains("kino-craft"));
+        let bk = handle_request(
+            "resources/read",
+            &json!({ "uri": "skill://kino-craft/reference/brand-kit.md" }),
+        )
+        .unwrap();
+        assert!(bk["contents"][0]["text"].as_str().unwrap().contains("base.kino.json"));
+        let ts = handle_request(
+            "resources/read",
+            &json!({ "uri": "skill://kino-craft/reference/troubleshooting.md" }),
+        )
+        .unwrap();
+        assert!(ts["contents"][0]["text"].as_str().unwrap().contains("kino doctor --json"));
         assert!(handle_request("resources/read", &json!({ "uri": "skill://kino-craft/missing.md" })).is_err());
     }
 }

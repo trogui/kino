@@ -130,10 +130,17 @@ Five more full scenes live in [`examples/showcase/`](examples/showcase/).
 | `kino sfx --list` | List built-in procedural sound effect presets. |
 | `kino mcp` | Start the stdio MCP server (`kino_check`, `kino_inspect`, `kino_preview`, `kino_render`, `kino_utils`). |
 
+## Troubleshooting & self-debugging
+
+If installation, GPU rendering, or browser capture fails, let your AI agent diagnose it directly:
+
+- **In MCP clients (Claude Desktop, Cursor, Claude Code, Codex):** ask the agent to run `kino_utils` (`action: "info"`) and follow the embedded [`troubleshooting.md`](skills/kino-craft/reference/troubleshooting.md) playbook (`skill://kino-craft/reference/troubleshooting.md`).
+- **In a terminal:** run `kino doctor --json` and follow [`skills/kino-craft/reference/troubleshooting.md`](skills/kino-craft/reference/troubleshooting.md) to isolate OS/GPU, scene, or backend issues and collect a clean bug report.
+
 ## Repository overview
 
 - **`crates/`** — The Rust workspace: scene graph, Flexbox/Grid layout, validation, and pacing analysis (`kino-core`), GPU render backend (`kino-backend-ultrafast`), and CLI + MCP server (`kino-cli`).
-- **`skills/`** — Optional agent direction skills that sit above the engine: [`kino-craft`](skills/kino-craft/SKILL.md) (5-phase workflow and relational lenses) and [`kino-critic`](skills/kino-critic/SKILL.md) (clean-context visual critique).
+- **`skills/`** — Optional agent direction skills that sit above the engine: [`kino-craft`](skills/kino-craft/SKILL.md) (5-phase workflow, relational lenses, [`brand-kit.md`](skills/kino-craft/reference/brand-kit.md) for consistent multi-video series, and [`troubleshooting.md`](skills/kino-craft/reference/troubleshooting.md)) and [`kino-critic`](skills/kino-critic/SKILL.md) (clean-context visual critique).
 - **`examples/`** — `hello_motion.kino.json` and 5 showcase scenes in `examples/showcase/`.
 - **`npm/`** — The `@trogui/kino` wrapper that fetches and runs the verified native binary.
 
