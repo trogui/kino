@@ -48,6 +48,8 @@ if (-not (Test-Path (Join-Path $cache 'ffmpeg.exe'))) { throw 'doctor --install 
 
 $demo = Join-Path $work 'demo'
 New-Item -ItemType Directory -Force $demo | Out-Null
+$report = & $Kino doctor
+if (-not ($report -match 'cannot use the GPU')) { throw 'doctor did not explain the missing Vulkan driver' }
 Copy-Item (Join-Path $fixtures 'smoke.kino.json'), (Join-Path $fixtures 'page.html') $demo
 Set-Location $demo
 Invoke-Checked 'install playwright' { npm.cmd init -y | Out-Null; npm.cmd install --no-fund --no-audit playwright@1.55.0 }
@@ -75,7 +77,7 @@ Invoke-Checked 'kino check' { & $Kino check smoke.kino.json --no-uf }
 $loader = Get-ChildItem $env:PLAYWRIGHT_BROWSERS_PATH -Recurse -Filter 'vulkan-1.dll' | Select-Object -First 1
 if (-not $loader) { throw 'no Vulkan loader found in the Chromium download' }
 Copy-Item $loader.FullName $cache
-$mesa = Join-Path $work 'mesa'
+$mesa = Join-Path $env:RUNNER_TEMP 'mesa'
 $mesaZip = Join-Path $work 'mesa.7z'
 Invoke-Checked 'download Mesa lavapipe' { curl.exe -fsSL --retry 3 -o $mesaZip 'https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z' }
 if ((Get-FileHash $mesaZip).Hash -ne '64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1') { throw 'Mesa checksum mismatch' }
@@ -86,6 +88,9 @@ $drivers = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
 New-Item $drivers -Force | Out-Null
 New-ItemProperty $drivers -Name $icd.FullName -Value 0 -PropertyType DWord -Force | Out-Null
 
+$env:VK_LOADER_DEBUG = 'error,warn,driver'
+Invoke-Checked 'ultrafast info' { & (Join-Path $cache 'ultrafast.exe') info }
+Remove-Item Env:VK_LOADER_DEBUG
 Invoke-Checked 'kino doctor with a Vulkan driver' { & $Kino doctor }
 Invoke-Checked 'kino frame' { & $Kino frame smoke.kino.json --at 0.5 -o frame.png }
 Invoke-Checked 'kino render' { & $Kino render smoke.kino.json -o out.mp4 --no-history }
