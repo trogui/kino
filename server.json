@@ -3,7 +3,7 @@
   "name": "io.github.trogui/kino",
   "title": "kino",
   "description": "Headless motion graphics, product demo capture, and GPU video engine for AI agents.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "websiteUrl": "https://github.com/trogui/kino",
   "repository": {
     "url": "https://github.com/trogui/kino",
@@ -13,7 +13,7 @@
     {
       "registryType": "npm",
       "identifier": "@trogui/kino",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "transport": {
         "type": "stdio"
       },

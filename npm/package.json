@@ -1,6 +1,6 @@
 {
   "name": "@trogui/kino",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "mcpName": "io.github.trogui/kino",
   "description": "Headless motion and video engine and MCP server for AI agents",
   "license": "Apache-2.0 OR MIT",
