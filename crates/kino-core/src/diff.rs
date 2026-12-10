@@ -281,6 +281,7 @@ fn content_kind(c: &ResolvedContent) -> &'static str {
         ResolvedContent::Image { .. } => "image",
         ResolvedContent::Video { .. } => "video",
         ResolvedContent::Svg { .. } => "svg",
+        ResolvedContent::Lottie { .. } => "lottie",
         ResolvedContent::Code { .. } => "code",
         ResolvedContent::Captions { .. } => "captions",
         ResolvedContent::Gpu { .. } => "gpu",

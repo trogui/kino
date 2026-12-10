@@ -36,6 +36,8 @@ pub struct SceneFingerprint {
     pub cut_count: usize,
     pub camera_motion: f64,
     pub spark_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sfx_kinds: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -227,6 +229,17 @@ pub fn fingerprint_scene_with(
         .map(|s| s.ids.clone())
         .unwrap_or_default();
 
+    let mut sfx_set: HashSet<String> = HashSet::new();
+    for tr in &scene.audio {
+        if tr.src.starts_with("sfx:") {
+            sfx_set.insert(tr.src.trim_start_matches("sfx:").to_string());
+        } else if !tr.src.is_empty() {
+            sfx_set.insert("file".to_string());
+        }
+    }
+    let mut sfx_kinds: Vec<String> = sfx_set.into_iter().collect();
+    sfx_kinds.sort();
+
     SceneFingerprint {
         canvas: [scene.canvas.width, scene.canvas.height],
         duration: scene.canvas.duration,
@@ -246,6 +259,7 @@ pub fn fingerprint_scene_with(
         cut_count: rhythm.cut_count,
         camera_motion: round3(rhythm.camera_mean_energy + rhythm.camera_peak_energy * 0.25),
         spark_ids,
+        sfx_kinds,
     }
 }
 
@@ -312,7 +326,9 @@ pub fn append_history(path: &Path, scene_path: &str, fp: &SceneFingerprint) -> a
         .as_secs();
     let entry = HistoryEntry {
         timestamp,
-        scene_path: scene_path.to_string(),
+        scene_path: fs::canonicalize(scene_path)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| scene_path.to_string()),
         fingerprint: fp.clone(),
     };
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
@@ -409,9 +425,7 @@ fn collect_fp_data(
             }
         }
         ResolvedContent::Path { fill, stroke, .. } => {
-            if let Some(f) = fill {
-                *hex_counts.entry(f.to_ascii_lowercase()).or_insert(0) += 1;
-            }
+            record_fill(fill.as_ref(), hex_counts);
             if let Some(s) = stroke {
                 *hex_counts.entry(s.color.to_ascii_lowercase()).or_insert(0) += 1;
             }

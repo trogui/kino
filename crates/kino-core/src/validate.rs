@@ -233,7 +233,12 @@ const TREATMENT_KEYS: &[&str] = &[
     "risk",
     "brief",
     "lens",
+    "sound",
     "notes",
+    "image",
+    "anchor",
+    "cut",
+    "spark",
 ];
 const SPARK_KEYS: &[&str] = &["seed", "ids"];
 const CANVAS_KEYS: &[&str] = &["width", "height", "fps", "duration", "background", "motion_blur"];
@@ -255,7 +260,7 @@ const CAMERA_KEYS: &[&str] = &[
     "effects",
 ];
 
-const CAMERA_FRAME_KEYS: &[&str] = &["t", "target", "padding", "inset", "max_zoom", "ease"];
+const CAMERA_FRAME_KEYS: &[&str] = &["t", "target", "padding", "inset", "max_zoom", "clamp_to_canvas", "ease"];
 const CAMERA_FOLLOW_KEYS: &[&str] = &[
     "pointer",
     "events",
@@ -269,8 +274,82 @@ const CAMERA_FOLLOW_KEYS: &[&str] = &[
 ];
 
 const AUDIO_KEYS: &[&str] = &[
-    "id", "src", "sfx", "bus", "in", "out", "trim_in", "volume", "gain_db", "fade_in", "fade_out",
+    "id",
+    "src",
+    "sfx",
+    "bus",
+    "in",
+    "peak_at",
+    "out",
+    "trim_in",
+    "volume",
+    "gain_db",
+    "fade_in",
+    "fade_out",
     "rate",
+    "pitch",
+    "note",
+    "chord",
+    "strum",
+    "freq",
+    "duration",
+    "brightness",
+    "damping",
+    "material",
+    "pan",
+    "pan_to",
+    "space",
+    "drive",
+    "reverse",
+    "seed",
+    "vary",
+    "bpm",
+    "synth",
+    "layers",
+];
+const SFX_PARAMS_KEYS: &[&str] = &[
+    "preset",
+    "pitch",
+    "note",
+    "chord",
+    "strum",
+    "freq",
+    "duration",
+    "brightness",
+    "damping",
+    "material",
+    "pan",
+    "pan_to",
+    "space",
+    "drive",
+    "reverse",
+    "seed",
+    "vary",
+    "bpm",
+    "delay",
+    "gain",
+    "synth",
+    "layers",
+];
+const SYNTH_SPEC_KEYS: &[&str] = &[
+    "wave",
+    "freq",
+    "freq_to",
+    "note",
+    "note_to",
+    "mod_ratio",
+    "mod_index",
+    "modes",
+    "filter",
+    "cutoff",
+    "cutoff_to",
+    "q",
+    "attack",
+    "decay",
+    "sustain",
+    "release",
+    "detune",
+    "duration",
 ];
 const CUES_KEYS: &[&str] = &["src", "names"];
 const SHOT_KEYS: &[&str] = &[
@@ -286,7 +365,16 @@ const SHOT_KEYS: &[&str] = &[
     "audio",
     "nodes",
 ];
-const TRANSITION_KEYS: &[&str] = &["kind", "duration", "direction", "softness", "color", "sfx"];
+const TRANSITION_KEYS: &[&str] = &[
+    "kind",
+    "duration",
+    "direction",
+    "softness",
+    "color",
+    "sfx",
+    "sfx_volume",
+    "sfx_offset",
+];
 const TRANSITION_KINDS: &[&str] = &[
     "cut",
     "crossfade",
@@ -339,12 +427,12 @@ const TRANSFORM_KEYS: &[&str] = &[
     "perspective",
     "anchor",
 ];
-const GRADIENT_KEYS: &[&str] = &["kind", "stops", "angle", "center", "radius"];
+const GRADIENT_KEYS: &[&str] = &["kind", "stops", "angle", "center", "radius", "steps", "space"];
 const GRADIENT_STOP_KEYS: &[&str] = &["at", "color"];
 const STROKE_KEYS: &[&str] = &["color", "width"];
 const GLASS_KEYS: &[&str] = &["frost", "bend", "bevel", "lift"];
 const MASK_KEYS: &[&str] = &["mode", "node"];
-const GLYPH_ANIM_KEYS: &[&str] = &["stagger", "order", "offset", "opacity", "rotation"];
+const GLYPH_ANIM_KEYS: &[&str] = &["stagger", "order", "offset", "scale", "opacity", "rotation"];
 const POINTER_WAYPOINT_KEYS: &[&str] = &["t", "pos", "target", "offset", "ease"];
 const POINTER_CLICK_KEYS: &[&str] = &["t", "ring_color", "ring_radius", "duration", "sfx"];
 const POINTER_DRAG_KEYS: &[&str] = &["from", "to"];
@@ -365,6 +453,7 @@ const NODE_TYPES: &[&str] = &[
     "use",
     "repeat",
     "svg",
+    "lottie",
     "code",
     "qr",
     "captions",
@@ -409,10 +498,19 @@ const BLEND_MODES: &[&str] = &[
     "overlay",
     "darken",
     "lighten",
+    "color_dodge",
+    "color_burn",
     "hard_light",
     "soft_light",
     "difference",
+    "exclusion",
+    "hue",
+    "saturation",
+    "color",
+    "luminosity",
     "add",
+    "subtract",
+    "divide",
 ];
 
 const MASK_MODES: &[&str] = &["alpha", "alpha_inverted", "luma", "luma_inverted"];
@@ -429,6 +527,10 @@ const JUSTIFIES: &[&str] = &[
 ];
 const TEXT_ALIGNS: &[&str] = &["left", "center", "right"];
 const IMAGE_FITS: &[&str] = &["contain", "cover", "fill"];
+const POINTER_STYLES: &[&str] = &["arrow", "dot", "ring", "crosshair", "hand", "none"];
+const WINDOW_CHROMES: &[&str] = &["macos", "macos_mono", "windows", "minimal", "none"];
+const CAPTION_STYLES: &[&str] = &["karaoke", "pop", "reveal", "plain"];
+const CAPTION_SAFE_AREAS: &[&str] = &["auto", "social", "margin", "none"];
 const GRADIENT_KINDS: &[&str] = &["linear", "radial", "conic"];
 
 const EFFECT_TYPES: &[&str] = &[
@@ -446,6 +548,19 @@ const EFFECT_TYPES: &[&str] = &[
     "engrave",
     "crt",
     "glitch",
+    "stroke_outline",
+    "repeater",
+    "tint",
+    "invert",
+    "threshold",
+    "levels",
+    "wave",
+    "twirl",
+    "chroma_key",
+    "dot_matrix",
+    "light_leak",
+    "lens_flare",
+    "grade",
 ];
 
 pub fn validate_scene_value(
@@ -728,6 +843,11 @@ impl<'a> Validator<'a> {
                         self.validate_enum_str(k, TRANSITION_KINDS, "transition kind", &format!("{tptr}/kind"))?;
                     }
                 }
+                if let Some(sfx) = tobj.get("sfx") {
+                    if !sfx.is_null() {
+                        self.validate_sfx_spec(sfx, &format!("{tptr}/sfx"))?;
+                    }
+                }
             }
         }
         if let Some(audio) = obj.get("audio") {
@@ -867,7 +987,12 @@ impl<'a> Validator<'a> {
                         Some(tg) => self.validate_target_rect(tg, &format!("{fptr}/target"))?,
                         None => return Err(self.err(&fptr, "missing required `target` on camera frame key", None)),
                     }
-                    if let Some(ins) = fobj.get("inset") {
+                    if let Some(zoom) = fobj.get("zoom") {
+                    if !zoom.is_null() {
+                        self.validate_anim_f64(zoom, &format!("{fptr}/zoom"))?;
+                    }
+                }
+                if let Some(ins) = fobj.get("inset") {
                         if !ins.is_null() {
                             self.validate_num_array(ins, 4, &format!("{fptr}/inset"))?;
                         }
@@ -909,19 +1034,64 @@ impl<'a> Validator<'a> {
         let Some(obj) = val.as_object() else {
             return Err(self.err(ptr, "expected object for audio track", None));
         };
-        self.check_unknown_keys(obj, ptr, "audio track", AUDIO_KEYS, &[], &[("gain", "did you mean `volume` or `gain_db`?")]);
+        self.check_unknown_keys(
+            obj,
+            ptr,
+            "audio track",
+            AUDIO_KEYS,
+            &[],
+            &[
+                ("gain", "did you mean `volume` or `gain_db`?"),
+                ("reverb", "did you mean `space`?"),
+                ("hit_at", "did you mean `peak_at`?"),
+            ],
+        );
         let has_src = obj.get("src").map(Value::is_string).unwrap_or(false);
-        let has_sfx = obj.get("sfx").map(Value::is_string).unwrap_or(false);
-        if !has_src && !has_sfx {
+        let has_sfx = obj
+            .get("sfx")
+            .map(|v| v.is_string() || v.is_object())
+            .unwrap_or(false);
+        let has_synth = obj.get("synth").map(Value::is_object).unwrap_or(false);
+        let has_layers = obj
+            .get("layers")
+            .and_then(Value::as_array)
+            .map(|a| !a.is_empty())
+            .unwrap_or(false);
+        if !has_src && !has_sfx && !has_synth && !has_layers {
             return Err(self.err(
                 ptr,
-                "audio track requires string `src` or built-in `sfx` preset",
-                Some(format!("Built-in SFX presets: {}", crate::sfx::SFX_PRESETS.join(", "))),
+                "audio track requires `src`, `sfx` (preset string or sculpted object), `synth`, or `layers`",
+                Some("Run `kino schema sfx` or `kino sfx --list` for procedural SFX presets, sculpting params, and custom synth.".to_string()),
             ));
+        }
+        if let Some(sfx) = obj.get("sfx") {
+            if !sfx.is_null() {
+                self.validate_sfx_spec(sfx, &format!("{ptr}/sfx"))?;
+            }
+        }
+        if let Some(syn) = obj.get("synth") {
+            if !syn.is_null() {
+                self.validate_synth_spec(syn, &format!("{ptr}/synth"))?;
+            }
+        }
+        if let Some(layers) = obj.get("layers") {
+            if !layers.is_null() {
+                let Some(arr) = layers.as_array() else {
+                    return Err(self.err(&format!("{ptr}/layers"), "expected array for `layers`", None));
+                };
+                for (i, item) in arr.iter().enumerate() {
+                    self.validate_sfx_params_obj(item, &format!("{ptr}/layers/{i}"))?;
+                }
+            }
         }
         if let Some(ti) = obj.get("in") {
             if !ti.is_null() {
                 self.validate_time_spec(ti, &format!("{ptr}/in"))?;
+            }
+        }
+        if let Some(pa) = obj.get("peak_at") {
+            if !pa.is_null() {
+                self.validate_time_spec(pa, &format!("{ptr}/peak_at"))?;
             }
         }
         if let Some(to) = obj.get("out") {
@@ -937,6 +1107,72 @@ impl<'a> Validator<'a> {
         if let Some(db) = obj.get("gain_db") {
             if !db.is_null() {
                 self.validate_anim_f64(db, &format!("{ptr}/gain_db"))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_sfx_spec(&mut self, val: &Value, ptr: &str) -> Result<(), SceneParseError> {
+        if val.is_string() {
+            return Ok(());
+        }
+        if val.is_object() {
+            return self.validate_sfx_params_obj(val, ptr);
+        }
+        Err(self.err(
+            ptr,
+            "expected SFX preset name string or sculpted SFX object",
+            Some("Example: `\"wood_tap\"` or `{ \"preset\": \"wood_tap\", \"pitch\": -3, \"space\": 0.25 }`.".to_string()),
+        ))
+    }
+
+    fn validate_sfx_params_obj(&mut self, val: &Value, ptr: &str) -> Result<(), SceneParseError> {
+        let Some(obj) = val.as_object() else {
+            return Err(self.err(ptr, "expected object for SFX spec", None));
+        };
+        self.check_unknown_keys(
+            obj,
+            ptr,
+            "sfx",
+            SFX_PARAMS_KEYS,
+            &[],
+            &[
+                ("sfx", "did you mean `preset`?"),
+                ("reverb", "did you mean `space`?"),
+                ("decay", "did you mean `damping` or `duration`?"),
+            ],
+        );
+        if let Some(syn) = obj.get("synth") {
+            if !syn.is_null() {
+                self.validate_synth_spec(syn, &format!("{ptr}/synth"))?;
+            }
+        }
+        if let Some(layers) = obj.get("layers") {
+            if !layers.is_null() {
+                let Some(arr) = layers.as_array() else {
+                    return Err(self.err(&format!("{ptr}/layers"), "expected array for `layers`", None));
+                };
+                for (i, item) in arr.iter().enumerate() {
+                    self.validate_sfx_params_obj(item, &format!("{ptr}/layers/{i}"))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_synth_spec(&mut self, val: &Value, ptr: &str) -> Result<(), SceneParseError> {
+        let Some(obj) = val.as_object() else {
+            return Err(self.err(ptr, "expected object for `synth`", None));
+        };
+        self.check_unknown_keys(obj, ptr, "synth", SYNTH_SPEC_KEYS, &[], &[]);
+        if let Some(w) = obj.get("wave") {
+            if !w.is_null() {
+                self.validate_enum_str(w, crate::sfx::SYNTH_WAVES, "synth wave", &format!("{ptr}/wave"))?;
+            }
+        }
+        if let Some(f) = obj.get("filter") {
+            if !f.is_null() {
+                self.validate_enum_str(f, crate::sfx::SYNTH_FILTERS, "synth filter", &format!("{ptr}/filter"))?;
             }
         }
         Ok(())
@@ -964,27 +1200,73 @@ impl<'a> Validator<'a> {
             "group" => &["layout", "fill", "stroke", "radius", "glass", "clip", "children"],
             "rect" => &["fill", "stroke", "radius"],
             "ellipse" => &["fill", "stroke"],
-            "path" => &["d", "fill", "stroke", "trim_start", "trim_end", "cap", "join"],
+            "path" => &[
+                "d",
+                "to",
+                "morph",
+                "kind",
+                "sides",
+                "radius",
+                "inner_radius",
+                "points",
+                "fill",
+                "fill_rule",
+                "stroke",
+                "dash",
+                "dash_offset",
+                "trim_start",
+                "trim_end",
+                "cap",
+                "join",
+                "rough",
+                "boil",
+                "feather",
+                "texture",
+                "texture_amount",
+                "texture_scale",
+                "texture_angle",
+                "texture_color",
+            ],
             "text" => &[
                 "text",
                 "font",
                 "size",
                 "weight",
+                "style",
                 "color",
+                "stroke",
+                "dash",
+                "dash_offset",
                 "align",
                 "line_height",
                 "tracking",
+                "features",
+                "variations",
+                "axes",
+                "markup",
                 "em_color",
                 "em_font",
+                "em_weight",
+                "em_style",
+                "em_size",
+                "em_highlight",
+                "em_underline",
+                "em_underline_color",
+                "em_rise",
+                "em_draw",
                 "glyphs",
                 "reveal",
+                "reveal_softness",
+                "reveal_offset",
                 "on_path",
                 "path_offset",
                 "number",
                 "decimals",
+                "thousands",
                 "prefix",
                 "suffix",
                 "scramble",
+                "scramble_chars",
                 "skim",
             ],
             "image" => &["src", "fit"],
@@ -1001,6 +1283,10 @@ impl<'a> Validator<'a> {
                 "events",
                 "click_sfx",
                 "key_sfx",
+                "click_ring_color",
+                "click_ring_radius",
+                "click_ring_duration",
+                "shadow",
                 "constant_screen_size",
             ],
             "spotlight" => &["target", "frames", "dim", "radius", "feather", "padding"],
@@ -1008,6 +1294,7 @@ impl<'a> Validator<'a> {
             "use" => &["def", "vars", "time_offset"],
             "repeat" => &["def", "template", "count", "items", "stagger"],
             "svg" => &["src", "fit"],
+            "lottie" => &["src", "loop"],
             "code" => &[
                 "code",
                 "language",
@@ -1050,10 +1337,13 @@ impl<'a> Validator<'a> {
             ],
             "window_frame" => &[
                 "title",
+                "title_font",
                 "chrome",
                 "bar_height",
                 "bar_color",
                 "title_color",
+                "separator_color",
+                "dot_colors",
                 "border_color",
                 "border_width",
                 "radius",
@@ -1147,6 +1437,8 @@ impl<'a> Validator<'a> {
             self.validate_effects(effs, &format!("{ptr}/effects"))?;
         }
 
+        self.validate_scalars(kind, obj, ptr)?;
+
         match kind {
             "group" => {
                 if let Some(l) = obj.get("layout") {
@@ -1191,15 +1483,36 @@ impl<'a> Validator<'a> {
                 }
             }
             "path" => {
-                if !obj.get("d").map(Value::is_string).unwrap_or(false) {
-                    return Err(self.err(ptr, "path node requires string `d`", None));
+                let has_d = obj.get("d").map(Value::is_string).unwrap_or(false);
+                let has_kind = obj.get("kind").map(Value::is_string).unwrap_or(false);
+                if !has_d && !has_kind {
+                    return Err(self.err(
+                        ptr,
+                        "path node requires SVG path string `d` or preset `kind`",
+                        Some("Provide `\"d\": \"M...\"` or `\"kind\": \"star\"|\"polygon\"|\"circle\"|\"line\"|\"polyline\"|\"polygon_points\"`.".to_string()),
+                    ));
+                }
+                if let Some(f) = obj.get("fill") {
+                    if !f.is_null() {
+                        self.validate_fill_spec(f, &format!("{ptr}/fill"))?;
+                    }
                 }
                 if let Some(s) = obj.get("stroke") {
                     if !s.is_null() {
                         self.validate_stroke(s, &format!("{ptr}/stroke"))?;
                     }
                 }
-                for k in ["trim_start", "trim_end"] {
+                if let Some(to) = obj.get("to") {
+                    if !to.is_null() && !to.is_string() {
+                        return Err(self.err(&format!("{ptr}/to"), "`to` on path node must be a string", None));
+                    }
+                }
+                if let Some(r) = obj.get("rough") {
+                    if !r.is_null() {
+                        self.validate_num_array(r, 2, &format!("{ptr}/rough"))?;
+                    }
+                }
+                for k in ["trim_start", "trim_end", "morph", "dash_offset"] {
                     if let Some(v) = obj.get(k) {
                         if !v.is_null() {
                             self.validate_anim_f64(v, &format!("{ptr}/{k}"))?;
@@ -1213,11 +1526,40 @@ impl<'a> Validator<'a> {
                         self.validate_enum_str(al, TEXT_ALIGNS, "text align", &format!("{ptr}/align"))?;
                     }
                 }
-                for k in ["weight", "tracking", "reveal", "path_offset", "number", "scramble"] {
+                if let Some(s) = obj.get("stroke") {
+                    if !s.is_null() {
+                        self.validate_stroke(s, &format!("{ptr}/stroke"))?;
+                    }
+                }
+                for k in [
+                    "weight",
+                    "tracking",
+                    "reveal",
+                    "path_offset",
+                    "number",
+                    "scramble",
+                    "dash_offset",
+                    "em_draw",
+                ] {
                     if let Some(v) = obj.get(k) {
                         if !v.is_null() {
                             self.validate_anim_f64(v, &format!("{ptr}/{k}"))?;
                         }
+                    }
+                }
+                if let Some(axes) = obj.get("axes") {
+                    if !axes.is_null() {
+                        let Some(aobj) = axes.as_object() else {
+                            return Err(self.err(&format!("{ptr}/axes"), "expected object mapping axis tag to number/keyframes", None));
+                        };
+                        for (tag, av) in aobj {
+                            self.validate_anim_f64(av, &join_pointer(&format!("{ptr}/axes"), tag))?;
+                        }
+                    }
+                }
+                if let Some(ro) = obj.get("reveal_offset") {
+                    if !ro.is_null() {
+                        self.validate_num_array(ro, 2, &format!("{ptr}/reveal_offset"))?;
                     }
                 }
                 if let Some(gl) = obj.get("glyphs") {
@@ -1235,6 +1577,11 @@ impl<'a> Validator<'a> {
                                 self.validate_anim_vec2(off, &format!("{gptr}/offset"))?;
                             }
                         }
+                        if let Some(sc) = gobj.get("scale") {
+                            if !sc.is_null() {
+                                self.validate_anim_scale(sc, &format!("{gptr}/scale"))?;
+                            }
+                        }
                         if let Some(op) = gobj.get("opacity") {
                             if !op.is_null() {
                                 self.validate_anim_f64(op, &format!("{gptr}/opacity"))?;
@@ -1246,6 +1593,11 @@ impl<'a> Validator<'a> {
                             }
                         }
                     }
+                }
+            }
+            "lottie" => {
+                if !obj.get("src").map(Value::is_string).unwrap_or(false) {
+                    return Err(self.err(ptr, "lottie node requires string `src`", None));
                 }
             }
             "image" | "svg" => {
@@ -1274,6 +1626,7 @@ impl<'a> Validator<'a> {
                 }
             }
             "pointer" => {
+                self.validate_optional_enum(obj, "style", POINTER_STYLES, "pointer style", ptr)?;
                 if let Some(pos) = obj.get("position") {
                     if !pos.is_null() {
                         self.validate_anim_vec2(pos, &format!("{ptr}/position"))?;
@@ -1324,6 +1677,21 @@ impl<'a> Validator<'a> {
                             Some(t) => self.validate_time_spec(t, &format!("{cptr}/t"))?,
                             None => return Err(self.err(&cptr, "pointer click requires `t`", None)),
                         }
+                        if let Some(sfx) = cobj.get("sfx") {
+                            if !sfx.is_null() {
+                                self.validate_sfx_spec(sfx, &format!("{cptr}/sfx"))?;
+                            }
+                        }
+                    }
+                }
+                if let Some(csfx) = obj.get("click_sfx") {
+                    if !csfx.is_null() {
+                        self.validate_sfx_spec(csfx, &format!("{ptr}/click_sfx"))?;
+                    }
+                }
+                if let Some(ksfx) = obj.get("key_sfx") {
+                    if !ksfx.is_null() {
+                        self.validate_sfx_spec(ksfx, &format!("{ptr}/key_sfx"))?;
                     }
                 }
                 if let Some(drs) = obj.get("drags") {
@@ -1428,7 +1796,20 @@ impl<'a> Validator<'a> {
             }
             "captions" => {
                 let has_src = obj.get("src").map(Value::is_string).unwrap_or(false);
-                let has_words = obj.get("words").map(Value::is_string).unwrap_or(false);
+                if let Some(Value::Array(words)) = obj.get("words") {
+                    for (i, w) in words.iter().enumerate() {
+                        let ok = w.get("word").is_some_and(Value::is_string)
+                            && ["start", "end"].iter().all(|k| w.get(*k).is_some_and(Value::is_number));
+                        if !ok {
+                            return Err(self.err(
+                                &format!("{ptr}/words/{i}"),
+                                format!("caption word must have `word`, `start` and `end`, got `{w}`"),
+                                Some(r#"use {"word": "Why", "start": 0.3, "end": 0.6}"#.to_string()),
+                            ));
+                        }
+                    }
+                }
+                let has_words = obj.get("words").is_some_and(|w| w.is_string() || w.is_array());
                 if !has_src && !has_words {
                     return Err(self.err(ptr, "captions node requires `src` (words JSON/SRT/VTT) or inline `words`", None));
                 }
@@ -1437,8 +1818,11 @@ impl<'a> Validator<'a> {
                         self.validate_enum_str(al, TEXT_ALIGNS, "captions align", &format!("{ptr}/align"))?;
                     }
                 }
+                self.validate_optional_enum(obj, "style", CAPTION_STYLES, "captions style", ptr)?;
+                self.validate_optional_enum(obj, "safe", CAPTION_SAFE_AREAS, "captions safe area", ptr)?;
             }
             "window_frame" => {
+                self.validate_optional_enum(obj, "chrome", WINDOW_CHROMES, "window chrome", ptr)?;
                 if let Some(ch) = obj.get("children") {
                     let Some(arr) = ch.as_array() else {
                         return Err(self.err(&format!("{ptr}/children"), "expected array for `children`", None));
@@ -1597,6 +1981,19 @@ impl<'a> Validator<'a> {
                 "engrave" => &["type", "spacing", "backdrop", "ink", "paper"],
                 "crt" => &["type", "phosphor"],
                 "glitch" => &["type", "amount", "roll", "tracking"],
+                "stroke_outline" => &["type", "color", "width"],
+                "repeater" => &["type", "count", "dx", "dy", "rotate", "scale", "cx", "cy", "fade"],
+                "tint" => &["type", "dark", "light"],
+                "invert" => &["type", "amount"],
+                "threshold" => &["type", "level", "softness"],
+                "levels" => &["type", "in_black", "in_white", "gamma", "out_black", "out_white"],
+                "wave" => &["type", "amplitude", "wavelength", "phase", "direction"],
+                "twirl" => &["type", "center", "radius", "angle"],
+                "chroma_key" => &["type", "color", "tolerance", "softness", "spill"],
+                "dot_matrix" => &["type", "cell", "color"],
+                "light_leak" => &["type", "intensity", "speed", "color"],
+                "lens_flare" => &["type", "x", "y", "intensity", "color"],
+                "grade" => &["type", "look", "amount"],
                 _ => &["type"],
             };
             self.check_unknown_keys(eobj, &eptr, &format!("{kind} effect"), allowed, &[], &[]);
@@ -1611,6 +2008,66 @@ impl<'a> Validator<'a> {
                 },
                 "adjust" => {
                     for k in ["exposure", "contrast", "saturation", "hue", "brightness", "gamma"] {
+                        if let Some(v) = eobj.get(k) {
+                            if !v.is_null() {
+                                self.validate_anim_f64(v, &format!("{eptr}/{k}"))?;
+                            }
+                        }
+                    }
+                }
+                "stroke_outline" => {
+                    if let Some(w) = eobj.get("width") {
+                        if !w.is_null() {
+                            self.validate_anim_f64(w, &format!("{eptr}/width"))?;
+                        }
+                    }
+                }
+                "repeater" => {
+                    for k in ["dx", "dy", "rotate", "scale"] {
+                        if let Some(v) = eobj.get(k) {
+                            if !v.is_null() {
+                                self.validate_anim_f64(v, &format!("{eptr}/{k}"))?;
+                            }
+                        }
+                    }
+                }
+                "invert" => {
+                    if let Some(a) = eobj.get("amount") {
+                        if !a.is_null() {
+                            self.validate_anim_f64(a, &format!("{eptr}/amount"))?;
+                        }
+                    }
+                }
+                "threshold" => {
+                    if let Some(l) = eobj.get("level") {
+                        if !l.is_null() {
+                            self.validate_anim_f64(l, &format!("{eptr}/level"))?;
+                        }
+                    }
+                }
+                "wave" => {
+                    for k in ["amplitude", "wavelength", "phase"] {
+                        if let Some(v) = eobj.get(k) {
+                            if !v.is_null() {
+                                self.validate_anim_f64(v, &format!("{eptr}/{k}"))?;
+                            }
+                        }
+                    }
+                }
+                "twirl" => {
+                    if let Some(c) = eobj.get("center") {
+                        if !c.is_null() {
+                            self.validate_num_array(c, 2, &format!("{eptr}/center"))?;
+                        }
+                    }
+                    if let Some(a) = eobj.get("angle") {
+                        if !a.is_null() {
+                            self.validate_anim_f64(a, &format!("{eptr}/angle"))?;
+                        }
+                    }
+                }
+                "lens_flare" => {
+                    for k in ["x", "y"] {
                         if let Some(v) = eobj.get(k) {
                             if !v.is_null() {
                                 self.validate_anim_f64(v, &format!("{eptr}/{k}"))?;
@@ -1644,6 +2101,11 @@ impl<'a> Validator<'a> {
         if let Some(k) = obj.get("kind") {
             if !k.is_null() {
                 self.validate_enum_str(k, GRADIENT_KINDS, "gradient.kind", &format!("{ptr}/kind"))?;
+            }
+        }
+        if let Some(sp) = obj.get("space") {
+            if !sp.is_null() {
+                self.validate_enum_str(sp, &["linear", "srgb"], "gradient.space", &format!("{ptr}/space"))?;
             }
         }
         let Some(stops) = obj.get("stops").and_then(Value::as_array) else {
@@ -1776,6 +2238,134 @@ impl<'a> Validator<'a> {
             .map(|m| format!("did you mean `{m}`?"))
             .unwrap_or_else(|| format!("valid values: {}", allowed.join(", ")));
         Err(self.err(ptr, format!("unknown {label} `{s}`"), Some(hint)))
+    }
+
+    fn validate_optional_enum(
+        &self,
+        obj: &serde_json::Map<String, Value>,
+        key: &str,
+        allowed: &[&str],
+        label: &str,
+        ptr: &str,
+    ) -> Result<(), SceneParseError> {
+        match obj.get(key) {
+            Some(v) if !v.is_null() && !is_placeholder(v) => {
+                self.validate_enum_str(v, allowed, label, &format!("{ptr}/{key}"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn validate_scalars(
+        &self,
+        kind: &str,
+        obj: &serde_json::Map<String, Value>,
+        ptr: &str,
+    ) -> Result<(), SceneParseError> {
+        let (numbers, strings, bools): (&[&str], &[&str], &[&str]) = match kind {
+            "group" => (&["radius"], &[], &["clip"]),
+            "rect" => (&["radius"], &[], &[]),
+            "path" => (&[], &["cap", "join"], &[]),
+            "text" => (
+                &["size", "line_height", "decimals"],
+                &["text", "font", "color", "em_color", "em_font", "on_path", "prefix", "suffix"],
+                &["skim"],
+            ),
+            "video" => (&["trim_in", "speed"], &[], &["loop"]),
+            "pointer" => (
+                &["size"],
+                &["fill", "stroke", "events"],
+                &["constant_screen_size"],
+            ),
+            "spotlight" => (&["radius", "feather", "padding"], &["dim"], &[]),
+            "ui_states" => (&["radius"], &[], &[]),
+            "use" => (&["time_offset"], &["def"], &[]),
+            "repeat" => (&["count", "stagger"], &["def"], &[]),
+            "code" => (
+                &["type_speed", "size", "line_height", "padding", "radius"],
+                &["code", "language", "theme", "title", "highlight", "font"],
+                &["window", "background", "line_numbers", "caret"],
+            ),
+            "qr" => (&["quiet_zone", "radius"], &["fg", "bg", "ecc"], &[]),
+            "captions" => (
+                &["size", "weight", "tracking", "max_lines", "line_height", "linger"],
+                &[
+                    "src",
+                    "font",
+                    "color",
+                    "highlight",
+                    "spoken",
+                    "highlight_background",
+                    "background",
+                ],
+                &["uppercase"],
+            ),
+            "window_frame" => (
+                &["bar_height", "border_width", "radius"],
+                &["title", "bar_color", "title_color", "border_color"],
+                &["shadow"],
+            ),
+            _ => (&[], &[], &[]),
+        };
+        for (keys, expected) in [(numbers, "a number"), (strings, "a string"), (bools, "true or false")] {
+            for key in keys {
+                let Some(v) = obj.get(*key) else { continue };
+                let ok = v.is_null()
+                    || is_placeholder(v)
+                    || match expected {
+                        "a number" => v.is_number(),
+                        "a string" => v.is_string(),
+                        _ => v.is_boolean(),
+                    };
+                if ok {
+                    continue;
+                }
+                return Err(self.err(
+                    &format!("{ptr}/{key}"),
+                    format!("`{key}` on {kind} node must be {expected}, got `{v}`"),
+                    scalar_hint(key, expected, v),
+                ));
+            }
+        }
+        let colors: &[&str] = match kind {
+            "text" => &["color", "em_color"],
+            "pointer" => &["fill", "stroke"],
+            "qr" => &["fg", "bg"],
+            "spotlight" => &["dim"],
+            "captions" => &["color", "highlight", "spoken", "highlight_background", "background"],
+            "window_frame" => &["bar_color", "title_color", "border_color"],
+            _ => &[],
+        };
+        for key in colors {
+            let Some(c) = obj.get(*key).and_then(Value::as_str) else {
+                continue;
+            };
+            if c.contains("{{") || is_hex_color(c) {
+                continue;
+            }
+            return Err(self.err(
+                &format!("{ptr}/{key}"),
+                format!("`{key}` on {kind} node is not a color: `{c}`"),
+                Some("use #rgb, #rrggbb or #rrggbbaa".to_string()),
+            ));
+        }
+        for key in ["font", "em_font"] {
+            let Some(id) = obj.get(key).and_then(Value::as_str) else {
+                continue;
+            };
+            let bundled = crate::layout::BUNDLED_FONT_IDS;
+            if id.starts_with("ultrafast:") && !id.contains("{{") && !bundled.contains(&id) {
+                let hint = closest_match(id, bundled)
+                    .map(|m| format!("did you mean `{m}`?"))
+                    .unwrap_or_else(|| format!("bundled fonts: {}", bundled.join(", ")));
+                return Err(self.err(
+                    &format!("{ptr}/{key}"),
+                    format!("unknown bundled font `{id}`"),
+                    Some(hint),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn validate_ease(&mut self, val: &Value, ptr: &str) -> Result<(), SceneParseError> {
@@ -1929,6 +2519,33 @@ impl<'a> Validator<'a> {
         }
         Ok(())
     }
+}
+
+fn is_hex_color(c: &str) -> bool {
+    c.strip_prefix('#')
+        .is_some_and(|h| matches!(h.len(), 3 | 4 | 6 | 8) && h.chars().all(|d| d.is_ascii_hexdigit()))
+}
+
+fn is_placeholder(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| s.contains("{{"))
+}
+
+fn scalar_hint(key: &str, expected: &str, v: &Value) -> Option<String> {
+    if v.is_array() && expected == "a number" {
+        return Some(format!("`{key}` can't be animated; animate `transform.scale` or `opacity` instead"));
+    }
+    if expected == "a number" {
+        let digits: String = v
+            .as_str()?
+            .trim()
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        if !digits.is_empty() {
+            return Some(format!("write `\"{key}\": {digits}`"));
+        }
+    }
+    None
 }
 
 fn closest_match<'a>(needle: &str, candidates: &[&'a str]) -> Option<&'a str> {

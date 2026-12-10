@@ -347,6 +347,7 @@ fn build_taffy_node(
         | ResolvedContent::Image { .. }
         | ResolvedContent::Video { .. }
         | ResolvedContent::Svg { .. }
+        | ResolvedContent::Lottie { .. }
         | ResolvedContent::Code { .. }
         | ResolvedContent::Captions { .. }
         | ResolvedContent::Gpu { .. } => {
@@ -477,6 +478,14 @@ pub fn bundled_fonts() -> Vec<FontInfo> {
     ]
 }
 
+pub const BUNDLED_FONT_IDS: &[&str] = &[
+    "ultrafast:sans",
+    "ultrafast:display",
+    "ultrafast:serif",
+    "ultrafast:mono",
+    "ultrafast:wide",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FontClass {
     Sans,
@@ -576,19 +585,94 @@ fn is_wide_char(c: char) -> bool {
     matches!(c as u32, 0x1100..=0x115F | 0x2E80..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0x1F300..=0x1FAFF)
 }
 
-const WIDTH_SAFETY: f64 = 1.03;
+const ESTIMATE_SAFETY: f64 = 1.03;
+const MEASURED_SAFETY: f64 = 1.01;
+
+struct LineMetrics {
+    class: FontClass,
+    ratios: GlyphRatios,
+    rows: Vec<(&'static [u16], f64)>,
+}
+
+impl LineMetrics {
+    fn new(font: Option<&str>, size: f64, weight: f64) -> Self {
+        let class = font_class(font);
+        let bundled = font.is_none_or(|f| BUNDLED_FONT_IDS.contains(&f));
+        let rows = if bundled {
+            measured_rows(class, size, weight)
+        } else {
+            Vec::new()
+        };
+        Self {
+            class,
+            ratios: glyph_ratios(class, weight),
+            rows,
+        }
+    }
+
+    fn advance(&self, c: char) -> f64 {
+        if !self.rows.is_empty() {
+            if let Some(i) = crate::font_metrics::CHARS.chars().position(|k| k == c) {
+                let em: f64 = self.rows.iter().map(|(row, k)| f64::from(row[i]) * k).sum();
+                return em / 1000.0 * MEASURED_SAFETY;
+            }
+        }
+        let safety = if self.class == FontClass::Mono && self.rows.is_empty() {
+            MEASURED_SAFETY
+        } else {
+            ESTIMATE_SAFETY
+        };
+        char_advance(c, &self.ratios, self.class) * safety
+    }
+}
+
+fn axis_blend(stops: &[f64], value: f64) -> Vec<(f64, f64)> {
+    let last = stops.len() - 1;
+    if value <= stops[0] {
+        return vec![(stops[0], 1.0)];
+    }
+    if value >= stops[last] {
+        return vec![(stops[last], 1.0)];
+    }
+    let hi = stops.iter().position(|s| *s >= value).unwrap_or(last).max(1);
+    let k = (value - stops[hi - 1]) / (stops[hi] - stops[hi - 1]);
+    vec![(stops[hi - 1], 1.0 - k), (stops[hi], k)]
+}
+
+fn measured_rows(class: FontClass, size: f64, weight: f64) -> Vec<(&'static [u16], f64)> {
+    let (sizes, weights): (&[f64], &[f64]) = match class {
+        FontClass::Display => (
+            &[12.0, 24.0, 36.0, 48.0, 72.0, 96.0, 144.0],
+            &[100.0, 400.0, 700.0, 900.0],
+        ),
+        FontClass::Sans | FontClass::Wide => (&[0.0], &[100.0, 400.0, 700.0, 900.0]),
+        FontClass::Serif => (&[0.0], &[400.0]),
+        FontClass::Mono => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    for (s, sk) in axis_blend(sizes, size) {
+        for (w, wk) in axis_blend(weights, weight) {
+            if let Some(row) = crate::font_metrics::ROWS
+                .iter()
+                .find(|r| r.class == class && r.size == s && r.weight == w)
+            {
+                out.push((row.advances, sk * wk));
+            }
+        }
+    }
+    out
+}
 
 pub fn measure_line_width(text: &str, font: Option<&str>, size: f64, weight: f64, tracking: f64) -> f64 {
-    let class = font_class(font);
-    let r = glyph_ratios(class, weight);
+    let metrics = LineMetrics::new(font, size, weight);
     let clean = strip_text_markup(text);
     let mut w = 0.0;
     let mut n = 0usize;
     for c in clean.chars() {
-        w += char_advance(c, &r, class) * size;
+        w += metrics.advance(c) * size;
         n += 1;
     }
-    w * WIDTH_SAFETY + tracking * n.saturating_sub(1) as f64
+    w + tracking * n.saturating_sub(1) as f64
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -612,7 +696,7 @@ pub fn estimate_text_bounds(
     estimate_text_bounds_for_font(text, font, size, line_height, max_width, tracking, weight)
 }
 
-pub fn estimate_text_bounds_for_font(
+fn measure_text_lines_bounds(
     text: &str,
     font: Option<&str>,
     size: f64,
@@ -622,14 +706,12 @@ pub fn estimate_text_bounds_for_font(
     weight: f64,
 ) -> (f64, f64) {
     let clean = strip_text_markup(text);
-    let class = font_class(font);
-    let r = glyph_ratios(class, weight);
+    let metrics = LineMetrics::new(font, size, weight);
     let word_width = |w: &str| -> f64 {
         let n = w.chars().count();
-        w.chars().map(|c| char_advance(c, &r, class) * size).sum::<f64>() * WIDTH_SAFETY
-            + tracking * n as f64
+        w.chars().map(|c| metrics.advance(c) * size).sum::<f64>() + tracking * n as f64
     };
-    let space_w = char_advance(' ', &r, class) * size * WIDTH_SAFETY + tracking;
+    let space_w = metrics.advance(' ') * size + tracking;
 
     let mut line_count = 0usize;
     let mut widest_line = 0.0_f64;
@@ -640,12 +722,12 @@ pub fn estimate_text_bounds_for_font(
         }
         let mut current = 0.0_f64;
         let mut has_word = false;
-        for word in paragraph.split_whitespace() {
+        for word in paragraph.split(' ') {
             let ww = word_width(word);
             if !has_word {
                 current = ww;
                 has_word = true;
-            } else if current + space_w + ww <= max_width + 0.5 {
+            } else if current + space_w + ww - tracking.max(0.0) <= max_width + 0.5 {
                 current += space_w + ww;
             } else {
                 widest_line = widest_line.max(current);
@@ -660,9 +742,22 @@ pub fn estimate_text_bounds_for_font(
     }
 
     let lines = line_count.max(1);
-    let width = widest_line.min(max_width).max(size * 0.5);
     let height = (lines as f64) * size * line_height;
-    (width, height)
+    (widest_line.max(size * 0.5), height)
+}
+
+pub fn estimate_text_bounds_for_font(
+    text: &str,
+    font: Option<&str>,
+    size: f64,
+    line_height: f64,
+    max_width: f64,
+    tracking: f64,
+    weight: f64,
+) -> (f64, f64) {
+    let (widest, height) =
+        measure_text_lines_bounds(text, font, size, line_height, max_width, tracking, weight);
+    (widest.min(max_width).max(size * 0.5), height)
 }
 
 pub fn estimate_line_count(
@@ -707,7 +802,7 @@ pub fn text_measured_ink_box(
         1e6
     };
     let (est_w, est_h) =
-        estimate_text_bounds_for_font(text, font, size, line_height, wrap_w, tracking, weight);
+        measure_text_lines_bounds(text, font, size, line_height, wrap_w, tracking, weight);
     let ink_w = if est_w > 0.5 { est_w } else { layout_box.width };
     let x = match align {
         TextAlign::Left => layout_box.x,
@@ -843,6 +938,282 @@ pub fn apply_transform_to_box(rect: RectBox, transform: Option<&ResolvedTransfor
     }
 }
 
+pub fn apply_ancestor_transforms(
+    mut rect: RectBox,
+    ancestors: &[(&ResolvedTransform, RectBox)],
+    t: f64,
+) -> RectBox {
+    for &(tr, parent_rect) in ancestors.iter().rev() {
+        let [dx, dy] = tr.translate.as_ref().map(|a| a.eval(t)).unwrap_or([0.0, 0.0]);
+        let [sx, sy] = tr.scale.as_ref().map(|a| a.eval(t)).unwrap_or([1.0, 1.0]);
+        let rot_rad = tr.rotation.as_ref().map(|a| a.eval(t)).unwrap_or(0.0).to_radians();
+        let skew_tan = tr
+            .skew
+            .as_ref()
+            .map(|a| a.eval(t).to_radians().tan())
+            .unwrap_or(0.0);
+        let ax = parent_rect.x + parent_rect.width * tr.anchor[0];
+        let ay = parent_rect.y + parent_rect.height * tr.anchor[1];
+        let (cos, sin) = (rot_rad.cos(), rot_rad.sin());
+        let corners = [
+            [rect.x, rect.y],
+            [rect.right(), rect.y],
+            [rect.right(), rect.bottom()],
+            [rect.x, rect.bottom()],
+        ];
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for [cx, cy] in corners {
+            let lx0 = (cx - ax) * sx;
+            let ly = (cy - ay) * sy;
+            let lx = lx0 + ly * skew_tan;
+            let rx = lx * cos - ly * sin + ax + dx;
+            let ry = lx * sin + ly * cos + ay + dy;
+            min_x = min_x.min(rx);
+            min_y = min_y.min(ry);
+            max_x = max_x.max(rx);
+            max_y = max_y.max(ry);
+        }
+        rect = RectBox {
+            x: min_x,
+            y: min_y,
+            width: (max_x - min_x).max(0.0),
+            height: (max_y - min_y).max(0.0),
+        };
+    }
+    rect
+}
+
+pub fn path_ink_box(origin_box: RectBox, d: &str, stroke_width: f64) -> Option<RectBox> {
+    let bytes = d.as_bytes();
+    let mut i = 0usize;
+    let skip_sep = |idx: &mut usize| {
+        while *idx < bytes.len()
+            && (bytes[*idx].is_ascii_whitespace() || bytes[*idx] == b',')
+        {
+            *idx += 1;
+        }
+    };
+    let read_num = |idx: &mut usize| -> Option<f64> {
+        skip_sep(idx);
+        let start = *idx;
+        if *idx < bytes.len() && (bytes[*idx] == b'+' || bytes[*idx] == b'-') {
+            *idx += 1;
+        }
+        let mut has_digit = false;
+        while *idx < bytes.len() && bytes[*idx].is_ascii_digit() {
+            has_digit = true;
+            *idx += 1;
+        }
+        if *idx < bytes.len() && bytes[*idx] == b'.' {
+            *idx += 1;
+            while *idx < bytes.len() && bytes[*idx].is_ascii_digit() {
+                has_digit = true;
+                *idx += 1;
+            }
+        }
+        if !has_digit {
+            *idx = start;
+            return None;
+        }
+        if *idx < bytes.len() && (bytes[*idx] == b'e' || bytes[*idx] == b'E') {
+            let exp_start = *idx;
+            *idx += 1;
+            if *idx < bytes.len() && (bytes[*idx] == b'+' || bytes[*idx] == b'-') {
+                *idx += 1;
+            }
+            let mut exp_digits = false;
+            while *idx < bytes.len() && bytes[*idx].is_ascii_digit() {
+                exp_digits = true;
+                *idx += 1;
+            }
+            if !exp_digits {
+                *idx = exp_start;
+            }
+        }
+        std::str::from_utf8(&bytes[start..*idx]).ok()?.parse().ok()
+    };
+    let read_flag = |idx: &mut usize| -> Option<f64> {
+        skip_sep(idx);
+        if *idx < bytes.len() && (bytes[*idx] == b'0' || bytes[*idx] == b'1') {
+            let v = if bytes[*idx] == b'1' { 1.0 } else { 0.0 };
+            *idx += 1;
+            Some(v)
+        } else {
+            None
+        }
+    };
+
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let mut push_pt = |x: f64, y: f64| {
+        if x.is_finite() && y.is_finite() {
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+    };
+
+    let mut cmd: Option<u8> = None;
+    let mut cx = 0.0_f64;
+    let mut cy = 0.0_f64;
+    let mut sx = 0.0_f64;
+    let mut sy = 0.0_f64;
+
+    loop {
+        skip_sep(&mut i);
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i].is_ascii_alphabetic() {
+            cmd = Some(bytes[i]);
+            i += 1;
+        }
+        let Some(c) = cmd else {
+            break;
+        };
+        match c {
+            b'Z' | b'z' => {
+                cx = sx;
+                cy = sy;
+                cmd = None;
+            }
+            b'M' | b'm' => {
+                let (Some(x), Some(y)) = (read_num(&mut i), read_num(&mut i)) else {
+                    break;
+                };
+                if c == b'm' {
+                    cx += x;
+                    cy += y;
+                } else {
+                    cx = x;
+                    cy = y;
+                }
+                sx = cx;
+                sy = cy;
+                push_pt(cx, cy);
+                cmd = Some(if c == b'm' { b'l' } else { b'L' });
+            }
+            b'L' | b'l' | b'T' | b't' => {
+                let (Some(x), Some(y)) = (read_num(&mut i), read_num(&mut i)) else {
+                    break;
+                };
+                if c.is_ascii_lowercase() {
+                    cx += x;
+                    cy += y;
+                } else {
+                    cx = x;
+                    cy = y;
+                }
+                push_pt(cx, cy);
+            }
+            b'H' | b'h' => {
+                let Some(x) = read_num(&mut i) else {
+                    break;
+                };
+                cx = if c == b'h' { cx + x } else { x };
+                push_pt(cx, cy);
+            }
+            b'V' | b'v' => {
+                let Some(y) = read_num(&mut i) else {
+                    break;
+                };
+                cy = if c == b'v' { cy + y } else { y };
+                push_pt(cx, cy);
+            }
+            b'C' | b'c' => {
+                let (Some(x1), Some(y1), Some(x2), Some(y2), Some(x), Some(y)) = (
+                    read_num(&mut i),
+                    read_num(&mut i),
+                    read_num(&mut i),
+                    read_num(&mut i),
+                    read_num(&mut i),
+                    read_num(&mut i),
+                ) else {
+                    break;
+                };
+                if c == b'c' {
+                    push_pt(cx + x1, cy + y1);
+                    push_pt(cx + x2, cy + y2);
+                    cx += x;
+                    cy += y;
+                } else {
+                    push_pt(x1, y1);
+                    push_pt(x2, y2);
+                    cx = x;
+                    cy = y;
+                }
+                push_pt(cx, cy);
+            }
+            b'S' | b's' | b'Q' | b'q' => {
+                let (Some(x1), Some(y1), Some(x), Some(y)) = (
+                    read_num(&mut i),
+                    read_num(&mut i),
+                    read_num(&mut i),
+                    read_num(&mut i),
+                ) else {
+                    break;
+                };
+                if c.is_ascii_lowercase() {
+                    push_pt(cx + x1, cy + y1);
+                    cx += x;
+                    cy += y;
+                } else {
+                    push_pt(x1, y1);
+                    cx = x;
+                    cy = y;
+                }
+                push_pt(cx, cy);
+            }
+            b'A' | b'a' => {
+                let (Some(rx), Some(ry), Some(_rot), Some(_large), Some(_sweep), Some(x), Some(y)) = (
+                    read_num(&mut i),
+                    read_num(&mut i),
+                    read_num(&mut i),
+                    read_flag(&mut i),
+                    read_flag(&mut i),
+                    read_num(&mut i),
+                    read_num(&mut i),
+                ) else {
+                    break;
+                };
+                let (px, py) = (cx, cy);
+                if c == b'a' {
+                    cx += x;
+                    cy += y;
+                } else {
+                    cx = x;
+                    cy = y;
+                }
+                push_pt(cx, cy);
+                let mx = (px + cx) * 0.5;
+                let my = (py + cy) * 0.5;
+                let arx = rx.abs();
+                let ary = ry.abs();
+                push_pt(mx - arx, my - ary);
+                push_pt(mx + arx, my + ary);
+            }
+            _ => break,
+        }
+    }
+
+    if !min_x.is_finite() || !min_y.is_finite() {
+        return None;
+    }
+    let pad = (stroke_width * 0.5).max(0.0);
+    Some(RectBox {
+        x: origin_box.x + min_x - pad,
+        y: origin_box.y + min_y - pad,
+        width: (max_x - min_x + 2.0 * pad).max(1.0),
+        height: (max_y - min_y + 2.0 * pad).max(1.0),
+    })
+}
+
 fn map_align_items(a: Align) -> AlignItems {
     match a {
         Align::Start => AlignItems::FlexStart,
@@ -883,6 +1254,24 @@ mod tests {
         for (text, font, size, weight, real) in cases {
             let est = measure_line_width(text, Some(font), size, weight, 0.0);
             assert!(within(est, real, 0.08), "{text} {font} {weight}: est {est:.1} vs real {real}");
+        }
+    }
+
+    #[test]
+    fn narrow_and_wide_letters_are_measured_per_glyph() {
+        let cases = [
+            ("Drink it in 12 minutes", "ultrafast:sans", 36.0, 400.0, 344.1),
+            ("Drink it in 12 minutes", "ultrafast:sans", 36.0, 700.0, 367.8),
+            ("Drink it in 12 minutes", "ultrafast:display", 20.0, 400.0, 200.4),
+            ("Drink it in 12 minutes", "ultrafast:display", 150.0, 700.0, 1319.7),
+            ("Drink it in 12 minutes", "ultrafast:serif", 36.0, 400.0, 261.6),
+            ("Drink it in 12 minutes", "ultrafast:wide", 72.0, 900.0, 962.1),
+            ("Drink it in 12 minutes", "ultrafast:mono", 36.0, 400.0, 475.2),
+        ];
+        for (text, font, size, weight, real) in cases {
+            let est = measure_line_width(text, Some(font), size, weight, 0.0);
+            assert!(est >= real, "{font} {size} {weight}: est {est:.1} < real {real}");
+            assert!(within(est, real, 0.035), "{font} {size} {weight}: est {est:.1} vs real {real}");
         }
     }
 

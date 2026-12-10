@@ -1,0 +1,15 @@
+{
+  "url": "http://localhost:3000",
+  "out_dir": "captures",
+  "viewport": [1280, 720],
+  "scale": 1.5,
+  "clips": [
+    { "name": "add", "mode": "step", "steps": [
+      { "action": "wait", "ms": 300 },
+      { "action": "click", "selector": "#task" },
+      { "action": "type", "selector": "#task", "text": "Ship the demo", "delay_ms": 60 },
+      { "action": "click", "selector": "#add" },
+      { "action": "wait", "ms": 900 }
+    ] }
+  ]
+}

@@ -50,8 +50,10 @@ enum Commands {
     Schema {
         topic: Option<String>,
     },
-    #[command(about = "List bundled fonts and advance metrics")]
+    #[command(about = "List bundled fonts (and optional --system installed fonts)")]
     Fonts {
+        #[arg(long)]
+        system: bool,
         #[arg(long)]
         json: bool,
     },
@@ -151,12 +153,46 @@ enum Commands {
     Beats {
         audio: PathBuf,
     },
-    #[command(about = "List or export built-in procedural SFX WAV presets")]
+    #[command(about = "List, sculpt, or synthesize procedural stereo SFX WAVs")]
     Sfx {
         #[arg(long)]
         list: bool,
         #[arg(long)]
         preset: Option<String>,
+        #[arg(long)]
+        spec: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        pitch: Option<f64>,
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long, value_delimiter = ',')]
+        chord: Vec<String>,
+        #[arg(long)]
+        strum: Option<f64>,
+        #[arg(long)]
+        freq: Option<f64>,
+        #[arg(long)]
+        duration: Option<f64>,
+        #[arg(long)]
+        brightness: Option<f64>,
+        #[arg(long)]
+        damping: Option<f64>,
+        #[arg(long)]
+        material: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        pan: Option<f64>,
+        #[arg(long, allow_hyphen_values = true)]
+        pan_to: Option<f64>,
+        #[arg(long)]
+        space: Option<f64>,
+        #[arg(long)]
+        drive: Option<f64>,
+        #[arg(long)]
+        reverse: bool,
+        #[arg(long)]
+        seed: Option<u64>,
+        #[arg(long)]
+        bpm: Option<f64>,
         #[arg(short, long)]
         out: Option<PathBuf>,
         #[arg(long)]
@@ -242,12 +278,20 @@ enum Commands {
         keep_parts: bool,
         #[arg(long)]
         alpha: bool,
+        #[arg(long, help = "Render even when `kino check` reports errors")]
+        force: bool,
         #[arg(long)]
         no_history: bool,
         #[arg(long)]
         history: Option<PathBuf>,
         #[arg(long)]
         json: bool,
+    },
+    #[command(about = "Print the embedded kino-craft / kino-critic skill guides (--list)")]
+    Skill {
+        name: Option<String>,
+        #[arg(long)]
+        list: bool,
     },
     #[command(about = "Run stdio MCP server")]
     Mcp,
@@ -272,6 +316,41 @@ pub(crate) fn history_path_for_scene(scene_path: &Path) -> PathBuf {
     start.join(".kino").join("history.jsonl")
 }
 
+fn system_fonts(scene: &kino_core::ResolvedScene) -> Vec<(String, String, String)> {
+    fn visit(nodes: &[kino_core::ResolvedNode], out: &mut Vec<(String, String, String)>) {
+        for node in nodes {
+            let fonts = match &node.content {
+                kino_core::ResolvedContent::Text { font, em_font, .. } => {
+                    vec![("font", font.as_ref()), ("em_font", em_font.as_ref())]
+                }
+                kino_core::ResolvedContent::Captions { font, .. }
+                | kino_core::ResolvedContent::Code { font, .. } => vec![("font", font.as_ref())],
+                kino_core::ResolvedContent::Group { children, .. } => {
+                    visit(children, out);
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            };
+            for (key, font) in fonts {
+                let Some(font) = font else { continue };
+                let is_path = font.contains('/') || font.contains('\\') || font.contains('.');
+                let known = font.starts_with("ultrafast:") || font.to_lowercase().starts_with("helvetica");
+                if is_path || known || out.iter().any(|(seen, _, _)| seen == font) {
+                    continue;
+                }
+                out.push((font.clone(), node.id.clone(), format!("{}/{key}", node.pointer)));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    visit(&scene.nodes, &mut out);
+    for shot in &scene.shots {
+        visit(&shot.nodes, &mut out);
+    }
+    visit(&scene.hud, &mut out);
+    out
+}
+
 pub(crate) fn run_full_check(
     path: &Path,
     scene: &Scene,
@@ -290,13 +369,40 @@ pub(crate) fn run_full_check(
     if !backend.is_available() {
         return report;
     }
+    for (font, node_id, pointer) in system_fonts(&resolved) {
+        if backend.font_falls_back(&font) == Some(true) {
+            report.diagnostics.push(Diagnostic {
+                severity: Severity::Warning,
+                code: "font_fallback".to_string(),
+                message: format!("font `{font}` is not installed here, so `{node_id}` renders in a default sans"),
+                json_pointer: pointer,
+                node_id: Some(node_id),
+                time: None,
+                fix_hint: Some(format!(
+                    "Use a bundled font ({}) or a path to a .ttf/.otf file.",
+                    kino_core::layout::BUNDLED_FONT_IDS.join(", ")
+                )),
+            });
+            report.warnings += 1;
+        }
+    }
     if let Ok(uf) = backend.check_compiled(&resolved, &parent_dir(path)) {
         let has_missing_asset = report
             .diagnostics
             .iter()
             .any(|d| d.code == "missing_asset");
+        let has_empty_window = report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "empty_time_window");
         for issue in uf.issues {
-            if has_missing_asset && issue.message.contains("No such file or directory") {
+            if has_missing_asset
+                && (issue.message.contains("No such file or directory")
+                    || issue.message.contains("no font in "))
+            {
+                continue;
+            }
+            if has_empty_window && issue.message.contains("its window closes") {
                 continue;
             }
             let sev = match issue.severity.to_ascii_lowercase().as_str() {
@@ -308,8 +414,8 @@ pub(crate) fn run_full_check(
                 severity: sev,
                 code: "ultrafast_check".to_string(),
                 message: issue.message,
-                json_pointer: "/nodes".to_string(),
-                node_id: issue.node,
+                json_pointer: issue.pointer.unwrap_or_else(|| "/nodes".to_string()),
+                node_id: issue.source_node.or(issue.node),
                 time: None,
                 fix_hint: Some("Fix the compiled ultrafast/shader error reported above.".to_string()),
             });
@@ -327,6 +433,83 @@ pub(crate) fn run_full_check(
         report.ok = report.errors == 0;
     }
     report
+}
+
+pub(crate) fn ensure_previewable(path: &Path, scene: &Scene) -> Result<()> {
+    let report = check_scene_for_path(scene, false, None, Some(path));
+    let missing: Vec<String> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error && d.code == "missing_asset")
+        .map(|d| {
+            let hint = d.fix_hint.as_deref().map(|h| format!(" Fix: {h}")).unwrap_or_default();
+            format!("- {} ({}): {}{hint}", d.code, d.json_pointer, d.message)
+        })
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(anyhow!(
+        "not previewed: {} missing file(s). Fix them before previewing.\n{}",
+        missing.len(),
+        missing.join("\n")
+    ))
+}
+
+pub(crate) fn schema_topic_for_cli(topic: Option<&str>) -> Result<serde_json::Value> {
+    let raw = topic.map(str::trim).unwrap_or("");
+    let lower = raw.to_ascii_lowercase();
+    if let Some(op) = lower.strip_prefix("gpu:") {
+        let op = op.trim();
+        if op.is_empty() {
+            return Err(anyhow!("specify an op name after `gpu:`, e.g. `gpu:noise` or `gpu:film_look`"));
+        }
+        let backend = UltrafastBackend::discover();
+        let detail = backend.op_detail(op)?;
+        return Ok(serde_json::json!({
+            "topic": format!("gpu:{op}"),
+            "op": op,
+            "usage": "Use inside a `{\"type\": \"gpu\", \"op\": \"...\", \"params\": {...}, \"inputs\": {...}}` node. Wire another node's id or `\"$backdrop\"` to an input port.",
+            "spec": detail,
+        }));
+    }
+    let mut val = scene_schema_topic(topic)?;
+    if matches!(lower.as_str(), "gpu" | "node:gpu") {
+        let backend = UltrafastBackend::discover();
+        let ops_text = backend.ops_index().unwrap_or_else(|_| {
+            "Common ops: noise, shader, feedback, raymarch, film_look, glass_pane, grade, halftone, engrave, glitch, crt, dot_matrix, bloom, grain, aberration, lens_flare, light_leak, marble, starfield, sky, clouds, water, fire, smoke, rain, snowfall, particles, fluid, mesh, light, camera, render3d, pin3d. Run `kino doctor --install` to query live op params.".to_string()
+        });
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert(
+                "ops_usage".to_string(),
+                serde_json::json!("Query topic `gpu:<op>` (e.g. `gpu:noise`, `gpu:film_look`) to see an op's exact params, defaults and input ports."),
+            );
+            obj.insert("ops".to_string(), serde_json::json!(ops_text));
+        }
+    }
+    Ok(val)
+}
+
+pub(crate) fn ensure_renderable(path: &Path, scene: &Scene, force: bool) -> Result<usize> {
+    let report = check_scene_for_path(scene, false, None, Some(path));
+    if report.ok || force {
+        return Ok(report.warnings);
+    }
+    let lines: Vec<String> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .take(5)
+        .map(|d| {
+            let hint = d.fix_hint.as_deref().map(|h| format!(" Fix: {h}")).unwrap_or_default();
+            format!("- {} ({}): {}{hint}", d.code, d.json_pointer, d.message)
+        })
+        .collect();
+    Err(anyhow!(
+        "not rendered: the scene has {} error(s). Fix them, or pass `force` to render anyway.\n{}",
+        report.errors,
+        lines.join("\n")
+    ))
 }
 
 pub(crate) fn load_scene(path: &Path) -> Result<Scene> {
@@ -615,13 +798,28 @@ fn main() -> Result<()> {
             }
         }
         Commands::Schema { topic } => {
-            let schema = scene_schema_topic(topic.as_deref())?;
+            let schema = schema_topic_for_cli(topic.as_deref())?;
             println!("{}", serde_json::to_string_pretty(&schema)?);
         }
-        Commands::Fonts { json } => {
+        Commands::Fonts { system, json } => {
             let fonts = mcp::font_catalog();
+            let sys_fonts = if system {
+                mcp::discover_system_fonts()
+            } else {
+                Vec::new()
+            };
             if json {
-                println!("{}", serde_json::to_string_pretty(&fonts)?);
+                if system {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "bundled": fonts,
+                            "system": sys_fonts,
+                        }))?
+                    );
+                } else {
+                    println!("{}", serde_json::to_string_pretty(&fonts)?);
+                }
             } else {
                 for f in &fonts {
                     println!(
@@ -629,7 +827,13 @@ fn main() -> Result<()> {
                         f.id, f.family, f.class, f.weights, f.use_for
                     );
                 }
-                println!("\nitalic: wrap words in *stars* (em_style is italic); set em_font for a second face");
+                if system {
+                    println!("\ninstalled system fonts ({}):", sys_fonts.len());
+                    for sf in &sys_fonts {
+                        println!("  {sf}");
+                    }
+                }
+                println!("\ntip: any installed font family name or .ttf/.otf/.ttc path works in `font`; run `kino fonts --system` to list local files");
             }
         }
         Commands::Spark {
@@ -1027,21 +1231,130 @@ fn main() -> Result<()> {
         Commands::Sfx {
             list,
             preset,
+            spec,
+            pitch,
+            note,
+            chord,
+            strum,
+            freq,
+            duration,
+            brightness,
+            damping,
+            material,
+            pan,
+            pan_to,
+            space,
+            drive,
+            reverse,
+            seed,
+            bpm,
             out,
             json,
         } => {
-            if list || preset.is_none() {
+            if list || (preset.is_none() && spec.is_none()) {
+                let info = kino_core::sfx_catalog_info();
                 if json {
-                    println!("{}", serde_json::to_string_pretty(&kino_core::SFX_PRESETS)?);
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "presets": info,
+                            "materials": kino_core::SFX_MATERIALS,
+                            "synth_waves": kino_core::SYNTH_WAVES,
+                        }))?
+                    );
                 } else {
-                    for name in kino_core::SFX_PRESETS {
-                        println!("{name}");
+                    let mut cur_cat = "";
+                    for item in &info {
+                        if item.category != cur_cat {
+                            if !cur_cat.is_empty() {
+                                println!();
+                            }
+                            cur_cat = item.category;
+                            println!("[{cur_cat}]");
+                        }
+                        let tag = if item.pitched {
+                            " [pitched]"
+                        } else if item.atmosphere {
+                            " [bed]"
+                        } else {
+                            ""
+                        };
+                        println!(
+                            "  {:<16} dur={:.3}s  peak={:.3}s{tag}",
+                            item.name, item.duration_s, item.peak_s
+                        );
                     }
+                    println!(
+                        "\nsculpt: --pitch <st> --note <C4> --chord <C4,E4,G4> --duration <s> --brightness <0..1> --damping <0..1> --material <{}> --pan <-1..1> --pan-to <-1..1> --space <0..1> --drive <0..1> --reverse --seed <n>",
+                        kino_core::SFX_MATERIALS.join("|")
+                    );
                 }
-            } else if let Some(p) = preset {
-                let bytes = kino_core::synthesize_sfx_wav(&p)
-                    .ok_or_else(|| anyhow!("unknown SFX preset `{p}`. Run `kino sfx --list`."))?;
-                let target = out.unwrap_or_else(|| PathBuf::from(format!("{p}.wav")));
+            } else {
+                let mut params: kino_core::SfxParams = if let Some(ref raw_spec) = spec {
+                    serde_json::from_str(raw_spec)
+                        .with_context(|| "failed to parse --spec JSON as SfxParams")?
+                } else {
+                    kino_core::SfxParams::default()
+                };
+                if let Some(p) = preset {
+                    params.preset = Some(p);
+                }
+                if pitch.is_some() {
+                    params.pitch = pitch;
+                }
+                if note.is_some() {
+                    params.note = note;
+                }
+                if !chord.is_empty() {
+                    params.chord = chord;
+                }
+                if strum.is_some() {
+                    params.strum = strum;
+                }
+                if freq.is_some() {
+                    params.freq = freq;
+                }
+                if duration.is_some() {
+                    params.duration = duration;
+                }
+                if brightness.is_some() {
+                    params.brightness = brightness;
+                }
+                if damping.is_some() {
+                    params.damping = damping;
+                }
+                if material.is_some() {
+                    params.material = material;
+                }
+                if pan.is_some() {
+                    params.pan = pan;
+                }
+                if pan_to.is_some() {
+                    params.pan_to = pan_to;
+                }
+                if space.is_some() {
+                    params.space = space;
+                }
+                if drive.is_some() {
+                    params.drive = drive;
+                }
+                if reverse {
+                    params.reverse = true;
+                }
+                if seed.is_some() {
+                    params.seed = seed;
+                }
+                if bpm.is_some() {
+                    params.bpm = bpm;
+                }
+                let bytes = kino_core::synthesize_sfx_params_wav(&params)?;
+                let (dur_s, peak_s) = kino_core::sfx_params_duration_and_peak(&params);
+                let label = params
+                    .preset
+                    .clone()
+                    .or_else(|| params.synth.as_ref().map(|s| format!("synth_{}", s.wave)))
+                    .unwrap_or_else(|| "layered".to_string());
+                let target = out.unwrap_or_else(|| PathBuf::from(format!("{label}.wav")));
                 if let Some(parent) = target.parent() {
                     if !parent.as_os_str().is_empty() {
                         std::fs::create_dir_all(parent)?;
@@ -1052,13 +1365,19 @@ fn main() -> Result<()> {
                     println!(
                         "{}",
                         serde_json::to_string_pretty(&serde_json::json!({
-                            "preset": p,
+                            "label": label,
+                            "duration_s": dur_s,
+                            "peak_s": peak_s,
                             "out": target.display().to_string(),
                             "bytes": bytes.len(),
                         }))?
                     );
                 } else {
-                    println!("sfx `{p}` -> {} ({} bytes)", target.display(), bytes.len());
+                    println!(
+                        "sfx `{label}` (dur={dur_s:.3}s, peak={peak_s:.3}s) -> {} ({} bytes)",
+                        target.display(),
+                        bytes.len()
+                    );
                 }
             }
         }
@@ -1117,6 +1436,7 @@ fn main() -> Result<()> {
             json,
         } => {
             let scene = load_scene(&path)?;
+            ensure_previewable(&path, &scene)?;
             let t = eval_cli_time(&at, &scene)?;
             let mut resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
             if mute {
@@ -1171,6 +1491,7 @@ fn main() -> Result<()> {
             json,
         } => {
             let scene = load_scene(&path)?;
+            ensure_previewable(&path, &scene)?;
             let resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
             let mut parsed = Vec::new();
             for part in times.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
@@ -1210,12 +1531,17 @@ fn main() -> Result<()> {
             workers,
             keep_parts,
             alpha,
+            force,
             no_history,
             history,
             json,
         } => {
             let scene = load_scene(&path)?;
             let resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
+            let warnings = ensure_renderable(&path, &scene, force)?;
+            if warnings > 0 && !json {
+                eprintln!("note: `kino check` has {warnings} warning(s) on this scene");
+            }
             let backend = UltrafastBackend::discover();
             let res = backend.render_video(
                 &resolved,
@@ -1248,6 +1574,23 @@ fn main() -> Result<()> {
                     "render -> {} ({} ms, backend={})\n{}",
                     res.output, res.elapsed_ms, res.backend, res.detail
                 );
+            }
+        }
+        Commands::Skill { name, list } => {
+            if list {
+                for (n, uri, title) in mcp::list_skill_entries() {
+                    match title {
+                        Some(t) => println!("{:<34} {} — {}", n, uri, t),
+                        None => println!("{:<34} {}", n, uri),
+                    }
+                }
+            } else {
+                let query = name.as_deref().unwrap_or("kino-craft");
+                let text = mcp::find_skill_text(query)?;
+                print!("{text}");
+                if !text.ends_with('\n') {
+                    println!();
+                }
             }
         }
         Commands::Mcp => {
@@ -1287,5 +1630,36 @@ mod tests {
         assert!(err.contains("@hero"), "{err}");
         let err = eval_cli_time("9", &s).unwrap_err().to_string();
         assert!(err.contains("outside the scene"), "{err}");
+    }
+
+    #[test]
+    fn ensure_previewable_rejects_missing_image_and_missing_font() {
+        let img_scene: Scene = serde_json::from_value(serde_json::json!({
+            "canvas": { "width": 320, "height": 180, "duration": 2.0 },
+            "nodes": [{ "id": "pic", "type": "image", "src": "missing_xyz.png" }]
+        }))
+        .unwrap();
+        let err = ensure_previewable(Path::new("/tmp/test.kino.json"), &img_scene)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("missing_xyz.png"), "{err}");
+
+        let font_scene: Scene = serde_json::from_value(serde_json::json!({
+            "canvas": { "width": 320, "height": 180, "duration": 2.0 },
+            "nodes": [{ "id": "txt", "type": "text", "text": "Hi", "font": "fonts/Missing.ttf" }]
+        }))
+        .unwrap();
+        let err = ensure_previewable(Path::new("/tmp/test.kino.json"), &font_scene)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Missing.ttf"), "{err}");
+    }
+
+    #[test]
+    fn skill_lookup_finds_kino_craft_critic_and_phases() {
+        assert!(mcp::find_skill_text("kino-craft").unwrap().contains("Tool Map"));
+        assert!(mcp::find_skill_text("critic").unwrap().contains("kino-critic"));
+        assert!(mcp::find_skill_text("phases/3-produce").unwrap().contains("Pass 1"));
+        assert!(mcp::find_skill_text("nonexistent").is_err());
     }
 }

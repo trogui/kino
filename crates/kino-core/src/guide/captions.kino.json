@@ -1,0 +1,14 @@
+{
+  "canvas": { "width": 1080, "height": 1920, "fps": 60, "duration": 5, "background": "#12233a" },
+  "mix": { "loudness": -14, "true_peak": -1.5, "music": { "gain_db": -8, "duck": { "under": "sfx", "by": 4 } } },
+  "audio": [
+    { "src": "music.wav", "bus": "music", "in": 0, "fade_in": 0.3, "fade_out": 0.8 },
+    { "sfx": "pop", "bus": "sfx", "in": 1.1 }
+  ],
+  "nodes": [
+    { "id": "loaf", "type": "ellipse", "fill": "#e8a657", "box": { "x": 290, "y": 560, "width": 500, "height": 360 }, "transform": { "scale": [{ "t": 1, "v": 0.6, "ease": "snap_overshoot" }, { "t": 1.5, "v": 1 }] } }
+  ],
+  "hud": [
+    { "id": "words", "type": "captions", "style": "karaoke", "words": [{ "word": "Why", "start": 0.3, "end": 0.6 }, { "word": "bread", "start": 0.6, "end": 1.0 }, { "word": "goes", "start": 1.0, "end": 1.3 }, { "word": "stale", "start": 1.3, "end": 1.9 }], "size": 84, "color": "#ffffff", "highlight": "#ffd23f", "background": "#000000b3", "box": { "x": 90, "y": 1240, "width": 900, "height": 220 } }
+  ]
+}

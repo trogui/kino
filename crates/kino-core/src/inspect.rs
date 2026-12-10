@@ -1,6 +1,6 @@
 use crate::layout::{
-    apply_transform_to_box, compute_layout, strip_text_markup, text_measured_ink_box, LayoutMap,
-    RectBox,
+    apply_ancestor_transforms, apply_transform_to_box, compute_layout, path_ink_box,
+    strip_text_markup, text_measured_ink_box, LayoutMap, RectBox,
 };
 use crate::scene::{ResolvedContent, ResolvedNode, ResolvedScene, ResolvedTransform};
 use serde::{Deserialize, Serialize};
@@ -199,15 +199,23 @@ fn collect_inspected<'a>(
                 t,
             )
         }
+        ResolvedContent::Path { d, stroke, .. } => {
+            let sw = stroke.as_ref().map(|s| s.width).unwrap_or(0.0);
+            let pbox = path_ink_box(layout_box, d, sw).unwrap_or(layout_box);
+            apply_transform_to_box(pbox, node.transform.as_ref(), t)
+        }
         _ => visual_box,
     };
-    for &(anc_tr, anc_rect) in ancestors.iter().rev() {
-        visual_box = apply_parent_transform(visual_box, anc_rect, anc_tr, t);
-        ink_box = apply_parent_transform(ink_box, anc_rect, anc_tr, t);
-    }
+    visual_box = apply_ancestor_transforms(visual_box, ancestors, t);
+    ink_box = apply_ancestor_transforms(ink_box, ancestors, t);
+    let bounds_box = if matches!(node.content, ResolvedContent::Path { .. }) {
+        ink_box
+    } else {
+        visual_box
+    };
     let out_of_bounds =
-        visual_box.width > 0.0 && visual_box.height > 0.0
-            && visual_box.is_out_of_bounds(scene.canvas.width as f64, scene.canvas.height as f64);
+        bounds_box.width > 0.0 && bounds_box.height > 0.0
+            && bounds_box.is_out_of_bounds(scene.canvas.width as f64, scene.canvas.height as f64);
 
     let (kind, text) = match &node.content {
         ResolvedContent::Group { .. } => ("group", None),
@@ -218,6 +226,7 @@ fn collect_inspected<'a>(
         ResolvedContent::Image { .. } => ("image", None),
         ResolvedContent::Video { .. } => ("video", None),
         ResolvedContent::Svg { .. } => ("svg", None),
+        ResolvedContent::Lottie { .. } => ("lottie", None),
         ResolvedContent::Code { .. } => ("code", None),
         ResolvedContent::Captions { .. } => ("captions", None),
         ResolvedContent::Gpu { .. } => ("gpu", None),
@@ -264,47 +273,6 @@ fn collect_inspected<'a>(
                 out,
             );
         }
-    }
-}
-
-fn apply_parent_transform(rect: RectBox, parent_rect: RectBox, tr: &ResolvedTransform, t: f64) -> RectBox {
-    let [dx, dy] = tr.translate.as_ref().map(|a| a.eval(t)).unwrap_or([0.0, 0.0]);
-    let [sx, sy] = tr.scale.as_ref().map(|a| a.eval(t)).unwrap_or([1.0, 1.0]);
-    let rot_rad = tr.rotation.as_ref().map(|a| a.eval(t)).unwrap_or(0.0).to_radians();
-    let skew_tan = tr
-        .skew
-        .as_ref()
-        .map(|a| a.eval(t).to_radians().tan())
-        .unwrap_or(0.0);
-    let ax = parent_rect.x + parent_rect.width * tr.anchor[0];
-    let ay = parent_rect.y + parent_rect.height * tr.anchor[1];
-    let (cos, sin) = (rot_rad.cos(), rot_rad.sin());
-    let corners = [
-        [rect.x, rect.y],
-        [rect.right(), rect.y],
-        [rect.right(), rect.bottom()],
-        [rect.x, rect.bottom()],
-    ];
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    for [cx, cy] in corners {
-        let lx0 = (cx - ax) * sx;
-        let ly = (cy - ay) * sy;
-        let lx = lx0 + ly * skew_tan;
-        let rx = lx * cos - ly * sin + ax + dx;
-        let ry = lx * sin + ly * cos + ay + dy;
-        min_x = min_x.min(rx);
-        min_y = min_y.min(ry);
-        max_x = max_x.max(rx);
-        max_y = max_y.max(ry);
-    }
-    RectBox {
-        x: min_x,
-        y: min_y,
-        width: (max_x - min_x).max(0.0),
-        height: (max_y - min_y).max(0.0),
     }
 }
 

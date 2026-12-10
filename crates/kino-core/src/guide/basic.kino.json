@@ -1,0 +1,31 @@
+{
+  "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 6, "background": "#f4efe6" },
+  "vars": { "ink": "#1d2a26", "accent": "#d9480f" },
+  "markers": { "bars": 0.8, "note": "@bars + 2s" },
+  "defs": {
+    "bar": {
+      "type": "group",
+      "box": { "width": 300, "height": 560 },
+      "layout": { "direction": "column", "justify": "end", "align": "center", "gap": 16 },
+      "children": [
+        { "type": "text", "number": [{ "t": "@in", "v": 0, "ease": "out_cubic" }, { "t": "@in + 1s", "v": "{{item.value}}" }], "suffix": "M", "decimals": 1, "font": "ultrafast:mono", "size": 56, "color": "{{ink}}", "transform": { "translate": [{ "t": "@in", "v": [0, "{{item.height}}"], "ease": "out_cubic" }, { "t": "@in + 1s", "v": [0, 0] }] } },
+        { "type": "rect", "fill": "{{item.color}}", "box": { "width": 220, "height": "{{item.height}}" }, "transform": { "anchor": [0.5, 1], "scale": [{ "t": "@in", "v": [1, 0], "ease": "out_cubic" }, { "t": "@in + 1s", "v": [1, 1] }] } },
+        { "type": "text", "text": "{{item.year}}", "size": 36, "color": "{{ink}}" }
+      ]
+    }
+  },
+  "nodes": [
+    { "id": "title", "type": "text", "text": "Bike trips grew every year", "font": "ultrafast:sans", "size": 88, "weight": 700, "color": "{{ink}}", "box": { "x": 120, "y": 90 }, "opacity": [{ "t": 0, "v": 0, "ease": "out_cubic" }, { "t": 0.5, "v": 1 }] },
+    { "id": "chart", "type": "group", "box": { "x": 120, "y": 300, "width": 1200, "height": 560 }, "layout": { "direction": "row", "gap": 60, "align": "end" }, "children": [
+      { "id": "col", "type": "repeat", "def": "bar", "in": "@bars", "stagger": 0.35, "items": [
+        { "year": "2023", "value": 1.9, "height": 150, "color": "{{ink}}" },
+        { "year": "2024", "value": 3.4, "height": 270, "color": "{{ink}}" },
+        { "year": "2025", "value": 5.1, "height": 400, "color": "{{accent}}" }
+      ] }
+    ] },
+    { "id": "note", "type": "group", "in": "@note", "box": { "x": 120, "y": 920 }, "layout": { "padding": [16, 32], "align": "center", "justify": "center" }, "fill": "{{accent}}", "radius": 40, "children": [
+      { "type": "text", "text": "2.7x in two years", "size": 40, "weight": 600, "color": "#ffffff" }
+    ] }
+  ],
+  "audio": [{ "sfx": "pop", "in": "@note" }]
+}

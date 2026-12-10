@@ -1,0 +1,18 @@
+{
+  "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 7, "background": "#10312e" },
+  "events_file": "captures/events.json",
+  "mix": { "loudness": -14, "true_peak": -1.5 },
+  "shots": [
+    { "id": "intro", "duration": 2, "nodes": [
+      { "id": "hook", "type": "text", "text": "One field. One click.", "font": "ultrafast:display", "size": 150, "weight": 600, "color": "#ecfdf5", "align": "center", "box": { "x": 160, "y": 440, "width": 1600 } }
+    ] },
+    { "id": "app", "duration": 5, "transition": { "kind": "push", "duration": 0.5, "sfx": "whoosh_soft" },
+      "camera": { "follow": { "pointer": "cursor", "zoom": 1, "click_zoom": 1.3 } },
+      "nodes": [
+        { "id": "window", "type": "window_frame", "title": "Tasks", "box": { "x": 320, "y": 142, "width": 1280, "height": 758 }, "children": [
+          { "id": "footage", "type": "video", "src": "captures/add.mp4", "box": { "width": 1280, "height": 720 } }
+        ] },
+        { "id": "cursor", "type": "pointer", "events": "add", "click_sfx": "click", "key_sfx": "key_tap" }
+      ] }
+  ]
+}

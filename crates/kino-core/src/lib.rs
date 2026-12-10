@@ -1,10 +1,13 @@
 pub mod backend;
+pub mod captions;
 pub mod check;
 pub mod curve;
 pub mod diff;
 pub mod expand;
 pub mod fingerprint;
 pub mod fmt;
+mod font_metrics;
+mod schema_guide;
 pub(crate) mod geometry_check;
 pub mod inspect;
 pub mod layout;
@@ -41,7 +44,14 @@ pub use scene::{
     ResolvedCues, ResolvedNode, ResolvedScene, ResolvedShot, Scene, SceneMeta, ShotSpec,
     ShotTransition, SparkMeta, TransitionKind, TreatmentMeta,
 };
-pub use sfx::{canonical_sfx_name, is_valid_sfx, materialize_sfx_wav, synthesize_sfx_wav, SFX_PRESETS};
+pub use sfx::{
+    canonical_sfx_name, is_atmosphere_preset, is_valid_material, is_valid_sfx,
+    materialize_sfx_params_wav, materialize_sfx_wav, parse_note_hz, sfx_catalog_by_category,
+    sfx_catalog_info, sfx_params_duration_and_peak, sfx_params_slug, sfx_peak_seconds,
+    sfx_seconds, synthesize_sfx_params_wav, synthesize_sfx_wav, validate_sfx_params,
+    SfxCategoryInfo, SfxParams, SfxPresetInfo, SfxSpec, SynthSpec, SFX_MATERIALS, SFX_PRESETS,
+    SYNTH_FILTERS, SYNTH_WAVES,
+};
 pub use slop::{analyze_slop, SlopReport};
 pub use spark::{
     catalog as spark_catalog, generate_spark, generate_spark_with_options, SparkConstraint,
@@ -575,9 +585,9 @@ mod tests {
     }
 
     #[test]
-    fn spark_v2_has_36_hex_free_constraints_and_respects_budget_and_history() {
+    fn spark_v2_has_42_hex_free_constraints_and_respects_budget_and_history() {
         let cat = spark_catalog();
-        assert_eq!(cat.len(), 36);
+        assert_eq!(cat.len(), 42);
         for c in &cat {
             let combined = format!("{} {}", c.title, c.rule);
             assert!(
@@ -591,7 +601,8 @@ mod tests {
         for c in &cat {
             axes.insert(c.axis.as_str());
         }
-        assert_eq!(axes.len(), 6);
+        assert_eq!(axes.len(), 7);
+        assert!(axes.contains("sound"));
 
         let a = generate_spark_with_options(&SparkOptions {
             seed: 42,
@@ -1546,5 +1557,775 @@ mod tests {
         let s2 = &resolved.shots[1];
         let t2 = s2.nodes.iter().find(|n| n.id == "t2").unwrap();
         assert!((t2.time_out - 3.0).abs() < 1e-6, "got {}", t2.time_out);
+    }
+
+    fn wav_stereo_samples(wav: &[u8]) -> (u16, u32, Vec<f32>, Vec<f32>) {
+        assert!(wav.len() > 44);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        let channels = u16::from_le_bytes([wav[22], wav[23]]);
+        let sample_rate = u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]);
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        let data = &wav[44..];
+        if channels == 2 {
+            for frame in data.chunks_exact(4) {
+                let l = i16::from_le_bytes([frame[0], frame[1]]) as f32 / 32768.0;
+                let r = i16::from_le_bytes([frame[2], frame[3]]) as f32 / 32768.0;
+                left.push(l);
+                right.push(r);
+            }
+        }
+        (channels, sample_rate, left, right)
+    }
+
+    fn rms(samples: &[f32]) -> f32 {
+        if samples.is_empty() {
+            return 0.0;
+        }
+        let sum: f32 = samples.iter().map(|s| s * s).sum();
+        (sum / samples.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn sfx_engine_all_56_presets_are_distinct_stereo_and_sculptable() {
+        let info = sfx_catalog_info();
+        assert_eq!(info.len(), 56);
+        let categories: std::collections::HashSet<&str> =
+            info.iter().map(|i| i.category).collect();
+        assert_eq!(categories.len(), 6);
+
+        for entry in &info {
+            assert!(entry.duration_s > 0.0, "zero duration for {}", entry.name);
+            assert!(
+                entry.peak_s >= 0.0 && entry.peak_s <= entry.duration_s + 1e-3,
+                "invalid peak for {}: {} vs {}",
+                entry.name,
+                entry.peak_s,
+                entry.duration_s
+            );
+            let wav = synthesize_sfx_wav(entry.name).expect(entry.name);
+            let (ch, sr, l, r) = wav_stereo_samples(&wav);
+            assert_eq!(ch, 2, "expected stereo for {}", entry.name);
+            assert_eq!(sr, 48_000);
+            assert!(
+                rms(&l) > 1e-4 || rms(&r) > 1e-4,
+                "silent preset {}",
+                entry.name
+            );
+        }
+
+        let boom = synthesize_sfx_wav("boom").unwrap();
+        let sub_hit = synthesize_sfx_wav("sub_hit").unwrap();
+        assert_ne!(boom, sub_hit);
+
+        let left_wav = synthesize_sfx_params_wav(&SfxParams {
+            preset: Some("wood_tap".to_string()),
+            pan: Some(-1.0),
+            seed: Some(7),
+            ..Default::default()
+        })
+        .unwrap();
+        let (_, _, ll, lr) = wav_stereo_samples(&left_wav);
+        assert!(rms(&ll) > rms(&lr) * 3.0);
+
+        let right_wav = synthesize_sfx_params_wav(&SfxParams {
+            preset: Some("wood_tap".to_string()),
+            pan: Some(1.0),
+            seed: Some(7),
+            ..Default::default()
+        })
+        .unwrap();
+        let (_, _, rl, rr) = wav_stereo_samples(&right_wav);
+        assert!(rms(&rr) > rms(&rl) * 3.0);
+
+        let sweep_wav = synthesize_sfx_params_wav(&SfxParams {
+            preset: Some("whoosh_soft".to_string()),
+            pan: Some(-1.0),
+            pan_to: Some(1.0),
+            duration: Some(0.6),
+            seed: Some(11),
+            ..Default::default()
+        })
+        .unwrap();
+        let (_, _, sl, sr_s) = wav_stereo_samples(&sweep_wav);
+        let mid = sl.len() / 2;
+        assert!(rms(&sl[..mid]) > rms(&sr_s[..mid]));
+        assert!(rms(&sr_s[mid..]) > rms(&sl[mid..]));
+
+        let dry = synthesize_sfx_params_wav(&SfxParams {
+            preset: Some("wood_tap".to_string()),
+            seed: Some(3),
+            ..Default::default()
+        })
+        .unwrap();
+        let wet = synthesize_sfx_params_wav(&SfxParams {
+            preset: Some("wood_tap".to_string()),
+            space: Some(0.75),
+            seed: Some(3),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(wet.len() > dry.len());
+
+        let glass = synthesize_sfx_params_wav(&SfxParams {
+            preset: Some("wood_tap".to_string()),
+            material: Some("glass".to_string()),
+            seed: Some(3),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_ne!(dry, glass);
+
+        let chord_wav = synthesize_sfx_params_wav(&SfxParams {
+            preset: Some("pluck".to_string()),
+            chord: vec!["C4".to_string(), "E4".to_string(), "G4".to_string()],
+            strum: Some(0.05),
+            space: Some(0.3),
+            seed: Some(5),
+            ..Default::default()
+        })
+        .unwrap();
+        let (_, _, cl, cr) = wav_stereo_samples(&chord_wav);
+        assert!(rms(&cl) > 1e-3 && rms(&cr) > 1e-3);
+
+        let fm_wav = synthesize_sfx_params_wav(&SfxParams {
+            synth: Some(SynthSpec {
+                wave: "fm".to_string(),
+                note: Some("D4".to_string()),
+                note_to: Some("A4".to_string()),
+                mod_ratio: Some(2.5),
+                mod_index: Some(4.0),
+                filter: Some("lowpass".to_string()),
+                cutoff: Some(3200.0),
+                cutoff_to: Some(900.0),
+                q: Some(1.6),
+                attack: Some(0.01),
+                decay: Some(0.18),
+                sustain: Some(0.25),
+                release: Some(0.22),
+                duration: Some(0.45),
+                ..Default::default()
+            }),
+            space: Some(0.25),
+            ..Default::default()
+        })
+        .unwrap();
+        let (_, _, fl, fr) = wav_stereo_samples(&fm_wav);
+        assert!(rms(&fl) > 1e-3 && rms(&fr) > 1e-3);
+
+        let layered = synthesize_sfx_params_wav(&SfxParams {
+            layers: vec![
+                SfxParams {
+                    preset: Some("wood_tap".to_string()),
+                    delay: Some(0.0),
+                    pan: Some(-0.2),
+                    ..Default::default()
+                },
+                SfxParams {
+                    preset: Some("sub_hit".to_string()),
+                    delay: Some(0.015),
+                    gain: Some(0.6),
+                    brightness: Some(0.15),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+        let (_, _, lyl, lyr) = wav_stereo_samples(&layered);
+        assert!(rms(&lyl) > 1e-3 && rms(&lyr) > 1e-3);
+    }
+
+    #[test]
+    fn audio_peak_at_atmosphere_auto_duration_auto_vary_and_s3_slop() {
+        let raw = r##"{
+          "canvas": { "width": 1280, "height": 720, "fps": 60, "duration": 5.0 },
+          "markers": { "climax": 2.5 },
+          "nodes": [
+            { "id": "t", "type": "text", "text": "Craft", "size": 72, "box": { "x": 120, "y": 240 } }
+          ],
+          "audio": [
+            { "id": "bed", "sfx": "ocean", "in": 0.4, "out": 4.4, "gain_db": -16, "bus": "sfx" },
+            { "id": "swell", "sfx": "reverse_swell", "peak_at": "@climax", "duration": 1.2, "bus": "sfx" },
+            { "id": "tap1", "sfx": "wood_tap", "in": 0.8, "bus": "sfx" },
+            { "id": "tap2", "sfx": "wood_tap", "in": 1.2, "bus": "sfx" },
+            { "id": "tap_locked1", "sfx": "ceramic_tap", "in": 1.6, "vary": 0.0, "bus": "sfx" },
+            { "id": "tap_locked2", "sfx": "ceramic_tap", "in": 1.9, "vary": 0.0, "bus": "sfx" }
+          ]
+        }"##;
+        let scene = parse_scene(raw).unwrap();
+        let resolved = resolve_scene(&scene).unwrap();
+        let check = check_scene(&scene);
+        assert!(check.ok, "unexpected errors: {:?}", check.diagnostics);
+
+        let bed = resolved.audio.iter().find(|a| a.id == "bed").unwrap();
+        let bed_dur = bed.sfx_params.as_ref().unwrap().duration.unwrap();
+        assert!((bed_dur - 4.0).abs() < 1e-3, "got {bed_dur}");
+
+        let swell = resolved.audio.iter().find(|a| a.id == "swell").unwrap();
+        let (_, peak_s) = sfx_params_duration_and_peak(swell.sfx_params.as_ref().unwrap());
+        assert!(
+            (swell.time_in + peak_s - 2.5).abs() < 0.02,
+            "expected peak at 2.5, got {}",
+            swell.time_in + peak_s
+        );
+
+        let tap1 = resolved.audio.iter().find(|a| a.id == "tap1").unwrap();
+        let tap2 = resolved.audio.iter().find(|a| a.id == "tap2").unwrap();
+        assert_ne!(
+            sfx_params_slug(tap1.sfx_params.as_ref().unwrap()),
+            sfx_params_slug(tap2.sfx_params.as_ref().unwrap())
+        );
+
+        let lock1 = resolved.audio.iter().find(|a| a.id == "tap_locked1").unwrap();
+        let lock2 = resolved.audio.iter().find(|a| a.id == "tap_locked2").unwrap();
+        assert_eq!(
+            sfx_params_slug(lock1.sfx_params.as_ref().unwrap()),
+            sfx_params_slug(lock2.sfx_params.as_ref().unwrap())
+        );
+
+        let clean_slop = analyze_slop(&resolved);
+        assert!(
+            !clean_slop.findings.iter().any(|s| s.code == "S3"),
+            "material foley should not trigger S3: {:?}",
+            clean_slop.findings
+        );
+
+        let cliche_raw = r##"{
+          "canvas": { "width": 1280, "height": 720, "fps": 60, "duration": 4.0 },
+          "nodes": [
+            { "id": "t", "type": "text", "text": "Launch", "size": 72, "box": { "x": 120, "y": 240 } }
+          ],
+          "audio": [
+            { "id": "a1", "sfx": "riser", "in": 0.5, "bus": "sfx" },
+            { "id": "a2", "sfx": "boom", "in": 1.6, "bus": "sfx" },
+            { "id": "a3", "sfx": "chime", "in": 2.4, "bus": "sfx" }
+          ]
+        }"##;
+        let cliche_resolved = resolve_scene(&parse_scene(cliche_raw).unwrap()).unwrap();
+        let cliche_slop = analyze_slop(&cliche_resolved);
+        assert!(
+            cliche_slop.findings.iter().any(|s| s.code == "S3"),
+            "default riser+boom+chime kit must trigger S3"
+        );
+    }
+
+    #[test]
+    fn unlocked_visual_freedom_parses_validates_and_resolves_cleanly() {
+        let raw = r##"{
+          "meta": {
+            "treatment": {
+              "subject": "Studio kinetic craft",
+              "tension": "Static -> alive",
+              "verb": "Star morphs to ribbon",
+              "arc": "2 | 9 | 2",
+              "staging": "clean negative space",
+              "material": "warm paper + ink",
+              "sound": "wood taps over quiet room tone",
+              "risk": "textured morphing star over italic outline type"
+            }
+          },
+          "canvas": { "width": 1280, "height": 720, "fps": 60, "duration": 3.0, "background": "#F4F0E8" },
+          "markers": { "mid": 1.5 },
+          "nodes": [
+            {
+              "id": "star_morph",
+              "type": "path",
+              "kind": "star",
+              "sides": 5,
+              "radius": 110,
+              "inner_radius": 52,
+              "to": "M 0 -100 C 80 -100 100 -40 100 0 C 100 80 40 100 0 100 C -80 100 -100 40 -100 0 C -100 -80 -40 -100 0 -100 Z",
+              "morph": [{ "t": 0.0, "v": 0.0 }, { "t": 1.5, "v": 1.0, "ease": "snappy" }],
+              "fill": {
+                "kind": "linear",
+                "angle": 45,
+                "space": "linear",
+                "steps": 6,
+                "stops": [{ "at": 0.0, "color": "#1F3A52" }, { "at": 1.0, "color": "#C9522B" }]
+              },
+              "stroke": { "color": "#141414", "width": 4 },
+              "dash": [14, 8],
+              "dash_offset": [{ "t": 0.0, "v": 0.0 }, { "t": 2.0, "v": 60.0 }],
+              "rough": [2.0, 12.0],
+              "boil": 6,
+              "texture": "hatch",
+              "texture_amount": 0.4,
+              "texture_scale": 8,
+              "blend": "color_dodge",
+              "box": { "x": 140, "y": 120, "width": 260, "height": 260 },
+              "effects": [
+                { "type": "stroke_outline", "width": 3, "color": "#141414" },
+                { "type": "repeater", "count": 3, "dx": 28, "dy": 10, "fade": 0.8 },
+                { "type": "tint", "dark": "#141414", "light": "#C9522B" },
+                { "type": "levels", "gamma": 1.05 },
+                { "type": "wave", "amplitude": 4, "wavelength": 90 },
+                { "type": "twirl", "angle": 30, "radius": 180 },
+                { "type": "dot_matrix", "cell": 8 },
+                { "type": "light_leak", "intensity": 0.2, "speed": 1.2 },
+                { "type": "lens_flare", "x": 0.3, "y": 0.3, "intensity": 0.2 },
+                { "type": "grade", "look": 1, "amount": 0.5 },
+                { "type": "chroma_key", "color": "#00FF00", "tolerance": 0.2 },
+                { "type": "invert", "amount": 0.0 },
+                { "type": "threshold", "level": 0.5, "softness": 0.1 }
+              ]
+            },
+            {
+              "id": "headline",
+              "type": "text",
+              "text": "Kinetic *Freedom*",
+              "font": "ultrafast:display",
+              "style": "italic",
+              "size": 76,
+              "color": "#141414",
+              "stroke": { "color": "#C9522B", "width": 2.0 },
+              "features": "liga,kern",
+              "axes": { "wght": [{ "t": 0.0, "v": 400.0 }, { "t": 1.5, "v": 800.0 }] },
+              "em_draw": [{ "t": 0.5, "v": 0.0 }, { "t": 1.4, "v": 1.0 }],
+              "em_underline": 4.0,
+              "em_underline_color": "#C9522B",
+              "glyphs": { "scale": 0.7, "offset": [0, 16], "stagger": 0.03 },
+              "blend": "luminosity",
+              "box": { "x": 460, "y": 160, "width": 700, "height": 140 }
+            },
+            {
+              "id": "frame",
+              "type": "window_frame",
+              "chrome": "macos_mono",
+              "title": "studio.kino",
+              "title_font": "ultrafast:mono",
+              "separator_color": "#D4CFC4",
+              "dot_colors": ["#444444", "#777777", "#AAAAAA"],
+              "box": { "x": 460, "y": 330, "width": 520, "height": 300 },
+              "children": [
+                {
+                  "id": "anim_badge",
+                  "type": "lottie",
+                  "src": "assets/badge.json",
+                  "loop": true,
+                  "box": { "x": 20, "y": 20, "width": 120, "height": 120 }
+                }
+              ]
+            },
+            {
+              "id": "cursor",
+              "type": "pointer",
+              "style": "hand",
+              "size": 30,
+              "fill": "#141414",
+              "stroke": "#F4F0E8",
+              "shadow": false,
+              "click_ring_color": "#C9522B",
+              "click_ring_radius": 38,
+              "click_sfx": { "preset": "wood_tap", "pitch": 3.0, "space": 0.2 },
+              "position": [{ "t": 0.0, "v": [520.0, 420.0] }, { "t": 1.0, "v": [640.0, 480.0] }],
+              "clicks": [{ "t": 1.0 }]
+            }
+          ]
+        }"##;
+        let scene = parse_scene(raw).unwrap();
+        assert!(
+            scene.unknown_fields.is_empty(),
+            "unexpected unknown fields: {:?}",
+            scene.unknown_fields
+        );
+        let resolved = resolve_scene(&scene).unwrap();
+        assert_eq!(
+            resolved
+                .meta
+                .as_ref()
+                .and_then(|m| m.treatment.as_ref())
+                .and_then(|t| t.sound.as_deref()),
+            Some("wood taps over quiet room tone")
+        );
+        assert!(resolved.audio.iter().any(|a| a.sfx_params.is_some()));
+    }
+
+    fn parse_error(node: &str) -> String {
+        parse_scene(&format!(
+            r##"{{ "canvas": {{ "width": 1920, "height": 1080, "duration": 2 }}, "nodes": [{node}] }}"##
+        ))
+        .expect_err("scene should be rejected")
+        .to_string()
+    }
+
+    #[test]
+    fn silent_fallback_values_are_rejected_with_a_location() {
+        let cases = [
+            (r##"{ "type": "text", "text": "a", "font": "ultrafast:monoo" }"##, "/nodes/0/font", "ultrafast:mono"),
+            (r##"{ "type": "text", "text": "a", "size": "150px" }"##, "/nodes/0/size", "150"),
+            (r##"{ "type": "text", "text": "a", "color": "greenish" }"##, "/nodes/0/color", "#rrggbb"),
+            (r##"{ "type": "pointer", "style": "laser" }"##, "/nodes/0/style", "arrow, dot"),
+            (r##"{ "type": "window_frame", "chrome": "windows95" }"##, "/nodes/0/chrome", "windows"),
+            (r##"{ "type": "captions", "words": "0 1 hi", "style": "karaokee" }"##, "/nodes/0/style", "karaoke"),
+        ];
+        for (node, pointer, hint) in cases {
+            let msg = parse_error(node);
+            assert!(msg.contains(pointer) && msg.contains(hint), "{node}: {msg}");
+        }
+    }
+
+    fn check_codes(raw: &str) -> Vec<String> {
+        check_scene(&parse_scene(raw).unwrap())
+            .diagnostics
+            .into_iter()
+            .map(|d| d.code)
+            .collect()
+    }
+
+    #[test]
+    fn ease_on_the_last_key_warns_only_when_it_is_lost() {
+        let scene = |first: &str, last: &str| {
+            format!(
+                r##"{{ "canvas": {{ "width": 1920, "height": 1080, "duration": 2 }}, "nodes": [
+                {{ "type": "rect", "fill": "#ffffff", "box": {{ "x": 0, "y": 0, "width": 100, "height": 100 }},
+                   "opacity": [{{ "t": 0, "v": 0{first} }}, {{ "t": 1, "v": 1{last} }}] }}] }}"##
+            )
+        };
+        let ease = r#", "ease": "out_cubic""#;
+        let has = |raw: String| check_codes(&raw).contains(&"ease_on_last_key".to_string());
+        assert!(has(scene("", ease)));
+        assert!(!has(scene(ease, "")));
+        assert!(!has(scene(ease, ease)));
+        assert!(!has(scene("", "")));
+    }
+
+    #[test]
+    fn captions_over_footage_need_a_background() {
+        let scene = |bg: &str| {
+            format!(
+                r##"{{ "canvas": {{ "width": 1920, "height": 1080, "duration": 2 }}, "nodes": [
+                {{ "type": "video", "src": "a.mp4", "box": {{ "width": 1920, "height": 1080 }} }},
+                {{ "type": "captions", "words": "0 1 hi"{bg}, "box": {{ "x": 100, "y": 900, "width": 800, "height": 90 }} }}] }}"##
+            )
+        };
+        let code = "caption_over_footage".to_string();
+        assert!(check_codes(&scene("")).contains(&code));
+        assert!(!check_codes(&scene(r##", "background": "#000000b3""##)).contains(&code));
+    }
+
+    #[test]
+    fn unknown_events_clip_points_at_the_pointer_node() {
+        let raw = r##"{ "canvas": { "width": 1920, "height": 1080, "duration": 2 },
+            "events": { "add": { "waypoints": [], "clicks": [] } },
+            "shots": [{ "duration": 2, "camera": { "follow": { "pointer": "cur" } },
+                "nodes": [{ "type": "rect" }, { "id": "cur", "type": "pointer", "events": "ad" }] }] }"##;
+        let report = check_scene(&parse_scene(raw).unwrap());
+        let d = &report.diagnostics[0];
+        assert_eq!(d.json_pointer, "/shots/0/nodes/1/events");
+        assert!(d.fix_hint.as_deref().unwrap().contains("add"));
+    }
+
+    #[test]
+    fn guide_scenes_pass_their_own_check() {
+        for topic in ["example", "example:demo", "example:captions"] {
+            let guide = scene_schema_topic(Some(topic)).unwrap();
+            let mut scene = guide["scene"].clone();
+            if topic == "example:demo" {
+                scene.as_object_mut().unwrap().remove("events_file");
+                scene["events"] = serde_json::json!({ "add": { "video": "add.mp4", "viewport": [1280, 720],
+                    "waypoints": [{ "t": 0, "pos": [640, 360] }], "clicks": [{ "t": 1, "pos": [640, 360] }] } });
+            }
+            let parsed = parse_scene(&scene.to_string()).unwrap();
+            let report = check_scene(&parsed);
+            assert!(report.ok && report.warnings == 0, "{topic}: {:?}", report.diagnostics);
+        }
+    }
+
+    #[test]
+    fn schema_topics_define_every_type_they_mention() {
+        let all = scene_schema().unwrap();
+        let defs = all["definitions"].as_object().unwrap();
+        for topic in ["text", "group", "pointer", "captions", "window_frame", "path", "video"] {
+            let out = scene_schema_topic(Some(topic)).unwrap();
+            for label in out["fields"].as_object().unwrap().values() {
+                let label = label.as_str().unwrap();
+                for name in defs.keys().filter(|d| label.split([' ', '[', ']', ',']).any(|w| w == d.as_str())) {
+                    assert!(out["types"].get(name).is_some(), "{topic}: `{name}` is not defined");
+                }
+            }
+        }
+        assert!(scene_schema_topic(Some("index")).unwrap()["notation"]["keys"].as_str().unwrap().contains("STARTS"));
+    }
+
+    fn pointer_start(nodes: &str) -> [f64; 2] {
+        let raw = format!(
+            r##"{{ "canvas": {{ "width": 1920, "height": 1080, "duration": 2 }},
+            "events": {{ "a": {{ "video": "a.mp4", "viewport": [1280, 720], "boxes": {{ "btn": [640, 360, 100, 40] }},
+                "waypoints": [{{ "t": 0, "pos": [640, 360] }}], "clicks": [] }} }},
+            "camera": {{ "frame": [{{ "t": 0, "target": "btn", "padding": 200 }}] }}, "nodes": [{nodes}] }}"##
+        );
+        let scene = resolve_scene(&parse_scene(&raw).unwrap()).unwrap();
+        let pan = scene.camera.as_ref().unwrap().pan.as_ref().unwrap().eval(0.0);
+        assert!((pan[0] - 50.0).abs() < 0.5 && (pan[1] - 20.0).abs() < 0.5, "target ignores the window: {pan:?}");
+        fn find(nodes: &[ResolvedNode]) -> Option<[f64; 2]> {
+            nodes.iter().find_map(|n| {
+                if n.id == "cur_glyph" {
+                    let tr = n.transform.as_ref()?.translate.as_ref()?;
+                    return Some(tr.eval(0.0));
+                }
+                match &n.content {
+                    ResolvedContent::Group { children, .. } => find(children),
+                    _ => None,
+                }
+            })
+        }
+        find(&scene.nodes).expect("pointer has a position")
+    }
+
+    #[test]
+    fn captured_cursor_and_targets_follow_the_window() {
+        let window = |inner: &str| {
+            format!(
+                r##"{{ "type": "window_frame", "box": {{ "x": 320, "y": 142, "width": 1280, "height": 758 }}, "children": [
+                {{ "type": "video", "src": "a.mp4", "box": {{ "width": 1280, "height": 720 }} }}{inner}] }}"##
+            )
+        };
+        let cursor = r##", { "id": "cur", "type": "pointer", "events": "a" }"##;
+        let outside = pointer_start(&format!("{}{cursor}", window("")));
+        let inside = pointer_start(&window(cursor));
+        assert!((outside[0] - 960.0).abs() < 1.0 && (outside[1] - 540.0).abs() < 1.0, "{outside:?}");
+        assert!((inside[0] - 640.0).abs() < 1.0 && (inside[1] - 360.0).abs() < 1.0, "{inside:?}");
+    }
+
+    #[test]
+    fn caption_words_accept_an_array() {
+        let raw = r##"{ "canvas": { "width": 1080, "height": 1920, "duration": 2 }, "nodes": [
+            { "type": "captions", "words": [{ "word": "Why", "start": 0.3, "end": 0.6 }] }] }"##;
+        assert!(check_scene(&parse_scene(raw).unwrap()).ok);
+        assert!(parse_error(r##"{ "type": "captions", "words": [{ "word": "Why" }] }"##).contains("/words/0"));
+    }
+
+    #[test]
+    fn short_overlaps_in_long_scenes_are_found_and_crossfades_are_not() {
+        let scene = |fade_out: f64| {
+            format!(
+                r##"{{ "canvas": {{ "width": 1080, "height": 1920, "duration": 12 }}, "nodes": [
+                {{ "id": "a", "type": "text", "text": "starch", "box": {{ "x": 140, "y": 1100 }}, "out": {fade_out} }},
+                {{ "id": "b", "type": "text", "number": 4, "suffix": " C", "in": 3, "box": {{ "x": 140, "y": 1090 }} }}] }}"##
+            )
+        };
+        let code = "text_overlap".to_string();
+        assert!(check_codes(&scene(3.5)).contains(&code));
+        assert!(!check_codes(&scene(3.1)).contains(&code));
+    }
+
+    #[test]
+    fn lingering_caption_pages_warn_about_the_next_captions_node() {
+        let scene = |linger: &str| {
+            format!(
+                r##"{{ "canvas": {{ "width": 1080, "height": 1920, "duration": 6 }}, "nodes": [
+                {{ "id": "a", "type": "captions", "words": "0.2 2 one"{linger}, "box": {{ "x": 90, "y": 1400, "width": 900, "height": 200 }} }},
+                {{ "id": "b", "type": "captions", "words": "2.1 4 two", "box": {{ "x": 90, "y": 1400, "width": 900, "height": 200 }} }}] }}"##
+            )
+        };
+        let code = "text_overlap".to_string();
+        assert!(check_codes(&scene("")).contains(&code));
+        assert!(!check_codes(&scene(r#", "linger": 0"#)).contains(&code));
+    }
+
+    #[test]
+    fn translucent_fills_are_blended_before_the_contrast_check() {
+        let raw = r##"{ "canvas": { "width": 1920, "height": 1080, "duration": 4, "background": "#ffffff" }, "nodes": [
+            { "type": "group", "fill": "#1f6feb33", "box": { "x": 100, "y": 100 }, "layout": { "padding": 20 },
+              "children": [{ "type": "text", "text": "Beta", "color": "#1f6feb" }] }] }"##;
+        assert!(!check_codes(raw).contains(&"low_contrast".to_string()));
+    }
+
+    #[test]
+    fn missing_font_file_is_reported_as_missing_asset_at_font_pointer() {
+        let raw = r##"{ "canvas": { "width": 1000, "height": 500, "duration": 2, "background": "#ffffff" }, "nodes": [
+            { "id": "t", "type": "text", "text": "Hello", "font": "fonts/Missing.ttf", "size": 60, "color": "#000000", "box": { "x": 100, "y": 100 } }] }"##;
+        let scene = parse_scene(raw).unwrap();
+        let report = check_scene_for_path(&scene, false, None, Some(std::path::Path::new("/tmp/scene.kino.json")));
+        assert!(!report.ok);
+        let d = report.diagnostics.iter().find(|d| d.code == "missing_asset").unwrap();
+        assert_eq!(d.json_pointer, "/nodes/0/font");
+        assert_eq!(d.node_id.as_deref(), Some("t"));
+    }
+
+    #[test]
+    fn text_out_of_bounds_respects_parent_group_transform() {
+        let inside = r##"{ "canvas": { "width": 400, "height": 400, "duration": 2 }, "nodes": [
+            { "id": "g", "type": "group", "transform": { "translate": [200, 200] }, "children": [
+                { "id": "lbl", "type": "text", "text": "Hi", "size": 24, "color": "#ffffff", "box": { "x": -20, "y": -10, "width": 60, "height": 30 } }] }] }"##;
+        assert!(!check_codes(inside).contains(&"out_of_bounds".to_string()));
+        let outside = r##"{ "canvas": { "width": 400, "height": 400, "duration": 2 }, "nodes": [
+            { "id": "g", "type": "group", "transform": { "translate": [420, 0] }, "children": [
+                { "id": "lbl", "type": "text", "text": "Hi", "size": 24, "color": "#ffffff", "box": { "x": 20, "y": 20, "width": 60, "height": 30 } }] }] }"##;
+        assert!(check_codes(outside).contains(&"out_of_bounds".to_string()));
+    }
+
+    #[test]
+    fn text_clipped_warns_when_clip_group_cuts_text_but_not_slide_reveals() {
+        let cut = r##"{ "canvas": { "width": 1080, "height": 1920, "duration": 4 }, "nodes": [
+            { "id": "line", "type": "group", "clip": true, "box": { "x": 80, "y": 400, "width": 600, "height": 260 },
+              "children": [{ "id": "big", "type": "text", "text": "Dragons", "font": "ultrafast:display", "size": 290, "weight": 800, "color": "#ffffff", "box": { "x": 0, "y": 0, "width": 600, "height": 260 } }] }] }"##;
+        assert!(check_codes(cut).contains(&"text_clipped".to_string()));
+
+        let reveal = r##"{ "canvas": { "width": 1080, "height": 1920, "duration": 4 }, "nodes": [
+            { "id": "line", "type": "group", "clip": true, "box": { "x": 80, "y": 400, "width": 980, "height": 260 },
+              "children": [{ "id": "ok", "type": "text", "text": "Dragons", "font": "ultrafast:display", "size": 160, "weight": 800, "color": "#ffffff", "box": { "x": 10, "y": 0, "width": 960, "height": 260 },
+                "transform": { "translate": [{ "t": 0, "v": [0, 300], "ease": "snappy" }, { "t": 0.6, "v": [0, 0] }] } }] }] }"##;
+        assert!(!check_codes(reveal).contains(&"text_clipped".to_string()));
+    }
+
+    #[test]
+    fn off_canvas_path_without_box_warns_never_visible() {
+        let raw = r##"{ "canvas": { "width": 1000, "height": 500, "duration": 2 }, "nodes": [
+            { "id": "p", "type": "path", "d": "M 1200 100 L 1800 400", "stroke": { "color": "#ff0000", "width": 10 } }] }"##;
+        assert!(check_codes(raw).contains(&"never_visible".to_string()));
+    }
+
+    #[test]
+    fn too_brief_merges_same_text_continuing_across_shots() {
+        let raw = r##"{ "canvas": { "width": 1920, "height": 1080, "duration": 6 }, "shots": [
+            { "id": "s1", "duration": 4.5, "nodes": [
+                { "id": "h1", "type": "text", "text": "NORTH BEACH SWELL REPORT", "size": 36, "color": "#ffffff", "box": { "x": 100, "y": 100 } }] },
+            { "id": "s2", "duration": 1.5, "nodes": [
+                { "id": "h2", "type": "text", "text": "NORTH BEACH SWELL REPORT", "size": 36, "color": "#ffffff", "box": { "x": 100, "y": 100 } }] }
+        ] }"##;
+        assert!(!check_codes(raw).contains(&"too_brief".to_string()));
+    }
+
+    #[test]
+    fn rhythm_measures_trim_end_paths_and_moving_groups_despite_big_zoom() {
+        let raw = r##"{ "canvas": { "width": 1080, "height": 1920, "fps": 30, "duration": 8 }, "nodes": [
+            { "id": "zoomer", "type": "rect", "fill": "#222222", "box": { "x": 0, "y": 0, "width": 1080, "height": 1920 }, "out": 2.0,
+              "transform": { "scale": [{ "t": 1.0, "v": 1, "ease": "in_expo" }, { "t": 1.8, "v": 30 }] } },
+            { "id": "stroke", "type": "path", "d": "M 100 900 L 980 900", "stroke": { "color": "#ff0000", "width": 20 },
+              "trim_end": [{ "t": 3.0, "v": 0, "ease": "snappy" }, { "t": 4.2, "v": 1 }] },
+            { "id": "mover", "type": "group",
+              "transform": { "translate": [{ "t": 5.0, "v": [0, 0], "ease": "out_cubic" }, { "t": 6.5, "v": [0, 400] }] },
+              "children": [{ "id": "bead", "type": "path", "d": "M 400 400 L 680 400 L 680 680 L 400 680 Z", "fill": "#f59e0b" }] }
+        ] }"##;
+        let scene = parse_scene(raw).unwrap();
+        let resolved = resolve_scene(&scene).unwrap();
+        let rhythm = analyze_rhythm(&resolved);
+        assert!(rhythm.energy_curve.iter().any(|b| b.t >= 3.0 && b.t <= 4.5 && b.energy > 0.05), "{:?}", rhythm.energy_curve);
+        assert!(rhythm.energy_curve.iter().any(|b| b.t >= 5.0 && b.t <= 6.8 && b.energy > 0.05), "{:?}", rhythm.energy_curve);
+        let slop = analyze_slop(&resolved);
+        assert!(!slop.findings.iter().any(|d| d.code == "R9"), "{:?}", slop.findings);
+    }
+
+    #[test]
+    fn v11_ignores_overlapping_boxes_stroke_only_paths_and_inactive_captions() {
+        let raw = r##"{ "canvas": { "width": 1080, "height": 1920, "duration": 8, "background": "#12233a" }, "nodes": [
+            { "id": "grid", "type": "path", "d": "M 0 0 L 1080 1920", "stroke": { "color": "#ffffff33", "width": 2 } },
+            { "id": "card", "type": "rect", "fill": "#1d3557", "box": { "x": 140, "y": 420, "width": 800, "height": 640 } },
+            { "id": "d1", "type": "ellipse", "fill": "#f59e0b", "box": { "x": 200, "y": 500, "width": 40, "height": 40 } },
+            { "id": "d2", "type": "ellipse", "fill": "#f59e0b", "box": { "x": 300, "y": 500, "width": 40, "height": 40 } },
+            { "id": "d3", "type": "ellipse", "fill": "#f59e0b", "box": { "x": 400, "y": 500, "width": 40, "height": 40 } },
+            { "id": "d4", "type": "ellipse", "fill": "#f59e0b", "box": { "x": 500, "y": 500, "width": 40, "height": 40 } },
+            { "id": "c1", "type": "captions", "words": "0.1 1.5 One", "linger": 0, "box": { "x": 60, "y": 1480, "width": 960, "height": 260 } },
+            { "id": "c2", "type": "captions", "words": "2.0 3.5 Two", "linger": 0, "box": { "x": 60, "y": 1480, "width": 960, "height": 260 } },
+            { "id": "c3", "type": "captions", "words": "4.0 5.5 Three", "linger": 0, "box": { "x": 60, "y": 1480, "width": 960, "height": 260 } },
+            { "id": "c4", "type": "captions", "words": "6.0 7.5 Four", "linger": 0, "box": { "x": 60, "y": 1480, "width": 960, "height": 260 } }
+        ] }"##;
+        let scene = parse_scene(raw).unwrap();
+        let report = check_scene_with_options(&scene, true, None);
+        assert!(!report.diagnostics.iter().any(|d| d.code == "V11"), "{:?}", report.diagnostics);
+    }
+
+    #[test]
+    fn caption_paging_breaks_sentences_pauses_srt_cues_and_avoids_orphans() {
+        let json_words = r#"[
+            {"word":"Loose","start":0.2,"end":0.5},
+            {"word":"starch","start":0.5,"end":0.8},
+            {"word":"keeps","start":0.8,"end":1.1},
+            {"word":"bread","start":1.1,"end":1.4},
+            {"word":"soft.","start":1.4,"end":1.8},
+            {"word":"Toast","start":1.9,"end":2.2},
+            {"word":"melts","start":2.2,"end":2.5},
+            {"word":"it","start":3.1,"end":3.4}
+        ]"#;
+        let pages = crate::captions::split_caption_pages(
+            json_words,
+            Some("ultrafast:sans"),
+            112.0,
+            800.0,
+            0.0,
+            false,
+            800.0,
+            2,
+        );
+        assert!(pages.len() >= 3, "{pages:?}");
+        assert!(pages[0].words.len() >= 2 && pages[1].words.len() >= 2, "{pages:?}");
+        assert_eq!(pages[1].words.last().unwrap().word, "soft.");
+        assert_eq!(pages[2].words[0].word, "Toast");
+        assert_eq!(pages.last().unwrap().words[0].word, "it");
+
+        let srt = "1\n00:00:00,200 --> 00:00:01,000\nFirst cue\n\n2\n00:00:01,100 --> 00:00:02,000\nSecond cue\n";
+        let srt_pages = crate::captions::split_caption_pages(srt, None, 48.0, 700.0, 0.0, false, 1200.0, 2);
+        assert_eq!(srt_pages.len(), 2);
+        assert_eq!(srt_pages[0].words.len(), 2);
+        assert_eq!(srt_pages[1].words.len(), 2);
+    }
+
+    #[test]
+    fn camera_frame_full_canvas_defaults_zero_padding_and_supports_clamp_to_canvas() {
+        let raw = r##"{ "canvas": { "width": 1920, "height": 1080, "duration": 4 }, "camera": { "frame": [
+            { "t": 0, "target": [0, 0, 1920, 1080] },
+            { "t": 2, "target": [1700, 900, 220, 180], "max_zoom": 2.0, "clamp_to_canvas": true }
+        ] }, "nodes": [] }"##;
+        let resolved = resolve_scene(&parse_scene(raw).unwrap()).unwrap();
+        let cam = resolved.camera.unwrap();
+        let z0 = cam.zoom.as_ref().unwrap().eval(0.0);
+        let p0 = cam.pan.as_ref().unwrap().eval(0.0);
+        assert!((z0 - 1.0).abs() < 1e-6, "z0={z0}");
+        assert!(p0[0].abs() < 1e-6 && p0[1].abs() < 1e-6, "p0={p0:?}");
+        let z1 = cam.zoom.as_ref().unwrap().eval(2.0);
+        let p1 = cam.pan.as_ref().unwrap().eval(2.0);
+        let max_px = 1920.0 * 0.5 - 1920.0 / (2.0 * z1);
+        let max_py = 1080.0 * 0.5 - 1080.0 / (2.0 * z1);
+        assert!(p1[0].abs() <= max_px + 1e-6 && p1[1].abs() <= max_py + 1e-6, "p1={p1:?}");
+    }
+
+    #[test]
+    fn empty_time_window_repeats_collapse_into_one_diagnostic() {
+        let raw = r##"{ "canvas": { "width": 1000, "height": 500, "duration": 4 },
+            "defs": { "row": { "type": "rect", "fill": "#ffffff", "in": 6, "out": 4, "box": { "x": 10, "y": 10, "width": 20, "height": 20 } } },
+            "nodes": [{ "id": "rows", "type": "repeat", "def": "row", "count": 4, "stagger": 0.5 }] }"##;
+        let report = check_scene(&parse_scene(raw).unwrap());
+        let errs: Vec<_> = report.diagnostics.iter().filter(|d| d.code == "empty_time_window").collect();
+        assert_eq!(errs.len(), 1);
+        assert!(errs[0].message.contains("3 more"), "{}", errs[0].message);
+    }
+
+    #[test]
+    fn path_morph_to_and_morph_resolve_and_contribute_rhythm_energy() {
+        let raw = r##"{ "canvas": { "width": 800, "height": 600, "duration": 2 }, "nodes": [
+            { "id": "m", "type": "path", "d": "M 100 100 L 500 100 L 500 400 L 100 400 Z",
+              "to": "M 300 50 L 600 450 L 100 450 Z",
+              "morph": [{ "t": 0.2, "v": 0, "ease": "in_out_cubic" }, { "t": 1.6, "v": 1 }],
+              "fill": "#f59e0b" }
+        ] }"##;
+        let scene = parse_scene(raw).unwrap();
+        let report = check_scene(&scene);
+        assert!(report.ok && report.warnings == 0, "{:?}", report.diagnostics);
+        let rhythm = analyze_rhythm(&resolve_scene(&scene).unwrap());
+        assert!(rhythm.peak_energy > 0.5 && rhythm.animated_segments >= 1);
+    }
+
+    #[test]
+    fn mask_misses_node_warns_when_mask_box_never_overlaps() {
+        let raw = r##"{ "canvas": { "width": 1920, "height": 1080, "duration": 2 }, "nodes": [
+            { "id": "g", "type": "group", "box": { "x": 1000, "y": 600, "width": 400, "height": 200 },
+              "children": [{ "id": "r", "type": "rect", "box": { "x": 0, "y": 0, "width": 400, "height": 200 }, "fill": "#f59e0b" }],
+              "mask": { "mode": "alpha", "node": { "id": "m", "type": "rect", "box": { "x": 0, "y": 0, "width": 400, "height": 200 }, "fill": "#ffffff" } } }
+        ] }"##;
+        assert!(check_codes(raw).contains(&"mask_misses_node".to_string()));
+    }
+
+    #[test]
+    fn sibling_ellipse_and_path_fills_provide_contrast_backdrop() {
+        let raw = r##"{ "canvas": { "width": 1920, "height": 1080, "duration": 2, "background": "#3f7f96" }, "nodes": [
+            { "id": "ring", "type": "group", "box": { "x": 100, "y": 100, "width": 400, "height": 400 }, "children": [
+                { "id": "disc", "type": "ellipse", "box": { "x": 0, "y": 0, "width": 400, "height": 400 }, "fill": "#e3eef2" },
+                { "id": "t", "type": "text", "text": "6207", "size": 40, "color": "#2c6176", "box": { "x": 140, "y": 170, "width": 140, "height": 60 } }
+            ] }
+        ] }"##;
+        assert!(!check_codes(raw).contains(&"low_contrast".to_string()));
     }
 }

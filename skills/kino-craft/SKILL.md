@@ -15,9 +15,35 @@ description: Use for any kino motion graphics or video authoring. Enforces Subje
 4. **Separate planning, blocking, splines, and critique.** Never jump from brief to final JSON, and never let self-critique sand down the declared `RISK`.
 5. **Progressive loading.** Keep context light: load only the active phase in `phases/`, at most one lens in `lenses/`, and reference files in `reference/` on demand.
 
-## Phase Router & Gates
+## Pick the Route First
 
-Execute in strict order. Do not advance past a gate until it passes.
+| Route | Use it for | Do |
+|---|---|---|
+| **Quick** | A clear brief, one idea, or an edit: a chart, a product demo, a caption video, a title card | Read `kino_utils {"action":"schema","topic":"example"}` (or `example:demo`, `example:captions`), name the one image that the viewer must remember, write the scene, `kino_check`, look at a sheet, fix, render. Skip Phases 1, 2 and 4. |
+| **Full** | A launch film, a brand piece, an open brief, or a request for something distinctive | Phases 0 to 4 below, in order. |
+
+If you are not sure, use Quick, and go to Full only if the first sheet looks generic.
+
+**Keyframe rule:** an `ease` shapes the move that **starts** at its key. Put an arrival curve such as `snappy` on the key *before* the arrival. On the last key it does nothing, and `kino_check` reports `ease_on_last_key`.
+
+## Tool Map (CLI ↔ MCP)
+
+The phase files show short CLI commands; every step has a direct MCP call (and CLI users can read any skill file with `kino skill [name]` or `kino skill --list`):
+
+| Action | CLI | MCP |
+|---|---|---|
+| Schema / examples | `kino schema <topic>` (`example`, `gpu`, `gpu:noise`) | `kino_utils {"action":"schema","topic":"..."}` |
+| Check (+ taste) | `kino check scene.kino.json [--taste]` | `kino_check {"scene":"...","taste":true}` |
+| Single frame / sheet | `kino frame --at @anchor` / `kino sheet --at 0,1,2` | `kino_preview {"scene":"...","at":"@anchor"}` (comma-separated for sheet) |
+| Compare frames | `kino compare a b c --at @anchor --distance` | `kino_preview {"compare":[a,b,c],"at":"@anchor","distance":true}` |
+| Inspect / rhythm / visual | `kino inspect [--at T \| --rhythm \| --visual]` | `kino_inspect {"scene":"...","at\|rhythm\|visual\|diff_with":...}` |
+| Render video | `kino render scene.kino.json -o out.mp4` | `kino_render {"scene":"...","out":"..."}` |
+| Spark / fonts / sfx / capture | `kino spark` / `fonts` / `sfx` / `capture` / `doctor` | `kino_utils {"action":"spark\|fonts\|sfx\|capture\|beats\|slop\|fingerprint\|info"}` |
+| Skill docs | `kino skill [phases/3-produce \| critic]` | MCP resources `skill://kino-craft/...`, `skill://kino-critic/SKILL.md` |
+
+## Phase Router & Gates (Full Route)
+
+Execute in order. Do not advance past a gate until it passes.
 
 | Phase | Load | Mandatory Output / Gate |
 |---|---|---|
@@ -25,7 +51,7 @@ Execute in strict order. Do not advance past a gate until it passes.
 | **1. Treatment** | `phases/1-treatment.md` | Run `kino spark` (pass `--duration`, `--has-asset`, `--has-audio` if supported). Lock the 8-field Treatment into `meta.treatment`. **Gate:** all 8 fields filled, zero hexes in `MATERIAL`, `RISK` named. |
 | **2. Style Frames** | `phases/2-frames.md` | Build 3 scenes differing on `≥3/5` structural axes. Render `@pre` + `@anchor` with `kino compare` (`--distance` if supported). **Gate:** orthogonal distance passes; pick winner or graft (never average). |
 | **3. Produce** | `phases/3-produce.md` | Pose-to-pose blocking (`hold`) → verify `kino inspect --rhythm` against `ARC` → intent-based splines → `kino check` + `kino slop` + `kino sheet` + clean `kino frame --at @anchor`. |
-| **4. Critique** | `phases/4-critique.md` | Run `kino-critic` in a **clean context** (no scene JSON, no author reasoning). Apply ≤3 concrete edits without deleting `RISK`. Max 3 rounds, then `kino render`. |
+| **4. Critique** | `phases/4-critique.md` | Run `kino-critic` (MCP: `skill://kino-critic/SKILL.md`) in a **clean context** (no scene JSON, no author reasoning). Apply ≤3 concrete edits without deleting `RISK`. Max 3 rounds, then `kino render`. |
 
 > **Series / Brand Kit Mode:** When producing multiple videos for a locked brand identity, load `reference/brand-kit.md` — freeze `vars`, `defs`, `mix`, `hud`, and 1 kinetic law in a workspace `brand-kit/`, skip `kino spark` and Phase 2 style-frame exploration on videos #2..N, and compare the new `@anchor` against Video #1's `anchor.png`.
 
@@ -41,8 +67,8 @@ Verify with `kino fonts` (MCP: `kino_utils {"action":"fonts"}`). Bundled OFL fac
 | `ultrafast:wide` | Unbounded | sans (wide geometric) | 200–900 | short loud words (1–3 words); set explicit `box.width` |
 | `ultrafast:mono` | Geist Mono | mono | 100–900 | telemetry, tabular counters, tracked micro-labels |
 
-- Italic via `*stars*` works only when `em_*` is unset; setting `em_font` renders the accent face upright.
-- For CJK (Japanese/Chinese/Korean) or custom typography, pass a system font path (e.g. `"/System/Library/Fonts/Hiragino Sans GB.ttc"` on macOS) or a project `.ttf`/`.otf` path directly in `font` / `vars`. Never bundle proprietary fonts in the engine.
+- Italic via `*stars*` works only when `em_*` is unset; setting `em_font` renders the accent face upright (or set `"style": "italic"` directly on any text node).
+- Discover installed local/CJK fonts with `kino fonts --system` (MCP: `kino_utils {"action":"fonts","topic":"system"}`) or pass any `.ttf`/`.otf`/`.ttc` path directly in `font` / `vars`. Never bundle proprietary fonts in the engine.
 
 ## Concise, Iterable Scene Craft (Target 120–240 Lines)
 
@@ -53,10 +79,10 @@ A scene is a compact program, not a 600-line node dump:
 - **`scale: [sx, sy]`** with `anchor` for bar growth, wipes, and area-preserving squash (`sx * sy = 1`), instead of animating layout `box` dimensions.
 - **Auto-sizing pills & cards (never guess box width):** whenever placing text inside a pill, badge, callout, or button, wrap the text inside a `type: "group"` with `layout: { "display": "flex", "align": "center", "justify": "center", "padding": [14, 28] }`, `fill`, and `radius` — never guess a separate sibling `rect` width by eye. Run `kino check` to catch any container overflow, text overlap, or HUD collision before rendering.
 - **2.5D perspective & real parallax:** use `transform.rotate_x`, `rotate_y`, `z`, and `perspective` (default `1200`) on any node or `group` (`corner_pin`), or assign `depth` (`0` fixed, `<1` far, `1` subject, `>1` near) + `camera.{drift,shake,haze,focus,aperture}` for automatic `scene2d`/`camera2d` parallax and optical rack focus.
-- **Native vector QR, SVG & Code:** use `{"type": "qr", "value": "{{url}}", "fg": "#0B1219", "bg": "#FFFFFF"}`, `{"type": "svg", "src": "logo.svg"}` (never paste 500-line brand SVG paths by hand), and `{"type": "code", "code": "...", "language": "rust"}` for syntax-highlighted typing panels.
-- **Multi-Shot Editing & Audio (`v0.1`):** structure multi-scene pieces with top-level `"shots"` (each shot has its own local `0..duration` clock, `camera`, `background`, `nodes`, `audio`, and `transition`: `cut|crossfade|dip|wipe|push|slide|iris|zoom|dissolve|glitch|blur` with optional `sfx`) plus `"hud"` for global screen-space overlays (lower thirds, watermarks, captions). Mix audio with top-level `"mix"` (`loudness`, `true_peak`, per-bus `gain_db`/`loudness`/`duck`), render timed subtitles via `type: "captions"` (`karaoke|pop|reveal|plain`, driven by Whisper/word JSON, SRT, VTT, or inline `words`), and trigger zero-asset procedural foley with `"sfx": "click|click_soft|click_hard|key_tap|whoosh|whoosh_fast|sub_hit|pop|chime|riser|tick"` (`kino sfx --list`). **Audio rule:** never use robotic OS TTS (`say` / `espeak`) in deliverables — default to clean music + procedural SFX + crisp typography, or use a real human / neural voiceover file when explicitly provided.
-- **Live 60 fps Product Demo Capture (`v0.1`):** query `kino schema capture` (and `kino schema pointer`, `kino schema camera`, `kino schema shots`, `kino schema <node_type>`) instead of guessing field names. Default to live 60 fps `clips` (`mode: "step"` deterministic virtual clock with 60 fps eased scroll & cursor, or `mode: "realtime"` CDP screencast; isolated browser context per clip unless `share_state: true`), load via `"events_file"`, wrap footage in `type: "window_frame"` (`macos|minimal|none`), drive `type: "pointer"` directly from `"events": "<clip>"` with automatic `"click_sfx"` / `"key_sfx"`, and track the cursor with `camera.follow` (`pointer`/`events`, `zoom`, `click_zoom`, `dead_zone`, `smoothing`, `inset`, `clamp_to_canvas`). Reserve static `shots` + `targets_file` + `ui_states` + `camera.frame` for still-state showcases.
-- **Composable GPU graphs:** wire any node into a `type: "gpu"` op via `inputs: { "in0": "<node_id>" }` (or `"$backdrop"`), and mark offscreen texture/3D helper nodes (`mesh`, `light`, `camera`, `render3d`) with `"hidden": true` for `pin3d` callouts or extruded `raymarch` logos.
+- **Expressive vector, type, blends, effects & Lottie:** `path` supports shape morphing (`to` + `morph`), procedural presets (`kind: "star|polygon|circle|line|polyline|polygon_points"`), gradient `fill`, animated `dash`/`dash_offset`, hand-drawn `rough`/`boil`, and surface `texture` (`paper|grain|brush|hatch|stipple|mottle|weave|fur|halftone`). `text` supports `style`, `stroke`, OpenType `features`, variable `axes`, `glyphs.scale`, and rich `*emphasis*` (`em_highlight`, `em_underline`, `em_rise`, `em_draw`). All 19 W3C `blend` modes, 27 native `effects` (`stroke_outline`, `repeater`, `tint`, `levels`, `wave`, `twirl`, `dot_matrix`, `light_leak`, `lens_flare`, `grade`, `chroma_key`, `invert`, `threshold`, etc.), `type: "lottie"`, `type: "qr"`, `type: "svg"`, and `type: "code"` are first-class (`kino schema <node_type>`).
+- **Multi-Shot Editing & Subject-Native Stereo Audio:** structure multi-scene pieces with top-level `"shots"` (each shot has its own local `0..duration` clock, `camera`, `background`, `nodes`, `audio`, and `transition`: `cut|crossfade|dip|wipe|push|slide|iris|zoom|dissolve|glitch|blur` with optional sculpted `sfx`) plus `"hud"` for global screen-space overlays. Mix audio with `"mix"` (`loudness`, `true_peak`, per-bus `gain_db`/`loudness`/`duck`), render timed subtitles via `type: "captions"`, and design bespoke stereo audio with 56 procedural SFX presets across 6 families (`mechanical`, `material`, `motion`, `impact`, `tonal`, `atmosphere`; `kino sfx --list`), continuous sculpting (`pitch`, `note`, `chord`/`strum`, `duration`, `brightness`, `damping`, `material`, `pan`/`pan_to`, `space`, `drive`, `reverse`, `vary`), automatic **`peak_at`** alignment, inline **`synth`** (10 DSP engines), and multi-layer **`layers`** — or bring real recordings via `src`. Avoid `riser + boom + chime` autopilot (`S3`) and never use robotic OS TTS (`say` / `espeak`).
+- **Live 60 fps Product Demo Capture:** query `kino schema capture` (and `kino schema pointer`, `kino schema camera`, `kino schema shots`, `kino schema <node_type>`) instead of guessing field names. Default to live 60 fps `clips` (`mode: "step"` deterministic virtual clock with 60 fps eased scroll & cursor, or `mode: "realtime"` CDP screencast; isolated browser context per clip unless `share_state: true`), load via `"events_file"`, wrap footage in `type: "window_frame"` (`macos|macos_mono|minimal|windows|none`, custom `dot_colors`/`title_font`/`separator_color`), drive `type: "pointer"` (`arrow|dot|hand|ring|crosshair|none`, custom `click_ring_color`/`shadow`) directly from `"events": "<clip>"` with organic auto-varied `"click_sfx"` / `"key_sfx"`, and track the cursor with `camera.follow` (`pointer`, `zoom` as a number or keys, `click_zoom`, `dead_zone`, `smoothing`, `inset`, `clamp_to_canvas`). Reserve static `shots` + `targets_file` + `ui_states` + `camera.frame` for still-state showcases.
+- **Composable GPU graphs:** wire any node into a `type: "gpu"` op via `inputs: { "in0": "<node_id>" }` (or `"$backdrop"`), query `kino schema gpu` (and `gpu:<op>`) for the native op catalog, and mark offscreen texture/3D helper nodes (`mesh`, `light`, `camera`, `render3d`) with `"hidden": true` for `pin3d` callouts or extruded `raymarch` logos.
 - **`kino sheet` top-left overlay & MCP previews:** sheet timestamps paint over the top-left corner of each cell — always verify hero legibility with one clean `kino frame --at @anchor`. Via MCP `kino_preview`, pass comma-separated `at: "0s,0.5s,1.0s"` + `cols: 3` for beat sheets, `loop: true` for PSNR loop seam checks, `out` to save to disk, and `image: false` to omit base64 payloads.
 
 ## Reference Index (Load Only When Needed)
@@ -65,6 +91,6 @@ A scene is a compact program, not a 600-line node dump:
 - `reference/slop-catalog.md` — 30 AI motion slop tells (including second-wave tells) mapped to `kino slop` codes.
 - `reference/motion-grammar.md` — 15 physics/editing axioms, speed-graph curves, reading-time math (`T_hold`), 8 title mechanisms, 8 compositional grammars, 12 kinetic motors.
 - `reference/material-finish.md` — Concrete `kino` recipes for axonometric geometry, paper/concrete GPU noise, Slang shaders, OKLCH 70/25/5, and tangibility.
-- `reference/sound.md` — `kino beats`, beat-leading (1–2 frames ahead), anti-mickey-mousing, J/L cuts, pre-drop silence.
+- `reference/sound.md` — `kino beats`, beat-leading, anti-mickey-mousing, J/L cuts, pre-drop silence, 56 stereo SFX presets, sculpting, `peak_at`, bespoke `synth`, and `layers`.
 - `reference/brand-kit.md` — Freezing a reusable `brand-kit/` (`brand-kit.md` + `base.kino.json` + `anchor.png`) for consistent multi-video series and aspect-ratio cutdowns.
 - `reference/troubleshooting.md` — Self-debugging & triage playbook (`kino doctor --json` / `kino_utils {"action":"info"}`, layer isolation, OS/GPU/capture fixes, minimal repro & issue filing).

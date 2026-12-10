@@ -46,6 +46,7 @@ IDs align with `kino slop` (informational signals) and `kino-critic` review repo
 ## Sound (S) & Meta (X)
 - **S1 — Wallpaper Audio / Whoosh Spam:** Constant flat music bed or whoosh SFX on every movement with zero silence.
 - **S2 — Relentless Mickey-Mousing:** >80% of beats hit with a primary visual accent, erasing phrase phrasing.
+- **S3 — Default Sound Kit Cliché:** Unvaried `riser + boom/sub_hit + chime` autopilot across unrelated subjects, or identical un-sculpted presets repeated flatly instead of subject-native materials, stereo placement, pitch/timbre sculpting, or custom synthesis.
 - **X1 — Project House Style:** Different briefs in `.kino/history.jsonl` clustering in the same palette/layout/rhythm fingerprint.
 - **X2 — Critique Sanding:** Iterative revisions stripping away the declared `RISK` until the piece becomes safe and average.
 
