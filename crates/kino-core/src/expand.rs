@@ -1,8 +1,9 @@
 use crate::curve::{Ease, NamedEase, ResolvedAnim, ResolvedKeyframe};
 use crate::scene::{
-    AudioTrack, BoxSpec, CameraSpec, EffectSpec, GlyphAnimSpec, Node, NodeContent,
-    ResolvedAudioTrack, ResolvedCamera, ResolvedContent, ResolvedEffect, ResolvedGlyphAnim,
-    ResolvedMask, ResolvedNode, ResolvedScene, ResolvedTransform, Scene, TargetRect, TransformSpec,
+    AudioTrack, BoxSpec, CameraFollowSpec, CameraSpec, CuesSpec, EffectSpec, GlyphAnimSpec, Node,
+    NodeContent, ResolvedAudioTrack, ResolvedCamera, ResolvedContent, ResolvedCues, ResolvedEffect,
+    ResolvedGlyphAnim, ResolvedMask, ResolvedNode, ResolvedScene, ResolvedShot, ResolvedTransform,
+    Scene, TargetRect, TextAlign, TransformSpec,
 };
 use crate::time::{MarkerTable, TimeError, TimeSpec};
 use serde_json::Value;
@@ -31,23 +32,45 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
     let markers = MarkerTable::resolve_all(&scene.markers)
         .map_err(|(marker, err)| ExpandError::Marker { marker, err })?;
 
+    let cues = match &scene.cues {
+        Some(c) => Some(resolve_cues(c, &markers)?),
+        None => None,
+    };
+
     let camera = match &scene.camera {
-        Some(c) => Some(resolve_camera(c, scene, &markers)?),
+        Some(c) => Some(resolve_camera(
+            c,
+            scene,
+            &markers,
+            &scene.nodes,
+            scene.canvas.duration,
+            "/camera",
+        )?),
         None => None,
     };
 
     let mut audio = Vec::with_capacity(scene.audio.len());
     for (idx, tr) in scene.audio.iter().enumerate() {
-        audio.push(resolve_audio(tr, idx, &markers, scene.canvas.duration)?);
+        audio.push(resolve_audio(
+            tr,
+            idx,
+            &markers,
+            0.0,
+            scene.canvas.duration,
+            &format!("/audio/{idx}"),
+        )?);
     }
 
     let mut ctx = ExpandCtx {
         scene,
+        stage_nodes: &scene.nodes,
         markers: &markers,
         camera_zoom: camera.as_ref().and_then(|c| c.zoom.clone()),
         auto_counter: 0,
         used_ids: HashSet::new(),
         requires_gpu: false,
+        extra_audio: Vec::new(),
+        audio_time_base: 0.0,
     };
 
     let mut nodes = Vec::new();
@@ -66,16 +89,202 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
         )?;
     }
 
+    let mut shots = Vec::with_capacity(scene.shots.len());
+    if !scene.shots.is_empty() {
+        let mut cursor = 0.0_f64;
+        for (sidx, shot) in scene.shots.iter().enumerate() {
+            let sptr = format!("/shots/{sidx}");
+            let shot_start = match &shot.start {
+                Some(ts) => markers.eval(ts).map_err(|err| ExpandError::Time {
+                    pointer: format!("{sptr}/start"),
+                    err,
+                })?,
+                None => cursor,
+            };
+            let shot_dur = if let Some(d) = shot.duration {
+                d.max(0.0)
+            } else if let Some(end_ts) = &shot.end {
+                let end_t = markers.eval(end_ts).map_err(|err| ExpandError::Time {
+                    pointer: format!("{sptr}/end"),
+                    err,
+                })?;
+                (end_t - shot_start).max(0.0)
+            } else if let Some(next_start) = scene
+                .shots
+                .get(sidx + 1)
+                .and_then(|ns| ns.start.as_ref())
+                .and_then(|ts| markers.eval(ts).ok())
+            {
+                (next_start - shot_start).max(0.0)
+            } else {
+                (scene.canvas.duration - shot_start).max(0.1)
+            };
+
+            let shot_markers = merge_shot_markers(&scene.markers, &shot.markers)?;
+            let shot_camera = match &shot.camera {
+                Some(c) => Some(resolve_camera(
+                    c,
+                    scene,
+                    &shot_markers,
+                    &shot.nodes,
+                    shot_dur,
+                    &format!("{sptr}/camera"),
+                )?),
+                None => None,
+            };
+
+            for (aidx, tr) in shot.audio.iter().enumerate() {
+                audio.push(resolve_audio(
+                    tr,
+                    audio.len(),
+                    &shot_markers,
+                    shot_start,
+                    shot_dur,
+                    &format!("{sptr}/audio/{aidx}"),
+                )?);
+            }
+
+            if let Some(tr) = &shot.transition {
+                if let Some(sfx_name) = &tr.sfx {
+                    let canonical = crate::sfx::canonical_sfx_name(sfx_name).ok_or_else(|| {
+                        ExpandError::TemplateError {
+                            pointer: format!("{sptr}/transition/sfx"),
+                            message: format!(
+                                "unknown transition sfx `{sfx_name}`; valid presets: {}",
+                                crate::sfx::SFX_PRESETS.join(", ")
+                            ),
+                        }
+                    })?;
+                    audio.push(ResolvedAudioTrack {
+                        id: format!("shot_{sidx}_transition_sfx"),
+                        src: format!("sfx:{canonical}"),
+                        bus: Some("sfx".to_string()),
+                        time_in: (shot_start - 0.04).max(0.0),
+                        duration: None,
+                        trim_in: 0.0,
+                        volume: ResolvedAnim::Static(0.85),
+                        gain_db: None,
+                        fade_in: 0.0,
+                        fade_out: 0.0,
+                        rate: 1.0,
+                    });
+                }
+            }
+
+            let mut shot_ctx = ExpandCtx {
+                scene,
+                stage_nodes: &shot.nodes,
+                markers: &shot_markers,
+                camera_zoom: shot_camera.as_ref().and_then(|c| c.zoom.clone()),
+                auto_counter: ctx.auto_counter,
+                used_ids: std::mem::take(&mut ctx.used_ids),
+                requires_gpu: ctx.requires_gpu,
+                extra_audio: Vec::new(),
+                audio_time_base: shot_start,
+            };
+            let mut shot_nodes = Vec::new();
+            for (nidx, node) in shot.nodes.iter().enumerate() {
+                let nptr = format!("{sptr}/nodes/{nidx}");
+                let mut def_stack = HashSet::new();
+                shot_ctx.expand_node(
+                    node,
+                    &nptr,
+                    0.0,
+                    shot_dur,
+                    0.0,
+                    0.0,
+                    &mut def_stack,
+                    &mut shot_nodes,
+                )?;
+            }
+            ctx.auto_counter = shot_ctx.auto_counter;
+            ctx.used_ids = shot_ctx.used_ids;
+            ctx.requires_gpu = shot_ctx.requires_gpu;
+            audio.extend(shot_ctx.extra_audio);
+
+            let shot_id = ctx.next_id(shot.id.as_deref(), "shot");
+            shots.push(ResolvedShot {
+                id: shot_id,
+                start: shot_start,
+                duration: shot_dur,
+                background: shot.background.clone(),
+                camera: shot_camera,
+                transition: shot.transition.clone(),
+                over: shot.over,
+                nodes: shot_nodes,
+            });
+            if !shot.over {
+                cursor = shot_start + shot_dur;
+            }
+        }
+    }
+
+    ctx.stage_nodes = &scene.hud;
+    ctx.camera_zoom = None;
+    ctx.audio_time_base = 0.0;
+    let mut hud = Vec::new();
+    for (idx, node) in scene.hud.iter().enumerate() {
+        let ptr = format!("/hud/{idx}");
+        let mut def_stack = HashSet::new();
+        ctx.expand_node(
+            node,
+            &ptr,
+            0.0,
+            scene.canvas.duration,
+            0.0,
+            0.0,
+            &mut def_stack,
+            &mut hud,
+        )?;
+    }
+
+    audio.extend(ctx.extra_audio);
+
     Ok(ResolvedScene {
         version: scene.version.clone(),
         meta: scene.meta.clone(),
         canvas: scene.canvas.clone(),
         markers: markers.values().clone(),
+        cues,
         camera,
+        mix: scene.mix.clone(),
         audio,
+        shots,
         nodes,
+        hud,
         requires_gpu: ctx.requires_gpu,
     })
+}
+
+fn resolve_cues(cues: &CuesSpec, markers: &MarkerTable) -> Result<ResolvedCues, ExpandError> {
+    let mut names = BTreeMap::new();
+    for (k, v) in &cues.names {
+        let t = markers.eval(v).map_err(|err| ExpandError::Time {
+            pointer: format!("/cues/names/{k}"),
+            err,
+        })?;
+        names.insert(k.clone(), t);
+    }
+    Ok(ResolvedCues {
+        src: cues.src.clone(),
+        names,
+    })
+}
+
+fn merge_shot_markers(
+    global: &BTreeMap<String, TimeSpec>,
+    local: &BTreeMap<String, TimeSpec>,
+) -> Result<MarkerTable, ExpandError> {
+    if local.is_empty() {
+        return MarkerTable::resolve_all(global)
+            .map_err(|(marker, err)| ExpandError::Marker { marker, err });
+    }
+    let mut merged = global.clone();
+    for (k, v) in local {
+        merged.insert(k.clone(), v.clone());
+    }
+    MarkerTable::resolve_all(&merged)
+        .map_err(|(marker, err)| ExpandError::Marker { marker, err })
 }
 
 fn resolve_target_rect(
@@ -103,6 +312,9 @@ fn resolve_camera(
     cam: &CameraSpec,
     scene: &Scene,
     markers: &MarkerTable,
+    scope_nodes: &[Node],
+    scope_duration: f64,
+    cam_ptr: &str,
 ) -> Result<ResolvedCamera, ExpandError> {
     let mut effects = Vec::with_capacity(cam.effects.len());
     for (i, eff) in cam.effects.iter().enumerate() {
@@ -110,7 +322,7 @@ fn resolve_camera(
             eff,
             markers,
             0.0,
-            &format!("/camera/effects/{i}"),
+            &format!("{cam_ptr}/effects/{i}"),
         )?);
     }
 
@@ -121,7 +333,7 @@ fn resolve_camera(
             let mut pan_keys = Vec::with_capacity(frames.len());
             let mut zoom_keys = Vec::with_capacity(frames.len());
             for (idx, fk) in frames.iter().enumerate() {
-                let ptr = format!("/camera/frame/{idx}");
+                let ptr = format!("{cam_ptr}/frame/{idx}");
                 let t = markers.eval(&fk.t).map_err(|err| ExpandError::Time {
                     pointer: format!("{ptr}/t"),
                     err,
@@ -168,24 +380,54 @@ fn resolve_camera(
         (None, None)
     };
 
+    let (follow_pan, follow_zoom, synthetic_motion) = if frame_pan.is_none()
+        && cam.pan.is_none()
+        && cam.zoom.is_none()
+    {
+        if let Some(fl) = &cam.follow {
+            let (pos_anim, click_ts) = resolve_follow_source(
+                fl,
+                scene,
+                markers,
+                scope_nodes,
+                scope_duration,
+                &format!("{cam_ptr}/follow"),
+            )?;
+            let (p, z) = simulate_follow_camera(
+                fl,
+                &pos_anim,
+                &click_ts,
+                scene.canvas.width.max(1) as f64,
+                scene.canvas.height.max(1) as f64,
+                scope_duration,
+                scene.canvas.fps,
+            );
+            (Some(p), Some(z), true)
+        } else {
+            (None, None, false)
+        }
+    } else {
+        (None, None, false)
+    };
+
     Ok(ResolvedCamera {
         pan: match &cam.pan {
             Some(a) => Some(a.resolve(markers, 0.0).map_err(|err| ExpandError::Time {
-                pointer: "/camera/pan".to_string(),
+                pointer: format!("{cam_ptr}/pan"),
                 err,
             })?),
-            None => frame_pan,
+            None => frame_pan.or(follow_pan),
         },
         zoom: match &cam.zoom {
             Some(a) => Some(a.resolve(markers, 0.0).map_err(|err| ExpandError::Time {
-                pointer: "/camera/zoom".to_string(),
+                pointer: format!("{cam_ptr}/zoom"),
                 err,
             })?),
-            None => frame_zoom,
+            None => frame_zoom.or(follow_zoom),
         },
         rotation: match &cam.rotation {
             Some(a) => Some(a.resolve(markers, 0.0).map_err(|err| ExpandError::Time {
-                pointer: "/camera/rotation".to_string(),
+                pointer: format!("{cam_ptr}/rotation"),
                 err,
             })?),
             None => None,
@@ -193,7 +435,7 @@ fn resolve_camera(
         drift: cam.drift,
         shake: match &cam.shake {
             Some(a) => Some(a.resolve(markers, 0.0).map_err(|err| ExpandError::Time {
-                pointer: "/camera/shake".to_string(),
+                pointer: format!("{cam_ptr}/shake"),
                 err,
             })?),
             None => None,
@@ -203,60 +445,529 @@ fn resolve_camera(
         haze_amount: cam.haze_amount,
         focus: match &cam.focus {
             Some(a) => Some(a.resolve(markers, 0.0).map_err(|err| ExpandError::Time {
-                pointer: "/camera/focus".to_string(),
+                pointer: format!("{cam_ptr}/focus"),
                 err,
             })?),
             None => None,
         },
         aperture: match &cam.aperture {
             Some(a) => Some(a.resolve(markers, 0.0).map_err(|err| ExpandError::Time {
-                pointer: "/camera/aperture".to_string(),
+                pointer: format!("{cam_ptr}/aperture"),
                 err,
             })?),
             None => None,
         },
+        synthetic_motion,
         effects,
     })
+}
+
+fn map_event_pos_to_rect(
+    pos: [f64; 2],
+    viewport: [u32; 2],
+    rect: [f64; 4],
+    fit: crate::scene::ImageFit,
+) -> [f64; 2] {
+    let vw = viewport[0].max(1) as f64;
+    let vh = viewport[1].max(1) as f64;
+    let [rx, ry, rw, rh] = rect;
+    match fit {
+        crate::scene::ImageFit::Fill => [rx + pos[0] * (rw / vw), ry + pos[1] * (rh / vh)],
+        crate::scene::ImageFit::Contain => {
+            let s = (rw / vw).min(rh / vh);
+            let ox = rx + (rw - vw * s) * 0.5;
+            let oy = ry + (rh - vh * s) * 0.5;
+            [ox + pos[0] * s, oy + pos[1] * s]
+        }
+        crate::scene::ImageFit::Cover => {
+            let s = (rw / vw).max(rh / vh);
+            let ox = rx + (rw - vw * s) * 0.5;
+            let oy = ry + (rh - vh * s) * 0.5;
+            [ox + pos[0] * s, oy + pos[1] * s]
+        }
+    }
+}
+
+fn find_clip_video_rect(
+    nodes: &[Node],
+    scene: &Scene,
+    clip: &crate::scene::ClipEvents,
+    offset_x: f64,
+    offset_y: f64,
+    parent_w: f64,
+    parent_h: f64,
+) -> Option<([f64; 4], crate::scene::ImageFit)> {
+    let want_name = clip
+        .video
+        .as_deref()
+        .and_then(|s| std::path::Path::new(s).file_name())
+        .and_then(|n| n.to_str());
+    for n in nodes {
+        let bx = n.box_spec.as_ref();
+        let x = offset_x + bx.and_then(|b| b.x).unwrap_or(0.0);
+        let y = offset_y + bx.and_then(|b| b.y).unwrap_or(0.0);
+        match &n.content {
+            NodeContent::Video { src, fit, .. } => {
+                let src_name = std::path::Path::new(src)
+                    .file_name()
+                    .and_then(|s| s.to_str());
+                if want_name.is_none() || want_name == src_name {
+                    let w = bx.and_then(|b| b.width).unwrap_or(parent_w);
+                    let h = bx.and_then(|b| b.height).unwrap_or(parent_h);
+                    return Some(([x, y, w, h], *fit));
+                }
+            }
+            NodeContent::WindowFrame {
+                chrome,
+                bar_height,
+                children,
+                ..
+            } => {
+                let w = bx
+                    .and_then(|b| b.width)
+                    .unwrap_or(scene.canvas.width as f64 * 0.86);
+                let h = bx
+                    .and_then(|b| b.height)
+                    .unwrap_or(scene.canvas.height as f64 * 0.82);
+                let wx = bx
+                    .and_then(|b| b.x)
+                    .map(|v| offset_x + v)
+                    .unwrap_or(offset_x + (scene.canvas.width as f64 - w) * 0.5);
+                let wy = bx
+                    .and_then(|b| b.y)
+                    .map(|v| offset_y + v)
+                    .unwrap_or(offset_y + (scene.canvas.height as f64 - h) * 0.5);
+                let has_bar = chrome.as_deref().unwrap_or("macos") != "none";
+                let bh = if has_bar {
+                    bar_height.unwrap_or(38.0).max(0.0)
+                } else {
+                    0.0
+                };
+                if let Some(found) = find_clip_video_rect(
+                    children,
+                    scene,
+                    clip,
+                    wx,
+                    wy + bh,
+                    w,
+                    (h - bh).max(1.0),
+                ) {
+                    return Some(found);
+                }
+            }
+            NodeContent::Group { children, .. } => {
+                let w = bx.and_then(|b| b.width).unwrap_or(parent_w);
+                let h = bx.and_then(|b| b.height).unwrap_or(parent_h);
+                if let Some(found) = find_clip_video_rect(children, scene, clip, x, y, w, h) {
+                    return Some(found);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn resolve_event_mapper(
+    stage_nodes: &[Node],
+    scene: &Scene,
+    clip: &crate::scene::ClipEvents,
+    explicit_box: Option<&BoxSpec>,
+) -> Option<([f64; 4], crate::scene::ImageFit)> {
+    if let Some(b) = explicit_box {
+        if let (Some(w), Some(h)) = (b.width, b.height) {
+            if w > 1.0 && h > 1.0 {
+                return Some((
+                    [b.x.unwrap_or(0.0), b.y.unwrap_or(0.0), w, h],
+                    crate::scene::ImageFit::Contain,
+                ));
+            }
+        }
+    }
+    find_clip_video_rect(
+        stage_nodes,
+        scene,
+        clip,
+        0.0,
+        0.0,
+        scene.canvas.width as f64,
+        scene.canvas.height as f64,
+    )
+}
+
+fn find_pointer_node<'a>(nodes: &'a [Node], target_id: &str) -> Option<&'a Node> {
+    for n in nodes {
+        if n.id.as_deref() == Some(target_id) && matches!(n.content, NodeContent::Pointer { .. }) {
+            return Some(n);
+        }
+        match &n.content {
+            NodeContent::Group { children, .. } | NodeContent::WindowFrame { children, .. } => {
+                if let Some(found) = find_pointer_node(children, target_id) {
+                    return Some(found);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn resolve_follow_source(
+    fl: &CameraFollowSpec,
+    scene: &Scene,
+    markers: &MarkerTable,
+    scope_nodes: &[Node],
+    scope_duration: f64,
+    pointer: &str,
+) -> Result<(ResolvedAnim<[f64; 2]>, Vec<f64>), ExpandError> {
+    if let Some(pnode) = find_pointer_node(scope_nodes, &fl.pointer) {
+        let local_markers = markers.with_local_markers(0.0, scope_duration);
+        let p_in = match &pnode.time_in {
+            Some(ts) => local_markers.eval(ts).map_err(|err| ExpandError::Time {
+                pointer: format!("{pointer}/pointer"),
+                err,
+            })?,
+            None => 0.0,
+        };
+        let p_out = match &pnode.time_out {
+            Some(ts) => local_markers.eval(ts).map_err(|err| ExpandError::Time {
+                pointer: format!("{pointer}/pointer"),
+                err,
+            })?,
+            None => scope_duration,
+        };
+        let node_local = markers.with_local_markers(p_in, p_out);
+        if let NodeContent::Pointer {
+            position,
+            waypoints,
+            clicks,
+            events,
+            ..
+        } = &pnode.content
+        {
+            if let Some(ev_name) = events {
+                let clip = scene.events.get(ev_name).ok_or_else(|| ExpandError::TemplateError {
+                    pointer: pointer.to_string(),
+                    message: format!("unknown events clip `{ev_name}` referenced by pointer `{}`", fl.pointer),
+                })?;
+                let mapper = resolve_event_mapper(scope_nodes, scene, clip, pnode.box_spec.as_ref());
+                let vp = clip.viewport.unwrap_or([scene.canvas.width, scene.canvas.height]);
+                let map_pt = |pt: [f64; 2]| match mapper {
+                    Some((rect, fit)) => map_event_pos_to_rect(pt, vp, rect, fit),
+                    None => pt,
+                };
+                let pos_anim = if clip.waypoints.is_empty() {
+                    ResolvedAnim::Static([
+                        scene.canvas.width as f64 * 0.5,
+                        scene.canvas.height as f64 * 0.5,
+                    ])
+                } else if clip.waypoints.len() == 1 {
+                    ResolvedAnim::Static(map_pt(clip.waypoints[0].pos))
+                } else {
+                    ResolvedAnim::Keys(
+                        clip.waypoints
+                            .iter()
+                            .map(|w| ResolvedKeyframe {
+                                t: p_in + w.t,
+                                v: map_pt(w.pos),
+                                ease: Ease::Named(NamedEase::Linear),
+                            })
+                            .collect(),
+                    )
+                };
+                let ctimes: Vec<f64> = clip.clicks.iter().map(|c| p_in + c.t).collect();
+                return Ok((pos_anim, ctimes));
+            }
+            let pos_anim = if !waypoints.is_empty() {
+                let mut ks = Vec::with_capacity(waypoints.len());
+                for (wi, wp) in waypoints.iter().enumerate() {
+                    let t = node_local.eval(&wp.t).map_err(|err| ExpandError::Time {
+                        pointer: format!("{pointer}/waypoints/{wi}/t"),
+                        err,
+                    })?;
+                    let base_xy = if let Some(tname) = &wp.target {
+                        let [x, y, w, h] = resolve_target_rect(
+                            &TargetRect::Named(tname.clone()),
+                            scene,
+                            &format!("{pointer}/waypoints/{wi}/target"),
+                        )?;
+                        [x + w * 0.5, y + h * 0.5]
+                    } else {
+                        wp.pos.unwrap_or([0.0, 0.0])
+                    };
+                    let off = wp.offset.unwrap_or([0.0, 0.0]);
+                    ks.push(ResolvedKeyframe {
+                        t,
+                        v: [base_xy[0] + off[0], base_xy[1] + off[1]],
+                        ease: wp.ease.clone().unwrap_or(Ease::Named(NamedEase::Snappy)),
+                    });
+                }
+                if ks.len() == 1 {
+                    ResolvedAnim::Static(ks[0].v)
+                } else {
+                    ResolvedAnim::Keys(ks)
+                }
+            } else if let Some(p) = position {
+                p.resolve(&node_local, 0.0).map_err(|err| ExpandError::Time {
+                    pointer: format!("{pointer}/position"),
+                    err,
+                })?
+            } else {
+                ResolvedAnim::Static([
+                    scene.canvas.width as f64 * 0.5,
+                    scene.canvas.height as f64 * 0.5,
+                ])
+            };
+            let mut ctimes = Vec::with_capacity(clicks.len());
+            for (ci, c) in clicks.iter().enumerate() {
+                ctimes.push(node_local.eval(&c.t).map_err(|err| ExpandError::Time {
+                    pointer: format!("{pointer}/clicks/{ci}/t"),
+                    err,
+                })?);
+            }
+            return Ok((pos_anim, ctimes));
+        }
+    }
+    if let Some(clip) = scene.events.get(&fl.pointer) {
+        let mapper = resolve_event_mapper(scope_nodes, scene, clip, None);
+        let vp = clip.viewport.unwrap_or([scene.canvas.width, scene.canvas.height]);
+        let map_pt = |pt: [f64; 2]| match mapper {
+            Some((rect, fit)) => map_event_pos_to_rect(pt, vp, rect, fit),
+            None => pt,
+        };
+        let pos_anim = if clip.waypoints.is_empty() {
+            ResolvedAnim::Static([
+                scene.canvas.width as f64 * 0.5,
+                scene.canvas.height as f64 * 0.5,
+            ])
+        } else if clip.waypoints.len() == 1 {
+            ResolvedAnim::Static(map_pt(clip.waypoints[0].pos))
+        } else {
+            ResolvedAnim::Keys(
+                clip.waypoints
+                    .iter()
+                    .map(|w| ResolvedKeyframe {
+                        t: w.t,
+                        v: map_pt(w.pos),
+                        ease: Ease::Named(NamedEase::Linear),
+                    })
+                    .collect(),
+            )
+        };
+        let ctimes: Vec<f64> = clip.clicks.iter().map(|c| c.t).collect();
+        return Ok((pos_anim, ctimes));
+    }
+    Err(ExpandError::TemplateError {
+        pointer: pointer.to_string(),
+        message: format!(
+            "camera.follow pointer `{}` not found as a pointer node id or events clip name",
+            fl.pointer
+        ),
+    })
+}
+
+fn simulate_follow_camera(
+    fl: &CameraFollowSpec,
+    pos_anim: &ResolvedAnim<[f64; 2]>,
+    click_times: &[f64],
+    cw: f64,
+    ch: f64,
+    duration: f64,
+    fps: f64,
+) -> (ResolvedAnim<[f64; 2]>, ResolvedAnim<f64>) {
+    let dur = duration.max(0.1);
+    let step_fps = fps.clamp(15.0, 120.0);
+    let dt = 1.0 / step_fps;
+    let total_steps = ((dur * step_fps).ceil() as usize).max(1);
+
+    let base_zoom = fl.zoom.unwrap_or(1.0).clamp(1.0, 6.0);
+    let click_zoom = fl
+        .click_zoom
+        .unwrap_or((base_zoom * 1.65).max(1.8))
+        .clamp(base_zoom, 6.0);
+    let click_hold = fl.click_hold.unwrap_or(1.1).max(0.15);
+    let dead_zone = fl.dead_zone.unwrap_or(110.0).max(0.0);
+    let tau = fl.smoothing.unwrap_or(0.32).max(0.05);
+    let [it, ir, ib, il] = fl.inset.unwrap_or([0.0, 0.0, 0.0, 0.0]);
+    let avail_w = (cw - il - ir).max(64.0);
+    let avail_h = (ch - it - ib).max(64.0);
+    let view_cx = il + avail_w * 0.5;
+    let view_cy = it + avail_h * 0.5;
+    let clamp_to_canvas = fl.clamp_to_canvas.unwrap_or(true);
+
+    let start_pos = pos_anim.eval(0.0);
+    let mut look_target = start_pos;
+    let mut look = start_pos;
+    let mut look_vel = [0.0_f64, 0.0_f64];
+    let mut z = base_zoom;
+    let mut z_vel = 0.0_f64;
+
+    let omega_p = 2.4 / tau;
+    let omega_z = 2.6 / tau;
+
+    let mut pan_keys: Vec<ResolvedKeyframe<[f64; 2]>> = Vec::with_capacity(total_steps + 1);
+    let mut zoom_keys: Vec<ResolvedKeyframe<f64>> = Vec::with_capacity(total_steps + 1);
+
+    for step in 0..=total_steps {
+        let t = (step as f64 * dt).min(dur);
+        let ptr = pos_anim.eval(t);
+        let in_click = click_times
+            .iter()
+            .any(|&ct| t >= ct - 0.18 && t <= ct + click_hold);
+        let z_target = if in_click { click_zoom } else { base_zoom };
+
+        let eff_dead = if in_click { 0.0 } else { dead_zone };
+        let dx = ptr[0] - look_target[0];
+        let dy = ptr[1] - look_target[1];
+        let dist = dx.hypot(dy);
+        if dist > eff_dead && dist > 1e-6 {
+            let pull = (dist - eff_dead) / dist;
+            look_target[0] += dx * pull;
+            look_target[1] += dy * pull;
+        }
+
+        if step > 0 {
+            let f_z = omega_z * omega_z * (z_target - z) - 2.0 * omega_z * z_vel;
+            z_vel += f_z * dt;
+            z = (z + z_vel * dt).clamp(1.0, 6.0);
+
+            for axis in 0..2 {
+                let f = omega_p * omega_p * (look_target[axis] - look[axis])
+                    - 2.0 * omega_p * look_vel[axis];
+                look_vel[axis] += f * dt;
+                look[axis] += look_vel[axis] * dt;
+            }
+        }
+
+        let mut cx_world = look[0] - (view_cx - cw * 0.5) / z;
+        let mut cy_world = look[1] - (view_cy - ch * 0.5) / z;
+        if clamp_to_canvas && z >= 1.0 {
+            let half_w = (cw * 0.5) / z;
+            let half_h = (ch * 0.5) / z;
+            cx_world = cx_world.clamp(half_w, (cw - half_w).max(half_w));
+            cy_world = cy_world.clamp(half_h, (ch - half_h).max(half_h));
+        }
+
+        let pan = [cx_world - cw * 0.5, cy_world - ch * 0.5];
+        let is_edge = step == 0 || step == total_steps;
+        let push_pan = is_edge
+            || pan_keys
+                .last()
+                .map(|k| (k.v[0] - pan[0]).abs() > 0.25 || (k.v[1] - pan[1]).abs() > 0.25)
+                .unwrap_or(true);
+        if push_pan {
+            pan_keys.push(ResolvedKeyframe {
+                t,
+                v: pan,
+                ease: Ease::Named(NamedEase::Linear),
+            });
+        }
+        let push_z = is_edge
+            || zoom_keys
+                .last()
+                .map(|k| (k.v - z).abs() > 0.002)
+                .unwrap_or(true);
+        if push_z {
+            zoom_keys.push(ResolvedKeyframe {
+                t,
+                v: z,
+                ease: Ease::Named(NamedEase::Linear),
+            });
+        }
+    }
+
+    let pan_anim = if pan_keys.len() <= 1 {
+        ResolvedAnim::Static(pan_keys.first().map(|k| k.v).unwrap_or([0.0, 0.0]))
+    } else {
+        ResolvedAnim::Keys(pan_keys)
+    };
+    let zoom_anim = if zoom_keys.len() <= 1 {
+        ResolvedAnim::Static(zoom_keys.first().map(|k| k.v).unwrap_or(base_zoom))
+    } else {
+        ResolvedAnim::Keys(zoom_keys)
+    };
+    (pan_anim, zoom_anim)
 }
 
 fn resolve_audio(
     tr: &AudioTrack,
     idx: usize,
     markers: &MarkerTable,
-    canvas_dur: f64,
+    time_base: f64,
+    scope_dur: f64,
+    ptr: &str,
 ) -> Result<ResolvedAudioTrack, ExpandError> {
-    let ptr = format!("/audio/{idx}");
     let time_in = match &tr.time_in {
-        Some(spec) => markers.eval(spec).map_err(|err| ExpandError::Time {
-            pointer: format!("{ptr}/in"),
-            err,
-        })?,
-        None => 0.0,
+        Some(spec) => {
+            time_base
+                + markers.eval(spec).map_err(|err| ExpandError::Time {
+                    pointer: format!("{ptr}/in"),
+                    err,
+                })?
+        }
+        None => time_base,
+    };
+    let src = if let Some(sfx_name) = &tr.sfx {
+        let canonical = crate::sfx::canonical_sfx_name(sfx_name).ok_or_else(|| {
+            ExpandError::TemplateError {
+                pointer: format!("{ptr}/sfx"),
+                message: format!(
+                    "unknown sfx preset `{sfx_name}`; valid presets: {}",
+                    crate::sfx::SFX_PRESETS.join(", ")
+                ),
+            }
+        })?;
+        format!("sfx:{canonical}")
+    } else {
+        tr.src.clone().unwrap_or_default()
     };
     let duration = match &tr.time_out {
         Some(spec) => {
-            let t_out = markers.eval(spec).map_err(|err| ExpandError::Time {
-                pointer: format!("{ptr}/out"),
-                err,
-            })?;
+            let t_out = time_base
+                + markers.eval(spec).map_err(|err| ExpandError::Time {
+                    pointer: format!("{ptr}/out"),
+                    err,
+                })?;
             Some((t_out - time_in).max(0.0))
         }
-        None => Some((canvas_dur - time_in).max(0.0)),
+        None => {
+            if tr.sfx.is_some() {
+                None
+            } else {
+                Some(((time_base + scope_dur) - time_in).max(0.0))
+            }
+        }
     };
     let volume = match &tr.volume {
-        Some(a) => a.resolve(markers, 0.0).map_err(|err| ExpandError::Time {
+        Some(a) => a.resolve(markers, time_base).map_err(|err| ExpandError::Time {
             pointer: format!("{ptr}/volume"),
             err,
         })?,
         None => ResolvedAnim::Static(1.0),
     };
+    let gain_db = match &tr.gain_db {
+        Some(a) => Some(a.resolve(markers, time_base).map_err(|err| ExpandError::Time {
+            pointer: format!("{ptr}/gain_db"),
+            err,
+        })?),
+        None => None,
+    };
+    let bus = tr.bus.clone().or_else(|| {
+        if tr.sfx.is_some() {
+            Some("sfx".to_string())
+        } else {
+            None
+        }
+    });
     Ok(ResolvedAudioTrack {
         id: tr.id.clone().unwrap_or_else(|| format!("audio_{idx}")),
-        src: tr.src.clone(),
+        src,
+        bus,
         time_in,
         duration,
         trim_in: tr.trim_in,
         volume,
+        gain_db,
         fade_in: tr.fade_in,
         fade_out: tr.fade_out,
         rate: tr.rate,
@@ -265,11 +976,14 @@ fn resolve_audio(
 
 struct ExpandCtx<'a> {
     scene: &'a Scene,
+    stage_nodes: &'a [Node],
     markers: &'a MarkerTable,
     camera_zoom: Option<ResolvedAnim<f64>>,
     auto_counter: usize,
     used_ids: HashSet<String>,
     requires_gpu: bool,
+    extra_audio: Vec<ResolvedAudioTrack>,
+    audio_time_base: f64,
 }
 
 impl<'a> ExpandCtx<'a> {
@@ -521,6 +1235,8 @@ impl<'a> ExpandCtx<'a> {
             NodeContent::Svg { .. } => "svg",
             NodeContent::Code { .. } => "code",
             NodeContent::Qr { .. } => "qr",
+            NodeContent::Captions { .. } => "captions",
+            NodeContent::WindowFrame { .. } => "window",
             NodeContent::Gpu { .. } => "gpu",
             NodeContent::Use { .. } | NodeContent::Repeat { .. } => unreachable!(),
         };
@@ -739,8 +1455,24 @@ impl<'a> ExpandCtx<'a> {
                 waypoints,
                 clicks,
                 drags,
+                events,
+                click_sfx,
+                key_sfx,
                 constant_screen_size,
             } => {
+                let clip_events = if let Some(ev_name) = events {
+                    Some(self.scene.events.get(ev_name).ok_or_else(|| {
+                        ExpandError::TemplateError {
+                            pointer: format!("{pointer}/events"),
+                            message: format!(
+                                "unknown events clip `{ev_name}`; define it in `events` or `events_file`"
+                            ),
+                        }
+                    })?)
+                } else {
+                    None
+                };
+
                 let pos_anim: ResolvedAnim<[f64; 2]> = if !waypoints.is_empty() {
                     let mut ks = Vec::with_capacity(waypoints.len());
                     for (wi, wp) in waypoints.iter().enumerate() {
@@ -773,6 +1505,32 @@ impl<'a> ExpandCtx<'a> {
                     } else {
                         ResolvedAnim::Keys(ks)
                     }
+                } else if let Some(ev) = clip_events {
+                    let mapper =
+                        resolve_event_mapper(self.stage_nodes, self.scene, ev, node.box_spec.as_ref());
+                    let vp = ev
+                        .viewport
+                        .unwrap_or([self.scene.canvas.width, self.scene.canvas.height]);
+                    let map_pt = |pt: [f64; 2]| match mapper {
+                        Some((rect, fit)) => map_event_pos_to_rect(pt, vp, rect, fit),
+                        None => pt,
+                    };
+                    if ev.waypoints.is_empty() {
+                        ResolvedAnim::Static([0.0, 0.0])
+                    } else if ev.waypoints.len() == 1 {
+                        ResolvedAnim::Static(map_pt(ev.waypoints[0].pos))
+                    } else {
+                        ResolvedAnim::Keys(
+                            ev.waypoints
+                                .iter()
+                                .map(|w| ResolvedKeyframe {
+                                    t: time_in + w.t,
+                                    v: map_pt(w.pos),
+                                    ease: Ease::Named(NamedEase::Linear),
+                                })
+                                .collect(),
+                        )
+                    }
                 } else if let Some(p) = position {
                     p.resolve(local, time_offset).map_err(|err| ExpandError::Time {
                         pointer: format!("{pointer}/position"),
@@ -782,7 +1540,7 @@ impl<'a> ExpandCtx<'a> {
                     ResolvedAnim::Static([0.0, 0.0])
                 };
 
-                let mut click_times: Vec<(f64, String, f64, f64)> = Vec::new();
+                let mut click_times: Vec<(f64, String, f64, f64, Option<String>)> = Vec::new();
                 for (ci, cl) in clicks.iter().enumerate() {
                     let ct = local.eval_shifted(&cl.t, time_offset).map_err(|err| {
                         ExpandError::Time {
@@ -797,7 +1555,75 @@ impl<'a> ExpandCtx<'a> {
                             .unwrap_or_else(|| "#2F6FE0".to_string()),
                         cl.ring_radius.unwrap_or(size * 1.4),
                         cl.duration.unwrap_or(0.42),
+                        cl.sfx.clone().or_else(|| click_sfx.clone()),
                     ));
+                }
+                if clicks.is_empty() {
+                    if let Some(ev) = clip_events {
+                        for ec in &ev.clicks {
+                            click_times.push((
+                                time_in + ec.t,
+                                "#2F6FE0".to_string(),
+                                size * 1.4,
+                                0.42,
+                                click_sfx.clone(),
+                            ));
+                        }
+                    }
+                }
+
+                for (ci, &(ct, _, _, _, ref sfx_opt)) in click_times.iter().enumerate() {
+                    if let Some(sfx_name) = sfx_opt {
+                        let canonical = crate::sfx::canonical_sfx_name(sfx_name).ok_or_else(|| {
+                            ExpandError::TemplateError {
+                                pointer: format!("{pointer}/click_sfx"),
+                                message: format!(
+                                    "unknown pointer click_sfx `{sfx_name}`; valid presets: {}",
+                                    crate::sfx::SFX_PRESETS.join(", ")
+                                ),
+                            }
+                        })?;
+                        self.extra_audio.push(ResolvedAudioTrack {
+                            id: format!("{id}_click_sfx_{ci}"),
+                            src: format!("sfx:{canonical}"),
+                            bus: Some("sfx".to_string()),
+                            time_in: (self.audio_time_base + ct - 0.015).max(0.0),
+                            duration: None,
+                            trim_in: 0.0,
+                            volume: ResolvedAnim::Static(0.72),
+                            gain_db: None,
+                            fade_in: 0.0,
+                            fade_out: 0.0,
+                            rate: 1.0,
+                        });
+                    }
+                }
+
+                if let (Some(ksfx), Some(ev)) = (key_sfx, clip_events) {
+                    let canonical = crate::sfx::canonical_sfx_name(ksfx).ok_or_else(|| {
+                        ExpandError::TemplateError {
+                            pointer: format!("{pointer}/key_sfx"),
+                            message: format!(
+                                "unknown pointer key_sfx `{ksfx}`; valid presets: {}",
+                                crate::sfx::SFX_PRESETS.join(", ")
+                            ),
+                        }
+                    })?;
+                    for (ki, ek) in ev.keys.iter().enumerate() {
+                        self.extra_audio.push(ResolvedAudioTrack {
+                            id: format!("{id}_key_sfx_{ki}"),
+                            src: format!("sfx:{canonical}"),
+                            bus: Some("sfx".to_string()),
+                            time_in: (self.audio_time_base + time_in + ek.t - 0.01).max(0.0),
+                            duration: None,
+                            trim_in: 0.0,
+                            volume: ResolvedAnim::Static(0.45),
+                            gain_db: None,
+                            fade_in: 0.0,
+                            fade_out: 0.0,
+                            rate: 1.0,
+                        });
+                    }
                 }
 
                 let mut drag_ranges: Vec<(f64, f64)> = Vec::new();
@@ -816,6 +1642,15 @@ impl<'a> ExpandCtx<'a> {
                     })?;
                     if t1 > t0 {
                         drag_ranges.push((t0, t1));
+                    }
+                }
+                if drags.is_empty() {
+                    if let Some(ev) = clip_events {
+                        for ed in &ev.drags {
+                            if ed.to > ed.from {
+                                drag_ranges.push((time_in + ed.from, time_in + ed.to));
+                            }
+                        }
                     }
                 }
 
@@ -845,7 +1680,7 @@ impl<'a> ExpandCtx<'a> {
                         }
                     }
                 }
-                for &(ct, _, _, _) in &click_times {
+                for &(ct, _, _, _, _) in &click_times {
                     sample_ts.push((ct - 0.04).max(time_in));
                     sample_ts.push(ct);
                     sample_ts.push((ct + 0.09).min(time_out));
@@ -869,7 +1704,7 @@ impl<'a> ExpandCtx<'a> {
                         1.0
                     };
                     let mut press = 1.0;
-                    for &(ct, _, _, _) in &click_times {
+                    for &(ct, _, _, _, _) in &click_times {
                         let dt = t - ct;
                         if (-0.01..=0.07).contains(&dt) {
                             press = 0.84;
@@ -889,7 +1724,7 @@ impl<'a> ExpandCtx<'a> {
                 }
 
                 let mut children: Vec<ResolvedNode> = Vec::new();
-                for (ci, (ct, rcol, rrad, rdur)) in click_times.into_iter().enumerate() {
+                for (ci, (ct, rcol, rrad, rdur, _)) in click_times.into_iter().enumerate() {
                     let [cx, cy] = pos_anim.eval(ct);
                     let inv_z = if *constant_screen_size {
                         self.camera_zoom
@@ -1386,6 +2221,320 @@ impl<'a> ExpandCtx<'a> {
                     }
                 }
             }
+            NodeContent::Captions {
+                src,
+                words,
+                style,
+                font,
+                size,
+                weight,
+                color,
+                highlight,
+                spoken,
+                highlight_background,
+                background,
+                uppercase,
+                tracking,
+                max_lines,
+                line_height,
+                align,
+                safe,
+                linger,
+            } => ResolvedContent::Captions {
+                src: src.clone(),
+                words: words.clone(),
+                style: style.clone(),
+                font: font.clone(),
+                size: *size,
+                weight: *weight,
+                color: color.clone(),
+                highlight: highlight.clone(),
+                spoken: spoken.clone(),
+                highlight_background: highlight_background.clone(),
+                background: background.clone(),
+                uppercase: *uppercase,
+                tracking: *tracking,
+                max_lines: *max_lines,
+                line_height: *line_height,
+                align: *align,
+                safe: safe.clone(),
+                linger: *linger,
+            },
+            NodeContent::WindowFrame {
+                title,
+                chrome,
+                bar_height,
+                bar_color,
+                title_color,
+                border_color,
+                border_width,
+                radius,
+                shadow,
+                children,
+            } => {
+                let bspec = node.box_spec.clone().unwrap_or_default();
+                let w = bspec.width.unwrap_or(self.scene.canvas.width as f64 * 0.86);
+                let h = bspec.height.unwrap_or(self.scene.canvas.height as f64 * 0.82);
+                let chrome_mode = chrome.as_deref().unwrap_or("macos");
+                let has_bar = chrome_mode != "none";
+                let bh = if has_bar {
+                    bar_height.unwrap_or(38.0).max(0.0)
+                } else {
+                    0.0
+                };
+                let rad = radius.unwrap_or(16.0);
+                let content_h = (h - bh).max(1.0);
+
+                let mut inner_children = Vec::new();
+                for (i, child) in children.iter().enumerate() {
+                    let cptr = format!("{pointer}/children/{i}");
+                    self.expand_node(
+                        child,
+                        &cptr,
+                        time_in,
+                        time_out,
+                        time_offset,
+                        time_offset,
+                        def_stack,
+                        &mut inner_children,
+                    )?;
+                }
+                for ch in &mut inner_children {
+                    if ch.box_spec.width.is_none()
+                        && ch.box_spec.height.is_none()
+                        && matches!(
+                            ch.content,
+                            ResolvedContent::Video { .. }
+                                | ResolvedContent::Image { .. }
+                                | ResolvedContent::Group { .. }
+                        )
+                    {
+                        ch.box_spec.x = Some(0.0);
+                        ch.box_spec.y = Some(0.0);
+                        ch.box_spec.width = Some(w);
+                        ch.box_spec.height = Some(content_h);
+                    }
+                }
+
+                let mut frame_children: Vec<ResolvedNode> = Vec::new();
+                let body_id = self.next_id(Some(&format!("{id}_body")), "window_body");
+                frame_children.push(ResolvedNode {
+                    id: body_id,
+                    pointer: format!("{pointer}/children"),
+                    time_in,
+                    time_out,
+                    box_spec: BoxSpec {
+                        x: Some(0.0),
+                        y: Some(bh),
+                        width: Some(w),
+                        height: Some(content_h),
+                        flex_grow: None,
+                        align_self: None,
+                    },
+                    opacity: ResolvedAnim::Static(1.0),
+                    transform: None,
+                    blend: crate::scene::BlendMode::Normal,
+                    mask: None,
+                    depth: None,
+                    hidden: false,
+                    synthetic_scale: false,
+                    fill_parent: false,
+                    effects: Vec::new(),
+                    content: ResolvedContent::Group {
+                        layout: None,
+                        fill: None,
+                        stroke: None,
+                        radius: None,
+                        glass: None,
+                        clip: true,
+                        children: inner_children,
+                    },
+                });
+
+                if has_bar {
+                    let bar_id = self.next_id(Some(&format!("{id}_bar")), "window_bar");
+                    frame_children.push(ResolvedNode {
+                        id: bar_id,
+                        pointer: format!("{pointer}/bar_color"),
+                        time_in,
+                        time_out,
+                        box_spec: BoxSpec {
+                            x: Some(0.0),
+                            y: Some(0.0),
+                            width: Some(w),
+                            height: Some(bh),
+                            flex_grow: None,
+                            align_self: None,
+                        },
+                        opacity: ResolvedAnim::Static(1.0),
+                        transform: None,
+                        blend: crate::scene::BlendMode::Normal,
+                        mask: None,
+                        depth: None,
+                        hidden: false,
+                        synthetic_scale: false,
+                        fill_parent: false,
+                        effects: Vec::new(),
+                        content: ResolvedContent::Rect {
+                            fill: Some(crate::scene::FillSpec::Color(
+                                bar_color
+                                    .clone()
+                                    .unwrap_or_else(|| "#161A22".to_string()),
+                            )),
+                            stroke: None,
+                            radius: None,
+                        },
+                    });
+                    let sep_id = self.next_id(Some(&format!("{id}_sep")), "window_sep");
+                    frame_children.push(ResolvedNode {
+                        id: sep_id,
+                        pointer: format!("{pointer}/bar_height"),
+                        time_in,
+                        time_out,
+                        box_spec: BoxSpec {
+                            x: Some(0.0),
+                            y: Some((bh - 1.0).max(0.0)),
+                            width: Some(w),
+                            height: Some(1.0),
+                            flex_grow: None,
+                            align_self: None,
+                        },
+                        opacity: ResolvedAnim::Static(1.0),
+                        transform: None,
+                        blend: crate::scene::BlendMode::Normal,
+                        mask: None,
+                        depth: None,
+                        hidden: false,
+                        synthetic_scale: false,
+                        fill_parent: false,
+                        effects: Vec::new(),
+                        content: ResolvedContent::Rect {
+                            fill: Some(crate::scene::FillSpec::Color("#FFFFFF16".to_string())),
+                            stroke: None,
+                            radius: None,
+                        },
+                    });
+
+                    if chrome_mode == "macos" {
+                        let dot_d = (bh * 0.32).clamp(9.0, 14.0);
+                        let dot_y = (bh - dot_d) * 0.5;
+                        for (di, col) in ["#FF5F56", "#FFBD2E", "#27C93F"].iter().enumerate() {
+                            let dot_id = self.next_id(Some(&format!("{id}_dot_{di}")), "window_dot");
+                            frame_children.push(ResolvedNode {
+                                id: dot_id,
+                                pointer: format!("{pointer}/chrome"),
+                                time_in,
+                                time_out,
+                                box_spec: BoxSpec {
+                                    x: Some(16.0 + di as f64 * (dot_d + 8.0)),
+                                    y: Some(dot_y),
+                                    width: Some(dot_d),
+                                    height: Some(dot_d),
+                                    flex_grow: None,
+                                    align_self: None,
+                                },
+                                opacity: ResolvedAnim::Static(1.0),
+                                transform: None,
+                                blend: crate::scene::BlendMode::Normal,
+                                mask: None,
+                                depth: None,
+                                hidden: false,
+                                synthetic_scale: false,
+                                fill_parent: false,
+                                effects: Vec::new(),
+                                content: ResolvedContent::Ellipse {
+                                    fill: Some(crate::scene::FillSpec::Color((*col).to_string())),
+                                    stroke: None,
+                                },
+                            });
+                        }
+                    }
+
+                    if let Some(t) = title.as_ref().filter(|s| !s.trim().is_empty()) {
+                        let tsize = (bh * 0.44).clamp(16.0, 20.0);
+                        let tid = self.next_id(Some(&format!("{id}_title")), "window_title");
+                        frame_children.push(ResolvedNode {
+                            id: tid,
+                            pointer: format!("{pointer}/title"),
+                            time_in,
+                            time_out,
+                            box_spec: BoxSpec {
+                                x: Some(0.0),
+                                y: Some(((bh - tsize * 1.2) * 0.5).max(0.0)),
+                                width: Some(w),
+                                height: Some(tsize * 1.2),
+                                flex_grow: None,
+                                align_self: None,
+                            },
+                            opacity: ResolvedAnim::Static(1.0),
+                            transform: None,
+                            blend: crate::scene::BlendMode::Normal,
+                            mask: None,
+                            depth: None,
+                            hidden: false,
+                            synthetic_scale: false,
+                            fill_parent: false,
+                            effects: Vec::new(),
+                            content: ResolvedContent::Text {
+                                text: t.clone(),
+                                font: Some("ultrafast:sans".to_string()),
+                                size: tsize,
+                                weight: Some(ResolvedAnim::Static(500.0)),
+                                color: title_color
+                                    .clone()
+                                    .unwrap_or_else(|| "#CBD5E1".to_string()),
+                                align: TextAlign::Center,
+                                line_height: 1.2,
+                                tracking: None,
+                                em_color: None,
+                                em_font: None,
+                                glyphs: None,
+                                reveal: None,
+                                on_path: None,
+                                path_offset: None,
+                                number: None,
+                                decimals: None,
+                                prefix: None,
+                                suffix: None,
+                                scramble: None,
+                                skim: true,
+                            },
+                        });
+                    }
+                }
+
+                if shadow.unwrap_or(true)
+                    && !effects
+                        .iter()
+                        .any(|e| matches!(e, ResolvedEffect::DropShadow { .. }))
+                {
+                    effects.push(ResolvedEffect::DropShadow {
+                        color: "#000000".to_string(),
+                        offset: [0.0, 24.0],
+                        opacity: 0.45,
+                        radius: 44.0,
+                    });
+                }
+
+                ResolvedContent::Group {
+                    layout: None,
+                    fill: Some(crate::scene::FillSpec::Color(
+                        bar_color
+                            .clone()
+                            .unwrap_or_else(|| "#0F131A".to_string()),
+                    )),
+                    stroke: Some(crate::scene::StrokeSpec {
+                        color: border_color
+                            .clone()
+                            .unwrap_or_else(|| "#FFFFFF1F".to_string()),
+                        width: border_width.unwrap_or(1.5),
+                    }),
+                    radius: Some(rad),
+                    glass: None,
+                    clip: true,
+                    children: frame_children,
+                }
+            }
             NodeContent::Gpu { op, params, inputs } => {
                 self.requires_gpu = true;
                 ResolvedContent::Gpu {
@@ -1412,6 +2561,17 @@ impl<'a> ExpandCtx<'a> {
         {
             resolved_box.width = Some(240.0);
             resolved_box.height = Some(240.0);
+        } else if matches!(node.content, NodeContent::WindowFrame { .. })
+            && resolved_box.width.is_none()
+            && resolved_box.height.is_none()
+            && resolved_box.flex_grow.is_none()
+        {
+            let w = self.scene.canvas.width as f64 * 0.86;
+            let h = self.scene.canvas.height as f64 * 0.82;
+            resolved_box.x.get_or_insert((self.scene.canvas.width as f64 - w) * 0.5);
+            resolved_box.y.get_or_insert((self.scene.canvas.height as f64 - h) * 0.5);
+            resolved_box.width = Some(w);
+            resolved_box.height = Some(h);
         }
 
         out.push(ResolvedNode {

@@ -206,13 +206,19 @@ const SCENE_KEYS: &[&str] = &[
     "meta",
     "canvas",
     "markers",
+    "cues",
     "camera",
+    "mix",
     "audio",
     "vars",
     "targets",
     "targets_file",
+    "events",
+    "events_file",
     "defs",
+    "shots",
     "nodes",
+    "hud",
 ];
 
 const META_KEYS: &[&str] = &["treatment", "spark"];
@@ -226,6 +232,7 @@ const CAMERA_KEYS: &[&str] = &[
     "zoom",
     "rotation",
     "frame",
+    "follow",
     "drift",
     "shake",
     "seed",
@@ -237,9 +244,49 @@ const CAMERA_KEYS: &[&str] = &[
 ];
 
 const CAMERA_FRAME_KEYS: &[&str] = &["t", "target", "padding", "inset", "max_zoom", "ease"];
+const CAMERA_FOLLOW_KEYS: &[&str] = &[
+    "pointer",
+    "events",
+    "zoom",
+    "click_zoom",
+    "click_hold",
+    "dead_zone",
+    "smoothing",
+    "inset",
+    "clamp_to_canvas",
+];
 
 const AUDIO_KEYS: &[&str] = &[
-    "id", "src", "in", "out", "trim_in", "volume", "fade_in", "fade_out", "rate",
+    "id", "src", "sfx", "bus", "in", "out", "trim_in", "volume", "gain_db", "fade_in", "fade_out",
+    "rate",
+];
+const CUES_KEYS: &[&str] = &["src", "names"];
+const SHOT_KEYS: &[&str] = &[
+    "id",
+    "start",
+    "duration",
+    "end",
+    "background",
+    "markers",
+    "camera",
+    "transition",
+    "over",
+    "audio",
+    "nodes",
+];
+const TRANSITION_KEYS: &[&str] = &["kind", "duration", "direction", "softness", "color", "sfx"];
+const TRANSITION_KINDS: &[&str] = &[
+    "cut",
+    "crossfade",
+    "dip",
+    "wipe",
+    "push",
+    "slide",
+    "iris",
+    "zoom",
+    "dissolve",
+    "glitch",
+    "blur",
 ];
 
 const NODE_COMMON_KEYS: &[&str] = &[
@@ -287,7 +334,7 @@ const GLASS_KEYS: &[&str] = &["frost", "bend", "bevel", "lift"];
 const MASK_KEYS: &[&str] = &["mode", "node"];
 const GLYPH_ANIM_KEYS: &[&str] = &["stagger", "order", "offset", "opacity", "rotation"];
 const POINTER_WAYPOINT_KEYS: &[&str] = &["t", "pos", "target", "offset", "ease"];
-const POINTER_CLICK_KEYS: &[&str] = &["t", "ring_color", "ring_radius", "duration"];
+const POINTER_CLICK_KEYS: &[&str] = &["t", "ring_color", "ring_radius", "duration", "sfx"];
 const POINTER_DRAG_KEYS: &[&str] = &["from", "to"];
 const SPOTLIGHT_KEY_KEYS: &[&str] = &["t", "target", "padding", "ease"];
 const UI_STATE_KEYS: &[&str] = &["at", "src", "transition"];
@@ -308,6 +355,8 @@ const NODE_TYPES: &[&str] = &[
     "svg",
     "code",
     "qr",
+    "captions",
+    "window_frame",
     "gpu",
 ];
 
@@ -502,9 +551,71 @@ impl<'a> Validator<'a> {
                 self.validate_time_spec(v, &join_pointer("/markers", k))?;
             }
         }
+        if let Some(cues) = obj.get("cues") {
+            if !cues.is_null() {
+                let Some(cobj) = cues.as_object() else {
+                    return Err(self.err("/cues", "expected object for `cues`", None));
+                };
+                self.check_unknown_keys(cobj, "/cues", "cues", CUES_KEYS, &[], &[]);
+                if let Some(names) = cobj.get("names").and_then(Value::as_object) {
+                    for (k, v) in names {
+                        self.validate_time_spec(v, &join_pointer("/cues/names", k))?;
+                    }
+                }
+            }
+        }
         if let Some(cam) = obj.get("camera") {
             if !cam.is_null() {
                 self.validate_camera(cam, "/camera")?;
+            }
+        }
+        if let Some(mix) = obj.get("mix") {
+            if !mix.is_null() {
+                let Some(mobj) = mix.as_object() else {
+                    return Err(self.err("/mix", "expected object for `mix`", None));
+                };
+                for (k, v) in mobj {
+                    if matches!(k.as_str(), "loudness" | "true_peak") {
+                        if !v.is_number() {
+                            return Err(self.err(
+                                &join_pointer("/mix", k),
+                                format!("expected number for `mix.{k}`"),
+                                None,
+                            ));
+                        }
+                    } else {
+                        let ptr = join_pointer("/mix", k);
+                        let Some(bobj) = v.as_object() else {
+                            return Err(self.err(
+                                &ptr,
+                                format!("expected bus object for `mix.{k}`"),
+                                None,
+                            ));
+                        };
+                        self.check_unknown_keys(
+                            bobj,
+                            &ptr,
+                            &format!("mix.{k}"),
+                            &["gain_db", "loudness", "duck"],
+                            &[],
+                            &[],
+                        );
+                        if let Some(duck) = bobj.get("duck") {
+                            let dptr = join_pointer(&ptr, "duck");
+                            let Some(dobj) = duck.as_object() else {
+                                return Err(self.err(&dptr, "expected object for `duck`", None));
+                            };
+                            self.check_unknown_keys(
+                                dobj,
+                                &dptr,
+                                "duck",
+                                &["under", "by", "attack", "release"],
+                                &[],
+                                &[],
+                            );
+                        }
+                    }
+                }
             }
         }
         if let Some(audio) = obj.get("audio") {
@@ -528,12 +639,99 @@ impl<'a> Validator<'a> {
                 self.validate_targets_file(tf, "/targets_file")?;
             }
         }
+        if let Some(ef) = obj.get("events_file") {
+            if !ef.is_null() {
+                self.validate_targets_file(ef, "/events_file")?;
+            }
+        }
+        if let Some(shots) = obj.get("shots") {
+            let Some(arr) = shots.as_array() else {
+                return Err(self.err("/shots", "expected array of shots", None));
+            };
+            for (i, sh) in arr.iter().enumerate() {
+                self.validate_shot(sh, &format!("/shots/{i}"))?;
+            }
+        }
         if let Some(nodes) = obj.get("nodes") {
             let Some(arr) = nodes.as_array() else {
                 return Err(self.err("/nodes", "expected array of nodes", None));
             };
             for (i, n) in arr.iter().enumerate() {
                 self.validate_node(n, &format!("/nodes/{i}"))?;
+            }
+        }
+        if let Some(hud) = obj.get("hud") {
+            let Some(arr) = hud.as_array() else {
+                return Err(self.err("/hud", "expected array of HUD nodes", None));
+            };
+            for (i, n) in arr.iter().enumerate() {
+                self.validate_node(n, &format!("/hud/{i}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_shot(&mut self, val: &Value, ptr: &str) -> Result<(), SceneParseError> {
+        let Some(obj) = val.as_object() else {
+            return Err(self.err(ptr, "shot must be a JSON object", None));
+        };
+        self.check_unknown_keys(obj, ptr, "shot", SHOT_KEYS, &[], &[]);
+        if let Some(st) = obj.get("start") {
+            if !st.is_null() {
+                self.validate_time_spec(st, &format!("{ptr}/start"))?;
+            }
+        }
+        if let Some(en) = obj.get("end") {
+            if !en.is_null() {
+                self.validate_time_spec(en, &format!("{ptr}/end"))?;
+            }
+        }
+        if let Some(bg) = obj.get("background") {
+            if !bg.is_null() {
+                self.validate_fill_spec(bg, &format!("{ptr}/background"))?;
+            }
+        }
+        if let Some(markers) = obj.get("markers") {
+            let Some(m) = markers.as_object() else {
+                return Err(self.err(&format!("{ptr}/markers"), "expected object for shot `markers`", None));
+            };
+            for (k, v) in m {
+                self.validate_time_spec(v, &join_pointer(&format!("{ptr}/markers"), k))?;
+            }
+        }
+        if let Some(cam) = obj.get("camera") {
+            if !cam.is_null() {
+                self.validate_camera(cam, &format!("{ptr}/camera"))?;
+            }
+        }
+        if let Some(tr) = obj.get("transition") {
+            if !tr.is_null() {
+                let tptr = format!("{ptr}/transition");
+                let Some(tobj) = tr.as_object() else {
+                    return Err(self.err(&tptr, "expected object for `transition`", None));
+                };
+                self.check_unknown_keys(tobj, &tptr, "shot.transition", TRANSITION_KEYS, &[], &[("type", "did you mean `kind`?")]);
+                if let Some(k) = tobj.get("kind") {
+                    if !k.is_null() {
+                        self.validate_enum_str(k, TRANSITION_KINDS, "transition kind", &format!("{tptr}/kind"))?;
+                    }
+                }
+            }
+        }
+        if let Some(audio) = obj.get("audio") {
+            let Some(arr) = audio.as_array() else {
+                return Err(self.err(&format!("{ptr}/audio"), "expected array for shot `audio`", None));
+            };
+            for (i, a) in arr.iter().enumerate() {
+                self.validate_audio(a, &format!("{ptr}/audio/{i}"))?;
+            }
+        }
+        if let Some(nodes) = obj.get("nodes") {
+            let Some(arr) = nodes.as_array() else {
+                return Err(self.err(&format!("{ptr}/nodes"), "expected array for shot `nodes`", None));
+            };
+            for (i, n) in arr.iter().enumerate() {
+                self.validate_node(n, &format!("{ptr}/nodes/{i}"))?;
             }
         }
         Ok(())
@@ -670,6 +868,25 @@ impl<'a> Validator<'a> {
                 }
             }
         }
+        if let Some(fl) = obj.get("follow") {
+            if !fl.is_null() {
+                let fptr = format!("{ptr}/follow");
+                let Some(fobj) = fl.as_object() else {
+                    return Err(self.err(&fptr, "expected object for `camera.follow`", None));
+                };
+                self.check_unknown_keys(fobj, &fptr, "camera.follow", CAMERA_FOLLOW_KEYS, &[], &[]);
+                if !fobj.get("pointer").map(Value::is_string).unwrap_or(false)
+                    && !fobj.get("events").map(Value::is_string).unwrap_or(false)
+                {
+                    return Err(self.err(&fptr, "`camera.follow` requires string `pointer` (or `events` clip name)", None));
+                }
+                if let Some(ins) = fobj.get("inset") {
+                    if !ins.is_null() {
+                        self.validate_num_array(ins, 4, &format!("{fptr}/inset"))?;
+                    }
+                }
+            }
+        }
         if let Some(effs) = obj.get("effects") {
             self.validate_effects(effs, &format!("{ptr}/effects"))?;
         }
@@ -680,9 +897,15 @@ impl<'a> Validator<'a> {
         let Some(obj) = val.as_object() else {
             return Err(self.err(ptr, "expected object for audio track", None));
         };
-        self.check_unknown_keys(obj, ptr, "audio track", AUDIO_KEYS, &[], &[("gain", "did you mean `volume`?")]);
-        if !obj.get("src").map(Value::is_string).unwrap_or(false) {
-            return Err(self.err(ptr, "audio track requires string `src`", None));
+        self.check_unknown_keys(obj, ptr, "audio track", AUDIO_KEYS, &[], &[("gain", "did you mean `volume` or `gain_db`?")]);
+        let has_src = obj.get("src").map(Value::is_string).unwrap_or(false);
+        let has_sfx = obj.get("sfx").map(Value::is_string).unwrap_or(false);
+        if !has_src && !has_sfx {
+            return Err(self.err(
+                ptr,
+                "audio track requires string `src` or built-in `sfx` preset",
+                Some(format!("Built-in SFX presets: {}", crate::sfx::SFX_PRESETS.join(", "))),
+            ));
         }
         if let Some(ti) = obj.get("in") {
             if !ti.is_null() {
@@ -697,6 +920,11 @@ impl<'a> Validator<'a> {
         if let Some(vol) = obj.get("volume") {
             if !vol.is_null() {
                 self.validate_anim_f64(vol, &format!("{ptr}/volume"))?;
+            }
+        }
+        if let Some(db) = obj.get("gain_db") {
+            if !db.is_null() {
+                self.validate_anim_f64(db, &format!("{ptr}/gain_db"))?;
             }
         }
         Ok(())
@@ -758,6 +986,9 @@ impl<'a> Validator<'a> {
                 "waypoints",
                 "clicks",
                 "drags",
+                "events",
+                "click_sfx",
+                "key_sfx",
                 "constant_screen_size",
             ],
             "spotlight" => &["target", "frames", "dim", "radius", "feather", "padding"],
@@ -785,6 +1016,38 @@ impl<'a> Validator<'a> {
                 "radius",
             ],
             "qr" => &["value", "fg", "bg", "quiet_zone", "ecc", "radius"],
+            "captions" => &[
+                "src",
+                "words",
+                "style",
+                "font",
+                "size",
+                "weight",
+                "color",
+                "highlight",
+                "spoken",
+                "highlight_background",
+                "background",
+                "uppercase",
+                "tracking",
+                "max_lines",
+                "line_height",
+                "align",
+                "safe",
+                "linger",
+            ],
+            "window_frame" => &[
+                "title",
+                "chrome",
+                "bar_height",
+                "bar_color",
+                "title_color",
+                "border_color",
+                "border_width",
+                "radius",
+                "shadow",
+                "children",
+            ],
             "gpu" => &["op", "params", "inputs"],
             _ => &[],
         };
@@ -1149,6 +1412,28 @@ impl<'a> Validator<'a> {
             "qr" => {
                 if !obj.get("value").map(Value::is_string).unwrap_or(false) {
                     return Err(self.err(ptr, "qr node requires string `value`", None));
+                }
+            }
+            "captions" => {
+                let has_src = obj.get("src").map(Value::is_string).unwrap_or(false);
+                let has_words = obj.get("words").map(Value::is_string).unwrap_or(false);
+                if !has_src && !has_words {
+                    return Err(self.err(ptr, "captions node requires `src` (words JSON/SRT/VTT) or inline `words`", None));
+                }
+                if let Some(al) = obj.get("align") {
+                    if !al.is_null() {
+                        self.validate_enum_str(al, TEXT_ALIGNS, "captions align", &format!("{ptr}/align"))?;
+                    }
+                }
+            }
+            "window_frame" => {
+                if let Some(ch) = obj.get("children") {
+                    let Some(arr) = ch.as_array() else {
+                        return Err(self.err(&format!("{ptr}/children"), "expected array for `children`", None));
+                    };
+                    for (i, c) in arr.iter().enumerate() {
+                        self.validate_node(c, &format!("{ptr}/children/{i}"))?;
+                    }
                 }
             }
             "gpu" => {

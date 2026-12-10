@@ -231,10 +231,13 @@ pub fn tool_definitions() -> Value {
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": { "type": "string", "enum": ["schema", "spark", "fingerprint", "slop", "fonts", "beats", "capture", "info"] },
+                    "action": { "type": "string", "enum": ["schema", "spark", "fingerprint", "slop", "fonts", "beats", "capture", "voiceover", "sfx", "info"] },
                     "scene": { "type": "string" },
                     "spec": { "type": "string" },
                     "out": { "type": "string" },
+                    "text": { "type": "string" },
+                    "voice": { "type": "string" },
+                    "rate": { "type": "number" },
                     "seed": { "type": "integer" },
                     "duration": { "type": "number" },
                     "has_asset": { "type": "boolean" },
@@ -553,6 +556,17 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                     let rep = run_capture(spec, out)?;
                     json_result(serde_json::to_value(&rep)?, started.elapsed().as_millis() as u64)
                 }
+                "voiceover" => {
+                    let text = req_str(args, "text")?;
+                    let out = PathBuf::from(req_str(args, "out")?);
+                    let words = out.with_extension("words.json");
+                    let voice = args.get("voice").and_then(Value::as_str);
+                    let rate = args.get("rate").and_then(Value::as_f64);
+                    let backend = UltrafastBackend::discover();
+                    let res = backend.generate_voiceover(text, &out, &words, voice, rate)?;
+                    json_result(serde_json::to_value(&res)?, started.elapsed().as_millis() as u64)
+                }
+                "sfx" => text_result(&serde_json::to_string(&kino_core::SFX_PRESETS)?),
                 "fonts" => text_result(&serde_json::to_string(&font_catalog())?),
                 "info" => {
                     let backend = UltrafastBackend::discover();
@@ -598,7 +612,16 @@ mod tests {
         let list = tools.as_array().unwrap();
         assert!(list.len() <= 5);
         let bytes = serde_json::to_string(&tools).unwrap().len();
-        assert!(bytes <= 1800, "tools/list schema grew to {bytes} bytes");
+        assert!(bytes <= 2000, "tools/list schema grew to {bytes} bytes");
+    }
+
+    #[test]
+    fn sfx_action_lists_presets() {
+        let res = call_tool("kino_utils", &json!({ "action": "sfx" })).unwrap();
+        let text = res["content"][0]["text"].as_str().unwrap();
+        let presets: Vec<String> = serde_json::from_str(text).unwrap();
+        assert!(presets.contains(&"click".to_string()));
+        assert!(presets.contains(&"whoosh".to_string()));
     }
 
     #[test]

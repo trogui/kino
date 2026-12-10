@@ -52,6 +52,198 @@ impl TargetsFileSpec {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AudioDuckSpec {
+    pub under: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attack: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AudioBusSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain_db: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loudness: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duck: Option<AudioDuckSpec>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AudioMixSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loudness: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub true_peak: Option<f64>,
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub buses: BTreeMap<String, AudioBusSpec>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CuesSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub src: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub names: BTreeMap<String, TimeSpec>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedCues {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub src: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub names: BTreeMap<String, f64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionKind {
+    #[default]
+    Cut,
+    Crossfade,
+    Dip,
+    Wipe,
+    Push,
+    Slide,
+    Iris,
+    Zoom,
+    Dissolve,
+    Glitch,
+    Blur,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ShotTransition {
+    #[serde(default)]
+    pub kind: TransitionKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub softness: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sfx: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ShotSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<TimeSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<TimeSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<FillSpec>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub markers: BTreeMap<String, TimeSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<CameraSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<ShotTransition>,
+    #[serde(default)]
+    pub over: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio: Vec<AudioTrack>,
+    #[serde(default)]
+    pub nodes: Vec<Node>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedShot {
+    pub id: String,
+    pub start: f64,
+    pub duration: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<FillSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<ResolvedCamera>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<ShotTransition>,
+    #[serde(default)]
+    pub over: bool,
+    pub nodes: Vec<ResolvedNode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EventWaypoint {
+    pub t: f64,
+    pub pos: [f64; 2],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EventClick {
+    pub t: f64,
+    pub pos: [f64; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(rename = "box", default, skip_serializing_if = "Option::is_none")]
+    pub box_rect: Option<[f64; 4]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EventDrag {
+    pub from: f64,
+    pub to: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EventKey {
+    pub t: f64,
+    pub key: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ClipEvents {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport: Option<[u32; 2]>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub boxes: BTreeMap<String, [f64; 4]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waypoints: Vec<EventWaypoint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clicks: Vec<EventClick>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drags: Vec<EventDrag>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<EventKey>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CameraFollowSpec {
+    #[serde(alias = "events")]
+    pub pointer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub click_zoom: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub click_hold: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dead_zone: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smoothing: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inset: Option<[f64; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clamp_to_canvas: Option<bool>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Scene {
     #[serde(default = "default_version")]
@@ -62,7 +254,11 @@ pub struct Scene {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub markers: BTreeMap<String, TimeSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cues: Option<CuesSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera: Option<CameraSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mix: Option<AudioMixSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audio: Vec<AudioTrack>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -72,9 +268,17 @@ pub struct Scene {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub targets_file: Option<TargetsFileSpec>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub events: BTreeMap<String, ClipEvents>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events_file: Option<TargetsFileSpec>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub defs: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shots: Vec<ShotSpec>,
     #[serde(default)]
     pub nodes: Vec<Node>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hud: Vec<Node>,
     #[serde(skip)]
     #[schemars(skip)]
     pub unknown_fields: Vec<UnknownField>,
@@ -154,6 +358,58 @@ pub fn hydrate_targets(scene: &mut Scene, base_dir: &Path) -> anyhow::Result<()>
     Ok(())
 }
 
+pub fn hydrate_events(scene: &mut Scene, base_dir: &Path) -> anyhow::Result<()> {
+    let Some(ef) = scene.events_file.clone() else {
+        return Ok(());
+    };
+    for rel in ef.paths() {
+        let epath = if Path::new(rel).is_absolute() {
+            PathBuf::from(rel)
+        } else {
+            base_dir.join(rel)
+        };
+        let raw_e = std::fs::read_to_string(&epath)
+            .with_context(|| format!("failed to read events_file {}", epath.display()))?;
+        let val: Value = serde_json::from_str(&raw_e)
+            .with_context(|| format!("failed to parse events_file {}", epath.display()))?;
+        if let Some(top_boxes) = val.get("boxes").and_then(Value::as_object) {
+            for (k, v) in top_boxes {
+                if let Some(arr) = parse_rect4(v) {
+                    scene.targets.entry(k.clone()).or_insert(arr);
+                }
+            }
+        }
+        if let Some(clips) = val.get("clips").and_then(Value::as_object) {
+            for (clip_name, clip_val) in clips {
+                if let Ok(clip) = serde_json::from_value::<ClipEvents>(clip_val.clone()) {
+                    for (bk, brect) in &clip.boxes {
+                        scene.targets.entry(bk.clone()).or_insert(*brect);
+                        scene
+                            .targets
+                            .entry(format!("{clip_name}.{bk}"))
+                            .or_insert(*brect);
+                    }
+                    scene.events.entry(clip_name.clone()).or_insert(clip);
+                }
+            }
+        } else if let Ok(clip) = serde_json::from_value::<ClipEvents>(val) {
+            for (bk, brect) in &clip.boxes {
+                scene.targets.entry(bk.clone()).or_insert(*brect);
+            }
+            scene.events.entry("default".to_string()).or_insert(clip);
+        }
+    }
+    Ok(())
+}
+
+fn parse_rect4(v: &Value) -> Option<[f64; 4]> {
+    let arr = v.as_array()?;
+    if arr.len() != 4 {
+        return None;
+    }
+    Some([arr[0].as_f64()?, arr[1].as_f64()?, arr[2].as_f64()?, arr[3].as_f64()?])
+}
+
 pub fn load_scene_from_path(path: &Path) -> anyhow::Result<Scene> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("failed to read {}", path.display()))?;
@@ -164,11 +420,12 @@ pub fn load_scene_from_path(path: &Path) -> anyhow::Result<Scene> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     hydrate_targets(&mut scene, base)?;
+    hydrate_events(&mut scene, base)?;
     Ok(scene)
 }
 
 fn default_version() -> String {
-    "0.2".to_string()
+    "0.1".to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -253,6 +510,8 @@ pub struct PointerClick {
     pub ring_radius: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sfx: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -284,6 +543,8 @@ pub struct CameraSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<Vec<CameraFrameKey>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<CameraFollowSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drift: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shake: Option<Anim<f64>>,
@@ -305,7 +566,12 @@ pub struct CameraSpec {
 pub struct AudioTrack {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    pub src: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub src: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sfx: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus: Option<String>,
     #[serde(rename = "in", default, skip_serializing_if = "Option::is_none")]
     pub time_in: Option<TimeSpec>,
     #[serde(rename = "out", default, skip_serializing_if = "Option::is_none")]
@@ -314,6 +580,8 @@ pub struct AudioTrack {
     pub trim_in: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<Anim<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain_db: Option<Anim<f64>>,
     #[serde(default)]
     pub fade_in: f64,
     #[serde(default)]
@@ -915,6 +1183,12 @@ pub enum NodeContent {
         clicks: Vec<PointerClick>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         drags: Vec<PointerDrag>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        events: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        click_sfx: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_sfx: Option<String>,
         #[serde(default = "default_true")]
         constant_screen_size: bool,
     },
@@ -1011,6 +1285,66 @@ pub enum NodeContent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         radius: Option<f64>,
     },
+    Captions {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        src: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        words: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        style: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        font: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        weight: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        highlight: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spoken: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        highlight_background: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        background: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uppercase: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tracking: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_lines: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line_height: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        align: Option<TextAlign>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        safe: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        linger: Option<f64>,
+    },
+    WindowFrame {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chrome: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bar_height: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bar_color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title_color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        border_color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        border_width: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shadow: Option<bool>,
+        #[serde(default)]
+        children: Vec<Node>,
+    },
     Gpu {
         op: String,
         #[serde(default)]
@@ -1095,6 +1429,8 @@ pub struct ResolvedCamera {
     pub focus: Option<ResolvedAnim<f64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aperture: Option<ResolvedAnim<f64>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub synthetic_motion: bool,
     pub effects: Vec<ResolvedEffect>,
 }
 
@@ -1112,10 +1448,14 @@ impl ResolvedCamera {
 pub struct ResolvedAudioTrack {
     pub id: String,
     pub src: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus: Option<String>,
     pub time_in: f64,
     pub duration: Option<f64>,
     pub trim_in: f64,
     pub volume: ResolvedAnim<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain_db: Option<ResolvedAnim<f64>>,
     pub fade_in: f64,
     pub fade_out: f64,
     pub rate: f64,
@@ -1344,6 +1684,26 @@ pub enum ResolvedContent {
         padding: Option<f64>,
         radius: Option<f64>,
     },
+    Captions {
+        src: Option<String>,
+        words: Option<String>,
+        style: Option<String>,
+        font: Option<String>,
+        size: Option<f64>,
+        weight: Option<f64>,
+        color: Option<String>,
+        highlight: Option<String>,
+        spoken: Option<String>,
+        highlight_background: Option<String>,
+        background: Option<String>,
+        uppercase: Option<bool>,
+        tracking: Option<f64>,
+        max_lines: Option<u32>,
+        line_height: Option<f64>,
+        align: Option<TextAlign>,
+        safe: Option<String>,
+        linger: Option<f64>,
+    },
     Gpu {
         op: String,
         params: BTreeMap<String, Value>,
@@ -1358,8 +1718,16 @@ pub struct ResolvedScene {
     pub meta: Option<SceneMeta>,
     pub canvas: Canvas,
     pub markers: BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cues: Option<ResolvedCues>,
     pub camera: Option<ResolvedCamera>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mix: Option<AudioMixSpec>,
     pub audio: Vec<ResolvedAudioTrack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shots: Vec<ResolvedShot>,
     pub nodes: Vec<ResolvedNode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hud: Vec<ResolvedNode>,
     pub requires_gpu: bool,
 }

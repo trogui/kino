@@ -45,17 +45,35 @@ pub struct LayoutMap {
 }
 
 pub fn compute_layout(scene: &ResolvedScene) -> LayoutMap {
+    let mut boxes = BTreeMap::new();
+    layout_node_list(&scene.nodes, scene.canvas.width, scene.canvas.height, &mut boxes);
+    for shot in &scene.shots {
+        layout_node_list(&shot.nodes, scene.canvas.width, scene.canvas.height, &mut boxes);
+    }
+    layout_node_list(&scene.hud, scene.canvas.width, scene.canvas.height, &mut boxes);
+    LayoutMap { boxes }
+}
+
+fn layout_node_list(
+    nodes: &[ResolvedNode],
+    canvas_w: u32,
+    canvas_h: u32,
+    boxes: &mut BTreeMap<String, RectBox>,
+) {
+    if nodes.is_empty() {
+        return;
+    }
     let mut tree: TaffyTree<()> = TaffyTree::new();
     let mut id_map: HashMap<NodeId, String> = HashMap::new();
 
     let mut root_children = Vec::new();
-    for node in &scene.nodes {
+    for node in nodes {
         let nid = build_taffy_node(
             &mut tree,
             node,
             true,
             None,
-            scene.canvas.width as f64,
+            canvas_w as f64,
             &mut id_map,
         );
         root_children.push(nid);
@@ -64,8 +82,8 @@ pub fn compute_layout(scene: &ResolvedScene) -> LayoutMap {
     let root_style = Style {
         display: Display::Block,
         size: Size {
-            width: length(scene.canvas.width as f32),
-            height: length(scene.canvas.height as f32),
+            width: length(canvas_w as f32),
+            height: length(canvas_h as f32),
         },
         ..Default::default()
     };
@@ -77,20 +95,17 @@ pub fn compute_layout(scene: &ResolvedScene) -> LayoutMap {
     tree.compute_layout(
         root,
         Size {
-            width: AvailableSpace::Definite(scene.canvas.width as f32),
-            height: AvailableSpace::Definite(scene.canvas.height as f32),
+            width: AvailableSpace::Definite(canvas_w as f32),
+            height: AvailableSpace::Definite(canvas_h as f32),
         },
     )
     .expect("taffy layout computation");
 
-    let mut boxes = BTreeMap::new();
-    collect_world_boxes(&tree, root, 0.0, 0.0, &id_map, &mut boxes);
+    collect_world_boxes(&tree, root, 0.0, 0.0, &id_map, boxes);
 
-    for node in &scene.nodes {
-        populate_mask_boxes(node, &mut boxes);
+    for node in nodes {
+        populate_mask_boxes(node, boxes);
     }
-
-    LayoutMap { boxes }
 }
 
 fn populate_mask_boxes(node: &ResolvedNode, boxes: &mut BTreeMap<String, RectBox>) {
@@ -333,6 +348,7 @@ fn build_taffy_node(
         | ResolvedContent::Video { .. }
         | ResolvedContent::Svg { .. }
         | ResolvedContent::Code { .. }
+        | ResolvedContent::Captions { .. }
         | ResolvedContent::Gpu { .. } => {
             if node.fill_parent {
                 style.size = Size {

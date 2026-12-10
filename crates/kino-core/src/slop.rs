@@ -32,7 +32,15 @@ pub fn analyze_slop_with(
     let canvas_area = (scene.canvas.width as f64 * scene.canvas.height as f64).max(1.0);
     let mut stats = SceneScan::default();
     for n in &scene.nodes {
-        scan_node(n, &layout.boxes, canvas_area, &mut stats);
+        scan_node(n, &layout.boxes, canvas_area, 0.0, &mut stats);
+    }
+    for shot in &scene.shots {
+        for n in &shot.nodes {
+            scan_node(n, &layout.boxes, canvas_area, shot.start, &mut stats);
+        }
+    }
+    for n in &scene.hud {
+        scan_node(n, &layout.boxes, canvas_area, 0.0, &mut stats);
     }
 
     let bg = fp.background_oklab;
@@ -398,6 +406,7 @@ fn scan_node(
     node: &ResolvedNode,
     boxes: &std::collections::BTreeMap<String, crate::layout::RectBox>,
     canvas_area: f64,
+    time_offset: f64,
     stats: &mut SceneScan,
 ) {
     if node.hidden {
@@ -416,11 +425,13 @@ fn scan_node(
 
     if !matches!(node.content, ResolvedContent::Group { .. }) {
         stats.leaf_count += 1;
-        stats.entry_times.push(node.time_in);
+        stats.entry_times.push(time_offset + node.time_in);
         let is_backdrop = matches!(node.content, ResolvedContent::Gpu { .. })
             || node_area >= canvas_area * 0.85;
         if !is_backdrop && node_area > 0.0 {
-            stats.fg_leaves.push((node.time_in, node.time_out, node_area));
+            stats
+                .fg_leaves
+                .push((time_offset + node.time_in, time_offset + node.time_out, node_area));
         }
     }
 
@@ -442,7 +453,7 @@ fn scan_node(
                 }
             }
             for c in children {
-                scan_node(c, boxes, canvas_area, stats);
+                scan_node(c, boxes, canvas_area, time_offset, stats);
             }
         }
         ResolvedContent::Rect { fill, radius, .. } => {

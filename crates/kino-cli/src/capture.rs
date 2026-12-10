@@ -30,20 +30,83 @@ pub struct CaptureSpec {
     pub hide: Vec<String>,
     #[serde(default)]
     pub shots: Vec<CaptureShot>,
+    #[serde(default)]
+    pub clips: Vec<CaptureClip>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CaptureDrag {
-    pub from: [f64; 2],
-    pub to: [f64; 2],
+    #[serde(default)]
+    pub from: Option<[f64; 2]>,
+    #[serde(default)]
+    pub to: Option<[f64; 2]>,
+    #[serde(default)]
+    pub from_selector: Option<String>,
+    #[serde(default)]
+    pub to_selector: Option<String>,
     #[serde(default = "default_drag_steps")]
     pub steps: u32,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
     #[serde(default)]
     pub frames_dir: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CaptureType {
+    #[serde(default)]
+    pub selector: Option<String>,
+    pub text: String,
+    #[serde(default = "default_type_delay")]
+    pub delay_ms: u64,
+    #[serde(default)]
+    pub clear: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CaptureScroll {
+    #[serde(default)]
+    pub selector: Option<String>,
+    #[serde(default)]
+    pub x: Option<f64>,
+    #[serde(default)]
+    pub y: Option<f64>,
+    #[serde(default)]
+    pub dx: f64,
+    #[serde(default)]
+    pub dy: f64,
+    #[serde(default = "default_scroll_steps")]
+    pub steps: u32,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+}
+
 fn default_drag_steps() -> u32 {
     30
+}
+
+fn default_type_delay() -> u64 {
+    45
+}
+
+fn default_scroll_steps() -> u32 {
+    12
+}
+
+fn default_clip_fps() -> u32 {
+    60
+}
+
+fn default_clip_mode() -> String {
+    "realtime".to_string()
+}
+
+fn default_settle_ms() -> u64 {
+    300
+}
+
+fn default_tail_ms() -> u64 {
+    600
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -56,7 +119,17 @@ pub struct CaptureShot {
     #[serde(default)]
     pub click: Option<String>,
     #[serde(default)]
+    pub click_pos: Option<[f64; 2]>,
+    #[serde(default)]
     pub hover: Option<String>,
+    #[serde(default, rename = "type", alias = "type_text")]
+    pub type_text: Option<CaptureType>,
+    #[serde(default)]
+    pub press: Option<String>,
+    #[serde(default)]
+    pub scroll: Option<CaptureScroll>,
+    #[serde(default)]
+    pub eval: Option<String>,
     #[serde(default)]
     pub drag: Option<CaptureDrag>,
     #[serde(default)]
@@ -69,11 +142,124 @@ pub struct CaptureShot {
     pub selectors: BTreeMap<String, String>,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CaptureClip {
+    pub name: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub wait_until: Option<String>,
+    #[serde(default = "default_clip_fps")]
+    pub fps: u32,
+    #[serde(default = "default_clip_mode")]
+    pub mode: String,
+    #[serde(default = "default_settle_ms")]
+    pub settle_ms: u64,
+    #[serde(default = "default_tail_ms")]
+    pub tail_ms: u64,
+    #[serde(default)]
+    pub hide: Vec<String>,
+    #[serde(default)]
+    pub selectors: BTreeMap<String, String>,
+    #[serde(default)]
+    pub steps: Vec<CaptureStep>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum CaptureStep {
+    Wait {
+        ms: u64,
+    },
+    WaitFor {
+        selector: String,
+        #[serde(default)]
+        state: Option<String>,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
+    Move {
+        #[serde(default)]
+        selector: Option<String>,
+        #[serde(default)]
+        to: Option<[f64; 2]>,
+        #[serde(default)]
+        duration_ms: Option<u64>,
+    },
+    Hover {
+        selector: String,
+        #[serde(default)]
+        duration_ms: Option<u64>,
+    },
+    Click {
+        #[serde(default)]
+        selector: Option<String>,
+        #[serde(default)]
+        pos: Option<[f64; 2]>,
+        #[serde(default)]
+        move_ms: Option<u64>,
+        #[serde(default)]
+        hold_ms: Option<u64>,
+    },
+    Type {
+        #[serde(default)]
+        selector: Option<String>,
+        text: String,
+        #[serde(default = "default_type_delay")]
+        delay_ms: u64,
+        #[serde(default)]
+        clear: bool,
+    },
+    Press {
+        key: String,
+    },
+    Scroll {
+        #[serde(default)]
+        selector: Option<String>,
+        #[serde(default)]
+        x: Option<f64>,
+        #[serde(default)]
+        y: Option<f64>,
+        #[serde(default)]
+        dx: f64,
+        #[serde(default)]
+        dy: f64,
+        #[serde(default = "default_scroll_steps")]
+        steps: u32,
+        #[serde(default)]
+        duration_ms: Option<u64>,
+    },
+    Drag {
+        #[serde(default)]
+        from: Option<[f64; 2]>,
+        #[serde(default)]
+        to: Option<[f64; 2]>,
+        #[serde(default)]
+        from_selector: Option<String>,
+        #[serde(default)]
+        to_selector: Option<String>,
+        #[serde(default = "default_drag_steps")]
+        steps: u32,
+        #[serde(default)]
+        duration_ms: Option<u64>,
+    },
+    Eval {
+        script: String,
+    },
+    Measure {
+        selectors: BTreeMap<String, String>,
+    },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CaptureReport {
     pub out_dir: String,
     pub boxes_file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events_file: Option<String>,
     pub shots: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<String>,
     pub box_count: usize,
     pub blocked_writes: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -101,12 +287,41 @@ impl Drop for TempFileGuard {
     }
 }
 
+fn find_ffmpeg_binary() -> Option<String> {
+    if let Ok(p) = std::env::var("KINO_FFMPEG_BIN") {
+        if Path::new(&p).is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let cand = dir.join("ffmpeg");
+            if cand.is_file() {
+                return Some(cand.display().to_string());
+            }
+        }
+    }
+    for cand in ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"] {
+        if Path::new(cand).is_file() {
+            return Some(cand.to_string());
+        }
+    }
+    None
+}
+
 pub fn run_capture(spec_path: &Path, out_override: Option<&Path>) -> Result<CaptureReport> {
     let started = Instant::now();
     let raw = std::fs::read_to_string(spec_path)
         .with_context(|| format!("failed to read capture spec {}", spec_path.display()))?;
     let spec: CaptureSpec = serde_json::from_str(&raw)
         .with_context(|| format!("failed to parse capture spec {}", spec_path.display()))?;
+
+    let ffmpeg_bin = find_ffmpeg_binary();
+    if !spec.clips.is_empty() && ffmpeg_bin.is_none() {
+        return Err(anyhow!(
+            "ffmpeg not found (required for `clips` video capture). Install ffmpeg or set KINO_FFMPEG_BIN."
+        ));
+    }
 
     let base_dir = spec_path
         .parent()
@@ -145,6 +360,7 @@ pub fn run_capture(spec_path: &Path, out_override: Option<&Path>) -> Result<Capt
         "spec": spec,
         "base_dir": base_dir.canonicalize().unwrap_or_else(|_| base_dir.to_path_buf()),
         "out_dir": out_dir.canonicalize().unwrap_or_else(|_| out_dir.clone()),
+        "ffmpeg_bin": ffmpeg_bin,
     });
     std::fs::write(&config_path, serde_json::to_string(&payload)?)?;
     std::fs::write(&script_path, CAPTURE_SCRIPT)?;
@@ -188,11 +404,20 @@ pub fn run_capture(spec_path: &Path, out_override: Option<&Path>) -> Result<Capt
         }
         let npx_dir = PathBuf::from(&home).join(".npm/_npx");
         if let Ok(entries) = std::fs::read_dir(&npx_dir) {
+            let mut found: Vec<(std::time::SystemTime, String)> = Vec::new();
             for entry in entries.flatten() {
                 let nm = entry.path().join("node_modules");
                 if nm.join("playwright").is_dir() || nm.join("playwright-core").is_dir() {
-                    node_paths.push(nm.display().to_string());
+                    let mtime = entry
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .unwrap_or(UNIX_EPOCH);
+                    found.push((mtime, nm.display().to_string()));
                 }
+            }
+            found.sort_by(|a, b| b.0.cmp(&a.0));
+            for (_, p) in found {
+                node_paths.push(p);
             }
         }
     }
@@ -219,7 +444,9 @@ pub fn run_capture(spec_path: &Path, out_override: Option<&Path>) -> Result<Capt
 
 const CAPTURE_SCRIPT: &str = r#"
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -229,24 +456,79 @@ try {
 } catch {
   try {
     playwright = require('playwright-core');
-  } catch (err) {
+  } catch {
     console.error('Playwright not found. Install playwright or set NODE_PATH / KINO_PLAYWRIGHT_PATH.');
     process.exit(1);
   }
 }
 
 const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-const { spec, base_dir, out_dir } = cfg;
+const { spec, base_dir, out_dir, ffmpeg_bin } = cfg;
 
 const launchOpts = { headless: true };
 if (process.env.KINO_CHROMIUM_BIN) {
   launchOpts.executablePath = process.env.KINO_CHROMIUM_BIN;
 }
 
-const browser = await playwright.chromium.launch(launchOpts);
+const findFallbackBrowserBins = () => {
+  const bins = [];
+  const cacheDirs = [
+    process.env.PLAYWRIGHT_BROWSERS_PATH,
+    path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright'),
+    path.join(os.homedir(), '.cache', 'ms-playwright'),
+  ].filter(Boolean);
+  for (const dir of cacheDirs) {
+    if (!fs.existsSync(dir)) continue;
+    const entries = fs.readdirSync(dir)
+      .filter((n) => n.startsWith('chromium_headless_shell-') || n.startsWith('chromium-'))
+      .sort()
+      .reverse();
+    for (const name of entries) {
+      const root = path.join(dir, name);
+      for (const rel of [
+        'chrome-headless-shell-mac-arm64/chrome-headless-shell',
+        'chrome-headless-shell-mac/chrome-headless-shell',
+        'chrome-mac/headless_shell',
+        'chrome-linux/headless_shell',
+        'chrome-mac/Chromium.app/Contents/MacOS/Chromium',
+        'chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
+        'chrome-linux/chrome',
+      ]) {
+        const cand = path.join(root, rel);
+        if (fs.existsSync(cand)) bins.push(cand);
+      }
+    }
+  }
+  for (const sys of [
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+  ]) {
+    if (fs.existsSync(sys)) bins.push(sys);
+  }
+  return bins;
+};
+
+const launchBrowser = async () => {
+  try {
+    return await playwright.chromium.launch(launchOpts);
+  } catch (primaryErr) {
+    if (launchOpts.executablePath) throw primaryErr;
+    for (const bin of findFallbackBrowserBins()) {
+      try {
+        return await playwright.chromium.launch({ ...launchOpts, executablePath: bin });
+      } catch {}
+    }
+    throw primaryErr;
+  }
+};
+
+const browser = await launchBrowser();
+const dpr = spec.scale || 2;
 const ctxOpts = {
   viewport: { width: spec.viewport[0], height: spec.viewport[1] },
-  deviceScaleFactor: spec.scale || 2,
+  deviceScaleFactor: dpr,
 };
 if (spec.color_scheme) ctxOpts.colorScheme = spec.color_scheme;
 if (spec.storage_state) {
@@ -287,8 +569,10 @@ if (spec.block_writes !== false) {
   });
 }
 
+let clockInstalled = false;
 if (spec.clock && page.clock) {
   await page.clock.install({ time: new Date(spec.clock) });
+  clockInstalled = true;
 }
 
 const applyHide = async (sels, scoped) => {
@@ -325,13 +609,69 @@ const navigate = async (targetUrl, waitUntilOpt) => {
   }
 };
 
+const r2 = (n) => Math.round(n * 100) / 100;
+const r3 = (n) => Math.round(n * 1000) / 1000;
+
+const selectorCenter = async (sel) => {
+  const el = await page.$(sel);
+  if (!el) return null;
+  const b = await el.boundingBox();
+  if (!b) return null;
+  return [r2(b.x + b.width * 0.5), r2(b.y + b.height * 0.5)];
+};
+
+const measureSelectors = async (scopeName, selMap, targetBoxes, missingList) => {
+  if (!selMap) return;
+  for (const [key, sel] of Object.entries(selMap)) {
+    const el = await page.$(sel);
+    if (el) {
+      const b = await el.boundingBox();
+      if (b) {
+        const rect = [r2(b.x), r2(b.y), r2(b.width), r2(b.height)];
+        targetBoxes[key] = rect;
+        targetBoxes[`${scopeName}.${key}`] = rect;
+      } else {
+        missingList.push(`${scopeName}.${key} (${sel}): zero bounding box`);
+      }
+    } else {
+      missingList.push(`${scopeName}.${key} (${sel})`);
+    }
+  }
+};
+
+const nudgeCompositor = async () => {
+  await page.evaluate(() => {
+    let el = document.getElementById('__kino_pulse');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = '__kino_pulse';
+      el.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;pointer-events:none;z-index:2147483647;background:#808080;opacity:0.004;';
+      document.documentElement.appendChild(el);
+    }
+    el.style.opacity = el.style.opacity === '0.004' ? '0.008' : '0.004';
+  });
+};
+
+const removePulse = async () => {
+  await page.evaluate(() => {
+    const el = document.getElementById('__kino_pulse');
+    if (el) el.remove();
+  }).catch(() => {});
+};
+
 await navigate(spec.url, spec.wait_until);
 await applyHide(spec.hide, false);
 
 const boxes = {};
 const shots = [];
+const clips = [];
+const eventsClips = {};
 const missingSelectors = [];
-const shotList = spec.shots && spec.shots.length > 0 ? spec.shots : [{ name: 'capture', selectors: {} }];
+
+const hasClips = Array.isArray(spec.clips) && spec.clips.length > 0;
+const shotList = (spec.shots && spec.shots.length > 0)
+  ? spec.shots
+  : (hasClips ? [] : [{ name: 'capture', selectors: {} }]);
 
 for (const shot of shotList) {
   if (shot.url) {
@@ -350,62 +690,547 @@ for (const shot of shotList) {
   if (shot.click) {
     await page.click(shot.click);
   }
-  if (shot.drag) {
-    const { from, to, steps = 30, frames_dir } = shot.drag;
-    const fdir = frames_dir ? path.join(out_dir, frames_dir) : null;
-    if (fdir) fs.mkdirSync(fdir, { recursive: true });
-    await page.mouse.move(from[0], from[1]);
-    await page.mouse.down();
-    for (let i = 0; i <= steps; i++) {
-      const u = steps > 0 ? i / steps : 1;
-      const x = from[0] + (to[0] - from[0]) * u;
-      const y = from[1] + (to[1] - from[1]) * u;
-      await page.mouse.move(x, y);
-      if (fdir) {
-        const fp = path.join(fdir, `frame_${String(i).padStart(4, '0')}.png`);
-        await page.screenshot({ path: fp });
+  if (shot.click_pos) {
+    await page.mouse.click(shot.click_pos[0], shot.click_pos[1]);
+  }
+  if (shot.type) {
+    const tcfg = shot.type;
+    if (tcfg.selector) {
+      await page.click(tcfg.selector);
+      if (tcfg.clear) {
+        await page.fill(tcfg.selector, '');
       }
     }
-    await page.mouse.up();
+    await page.keyboard.type(tcfg.text, { delay: tcfg.delay_ms ?? 45 });
+  }
+  if (shot.press) {
+    await page.keyboard.press(shot.press);
+  }
+  if (shot.scroll) {
+    const sc = shot.scroll;
+    let sx = sc.x ?? spec.viewport[0] * 0.5;
+    let sy = sc.y ?? spec.viewport[1] * 0.5;
+    if (sc.selector) {
+      const c = await selectorCenter(sc.selector);
+      if (c) { sx = c[0]; sy = c[1]; }
+    }
+    await page.mouse.move(sx, sy);
+    const steps = Math.max(1, sc.steps || 12);
+    for (let i = 0; i < steps; i++) {
+      await page.mouse.wheel((sc.dx || 0) / steps, (sc.dy || 0) / steps);
+      await page.waitForTimeout(16);
+    }
+  }
+  if (shot.drag) {
+    const d = shot.drag;
+    const from = d.from || (d.from_selector ? await selectorCenter(d.from_selector) : null);
+    const to = d.to || (d.to_selector ? await selectorCenter(d.to_selector) : null);
+    if (from && to) {
+      const steps = d.steps ?? 30;
+      const fdir = d.frames_dir ? path.join(out_dir, d.frames_dir) : null;
+      if (fdir) fs.mkdirSync(fdir, { recursive: true });
+      await page.mouse.move(from[0], from[1]);
+      await page.mouse.down();
+      for (let i = 0; i <= steps; i++) {
+        const u = steps > 0 ? i / steps : 1;
+        const x = from[0] + (to[0] - from[0]) * u;
+        const y = from[1] + (to[1] - from[1]) * u;
+        await page.mouse.move(x, y);
+        if (fdir) {
+          const fp = path.join(fdir, `frame_${String(i).padStart(4, '0')}.png`);
+          await page.screenshot({ path: fp });
+        }
+      }
+      await page.mouse.up();
+    }
+  }
+  if (shot.eval) {
+    await page.evaluate(shot.eval);
   }
   if (shot.wait_ms && shot.wait_ms > 0) {
     await page.waitForTimeout(shot.wait_ms);
   }
-  if (shot.selectors) {
-    for (const [key, sel] of Object.entries(shot.selectors)) {
-      const el = await page.$(sel);
-      if (el) {
-        const b = await el.boundingBox();
-        if (b) {
-          const rect = [
-            Math.round(b.x * 100) / 100,
-            Math.round(b.y * 100) / 100,
-            Math.round(b.width * 100) / 100,
-            Math.round(b.height * 100) / 100,
-          ];
-          boxes[key] = rect;
-          boxes[`${shot.name}.${key}`] = rect;
-        } else {
-          missingSelectors.push(`${shot.name}.${key} (${sel}): zero bounding box`);
-        }
-      } else {
-        missingSelectors.push(`${shot.name}.${key} (${sel})`);
-      }
-    }
-  }
+  await measureSelectors(shot.name, shot.selectors, boxes, missingSelectors);
   const pngPath = path.join(out_dir, `${shot.name}.png`);
   await page.screenshot({ path: pngPath });
   shots.push(pngPath);
 }
 
+const easeInOut = (u) => (u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2);
+
+const encodeClipConcat = (ffmpeg, frameEntries, totalDur, fps, outMp4, targetW, targetH) => {
+  const listPath = path.join(path.dirname(frameEntries[0].file), 'concat.txt');
+  const lines = [];
+  for (let i = 0; i < frameEntries.length; i++) {
+    const f = frameEntries[i];
+    const nextTs = i + 1 < frameEntries.length ? frameEntries[i + 1].ts : totalDur;
+    const dur = Math.max(1 / Math.max(fps, 1), nextTs - f.ts);
+    const esc = f.file.replace(/'/g, "'\\''");
+    lines.push(`file '${esc}'`);
+    lines.push(`duration ${dur.toFixed(6)}`);
+  }
+  const lastEsc = frameEntries[frameEntries.length - 1].file.replace(/'/g, "'\\''");
+  lines.push(`file '${lastEsc}'`);
+  fs.writeFileSync(listPath, lines.join('\n') + '\n');
+
+  const evenW = Math.floor(targetW / 2) * 2;
+  const evenH = Math.floor(targetH / 2) * 2;
+  execFileSync(ffmpeg, [
+    '-y',
+    '-f', 'concat',
+    '-safe', '0',
+    '-i', listPath,
+    '-vf', `scale=${evenW}:${evenH}:flags=lanczos`,
+    '-r', String(fps),
+    '-vsync', 'cfr',
+    '-t', totalDur.toFixed(4),
+    '-c:v', 'libx264',
+    '-pix_fmt', 'yuv420p',
+    '-preset', 'veryfast',
+    '-crf', '14',
+    '-movflags', '+faststart',
+    outMp4,
+  ], { stdio: 'pipe' });
+};
+
+const encodeClipSeq = (ffmpeg, tmpDir, fps, outMp4, targetW, targetH) => {
+  const evenW = Math.floor(targetW / 2) * 2;
+  const evenH = Math.floor(targetH / 2) * 2;
+  execFileSync(ffmpeg, [
+    '-y',
+    '-framerate', String(fps),
+    '-i', path.join(tmpDir, 'f_%06d.png'),
+    '-vf', `scale=${evenW}:${evenH}:flags=lanczos`,
+    '-c:v', 'libx264',
+    '-pix_fmt', 'yuv420p',
+    '-preset', 'veryfast',
+    '-crf', '14',
+    '-movflags', '+faststart',
+    outMp4,
+  ], { stdio: 'pipe' });
+};
+
+for (const clip of (spec.clips || [])) {
+  if (clip.url) {
+    await navigate(clip.url, clip.wait_until);
+    await applyHide(spec.hide, false);
+  } else {
+    await clearShotHide();
+  }
+  await applyHide(clip.hide, true);
+
+  const fps = Math.max(1, clip.fps || 60);
+  const mode = clip.mode || 'realtime';
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `kino_clip_${clip.name}_`));
+  const outMp4 = path.join(out_dir, `${clip.name}.mp4`);
+
+  const clipBoxes = {};
+  const waypoints = [];
+  const clicks = [];
+  const drags = [];
+  const keys = [];
+  let cursor = [r2(spec.viewport[0] * 0.5), r2(spec.viewport[1] * 0.5)];
+
+  try {
+    await measureSelectors(clip.name, clip.selectors, clipBoxes, missingSelectors);
+    Object.assign(boxes, clipBoxes);
+
+    if (mode === 'step') {
+      if (!clockInstalled && page.clock) {
+        await page.clock.install();
+        clockInstalled = true;
+      }
+      const dtMs = 1000 / fps;
+      let frameIdx = 0;
+      let virtualT = 0;
+
+      const snapFrame = async () => {
+        const fp = path.join(tmpDir, `f_${String(frameIdx).padStart(6, '0')}.png`);
+        await page.screenshot({ path: fp });
+        frameIdx += 1;
+      };
+
+      const stepTime = async (ms) => {
+        const n = Math.max(1, Math.round(ms / dtMs));
+        for (let i = 0; i < n; i++) {
+          if (clockInstalled && page.clock) {
+            await page.clock.fastForward(dtMs);
+          } else {
+            await page.waitForTimeout(Math.max(1, Math.round(dtMs)));
+          }
+          virtualT += dtMs / 1000;
+          await snapFrame();
+        }
+      };
+
+      const stepMoveTo = async (target, durMs) => {
+        const from = [cursor[0], cursor[1]];
+        const n = Math.max(1, Math.round((durMs || 360) / dtMs));
+        waypoints.push({ t: r3(virtualT), pos: [r2(from[0]), r2(from[1])] });
+        for (let i = 1; i <= n; i++) {
+          const u = easeInOut(i / n);
+          const x = from[0] + (target[0] - from[0]) * u;
+          const y = from[1] + (target[1] - from[1]) * u;
+          cursor = [r2(x), r2(y)];
+          await page.mouse.move(x, y);
+          if (clockInstalled && page.clock) {
+            await page.clock.fastForward(dtMs);
+          }
+          virtualT += dtMs / 1000;
+          await snapFrame();
+        }
+        waypoints.push({ t: r3(virtualT), pos: [r2(cursor[0]), r2(cursor[1])] });
+      };
+
+      await page.mouse.move(cursor[0], cursor[1]);
+      await snapFrame();
+      waypoints.push({ t: 0, pos: [cursor[0], cursor[1]] });
+      if ((clip.settle_ms ?? 300) > 0) {
+        await stepTime(clip.settle_ms ?? 300);
+      }
+
+      for (const step of (clip.steps || [])) {
+        switch (step.action) {
+          case 'wait':
+            if (step.ms > 0) await stepTime(step.ms);
+            break;
+          case 'wait_for':
+            await page.waitForSelector(step.selector, { state: step.state || 'visible', timeout: step.timeout_ms || 15000 });
+            await snapFrame();
+            break;
+          case 'move': {
+            const target = step.to || (step.selector ? await selectorCenter(step.selector) : null);
+            if (target) await stepMoveTo(target, step.duration_ms ?? 380);
+            break;
+          }
+          case 'hover': {
+            const target = await selectorCenter(step.selector);
+            if (target) {
+              await stepMoveTo(target, step.duration_ms ?? 340);
+            } else {
+              missingSelectors.push(`${clip.name}.hover (${step.selector})`);
+            }
+            break;
+          }
+          case 'click': {
+            const target = step.pos || (step.selector ? await selectorCenter(step.selector) : null);
+            if (target) {
+              await stepMoveTo(target, step.move_ms ?? 340);
+              const clickT = r3(virtualT);
+              await page.mouse.down();
+              await stepTime(step.hold_ms ?? 60);
+              await page.mouse.up();
+              clicks.push({ t: clickT, pos: [cursor[0], cursor[1]], target: step.selector || undefined });
+              await snapFrame();
+            } else if (step.selector) {
+              missingSelectors.push(`${clip.name}.click (${step.selector})`);
+            }
+            break;
+          }
+          case 'type': {
+            if (step.selector) {
+              const target = await selectorCenter(step.selector);
+              if (target) {
+                await stepMoveTo(target, 280);
+                const clickT = r3(virtualT);
+                await page.click(step.selector);
+                clicks.push({ t: clickT, pos: [cursor[0], cursor[1]], target: step.selector });
+                if (step.clear) await page.fill(step.selector, '');
+              }
+            }
+            const delay = Math.max(16, step.delay_ms ?? 45);
+            for (const ch of step.text) {
+              keys.push({ t: r3(virtualT), key: ch });
+              await page.keyboard.type(ch, { delay: 0 });
+              await stepTime(delay);
+            }
+            break;
+          }
+          case 'press': {
+            keys.push({ t: r3(virtualT), key: step.key });
+            await page.keyboard.press(step.key);
+            await stepTime(50);
+            break;
+          }
+          case 'scroll': {
+            let sx = step.x ?? cursor[0];
+            let sy = step.y ?? cursor[1];
+            if (step.selector) {
+              const c = await selectorCenter(step.selector);
+              if (c) { sx = c[0]; sy = c[1]; }
+            }
+            await stepMoveTo([sx, sy], 200);
+            const stepsN = Math.max(1, step.steps || 12);
+            const perMs = Math.max(dtMs, (step.duration_ms || stepsN * 32) / stepsN);
+            for (let i = 0; i < stepsN; i++) {
+              await page.mouse.wheel((step.dx || 0) / stepsN, (step.dy || 0) / stepsN);
+              await stepTime(perMs);
+            }
+            break;
+          }
+          case 'drag': {
+            const from = step.from || (step.from_selector ? await selectorCenter(step.from_selector) : null);
+            const to = step.to || (step.to_selector ? await selectorCenter(step.to_selector) : null);
+            if (from && to) {
+              await stepMoveTo(from, 280);
+              const fromT = r3(virtualT);
+              await page.mouse.down();
+              const dur = step.duration_ms ?? Math.max(240, (step.steps || 30) * 16);
+              await stepMoveTo(to, dur);
+              const toT = r3(virtualT);
+              await page.mouse.up();
+              drags.push({ from_t: fromT, to_t: toT, from: [r2(from[0]), r2(from[1])], to: [r2(to[0]), r2(to[1])] });
+              await snapFrame();
+            }
+            break;
+          }
+          case 'eval':
+            await page.evaluate(step.script);
+            await snapFrame();
+            break;
+          case 'measure':
+            await measureSelectors(clip.name, step.selectors, clipBoxes, missingSelectors);
+            Object.assign(boxes, clipBoxes);
+            break;
+        }
+      }
+
+      if ((clip.tail_ms ?? 600) > 0) {
+        await stepTime(clip.tail_ms ?? 600);
+      }
+
+      const targetW = Math.round(spec.viewport[0] * dpr);
+      const targetH = Math.round(spec.viewport[1] * dpr);
+      encodeClipSeq(ffmpeg_bin, tmpDir, fps, outMp4, targetW, targetH);
+      const duration = r3(Math.max(virtualT, frameIdx / fps));
+      clips.push(outMp4);
+      eventsClips[clip.name] = {
+        video: `${clip.name}.mp4`,
+        fps,
+        duration,
+        viewport: spec.viewport,
+        scale: dpr,
+        waypoints,
+        clicks,
+        drags,
+        keys,
+        boxes: clipBoxes,
+      };
+    } else {
+      const cdp = await context.newCDPSession(page);
+      const frames = [];
+      let fIdx = 0;
+      let startMs = performance.now();
+      const nowSec = () => Math.max(0, (performance.now() - startMs) / 1000);
+
+      cdp.on('Page.screencastFrame', (ev) => {
+        const ts = nowSec();
+        const file = path.join(tmpDir, `f_${String(fIdx++).padStart(6, '0')}.png`);
+        fs.writeFileSync(file, Buffer.from(ev.data, 'base64'));
+        frames.push({ file, ts });
+        cdp.send('Page.screencastFrameAck', { sessionId: ev.sessionId }).catch(() => {});
+      });
+
+      const targetW = Math.round(spec.viewport[0] * dpr);
+      const targetH = Math.round(spec.viewport[1] * dpr);
+      await cdp.send('Page.startScreencast', {
+        format: 'png',
+        maxWidth: targetW,
+        maxHeight: targetH,
+        everyNthFrame: 1,
+      });
+      startMs = performance.now();
+      await nudgeCompositor();
+      await page.mouse.move(cursor[0], cursor[1]);
+      waypoints.push({ t: 0, pos: [cursor[0], cursor[1]] });
+
+      const smoothMove = async (target, durMs) => {
+        const from = [cursor[0], cursor[1]];
+        const totalMs = Math.max(40, durMs || 380);
+        const stepsN = Math.max(4, Math.round(totalMs / 16));
+        const t0 = nowSec();
+        waypoints.push({ t: r3(t0), pos: [r2(from[0]), r2(from[1])] });
+        const stepStart = performance.now();
+        for (let i = 1; i <= stepsN; i++) {
+          const u = easeInOut(i / stepsN);
+          const x = from[0] + (target[0] - from[0]) * u;
+          const y = from[1] + (target[1] - from[1]) * u;
+          cursor = [r2(x), r2(y)];
+          await page.mouse.move(x, y);
+          const want = stepStart + (totalMs * i) / stepsN;
+          const rem = want - performance.now();
+          if (rem > 2) await page.waitForTimeout(rem);
+        }
+        waypoints.push({ t: r3(nowSec()), pos: [r2(cursor[0]), r2(cursor[1])] });
+      };
+
+      if ((clip.settle_ms ?? 300) > 0) {
+        await page.waitForTimeout(clip.settle_ms ?? 300);
+      }
+
+      for (const step of (clip.steps || [])) {
+        switch (step.action) {
+          case 'wait':
+            if (step.ms > 0) await page.waitForTimeout(step.ms);
+            break;
+          case 'wait_for':
+            await page.waitForSelector(step.selector, { state: step.state || 'visible', timeout: step.timeout_ms || 15000 });
+            break;
+          case 'move': {
+            const target = step.to || (step.selector ? await selectorCenter(step.selector) : null);
+            if (target) await smoothMove(target, step.duration_ms ?? 380);
+            break;
+          }
+          case 'hover': {
+            const target = await selectorCenter(step.selector);
+            if (target) {
+              await smoothMove(target, step.duration_ms ?? 340);
+            } else {
+              missingSelectors.push(`${clip.name}.hover (${step.selector})`);
+            }
+            break;
+          }
+          case 'click': {
+            const target = step.pos || (step.selector ? await selectorCenter(step.selector) : null);
+            if (target) {
+              await smoothMove(target, step.move_ms ?? 340);
+              const clickT = r3(nowSec());
+              await page.mouse.down();
+              await page.waitForTimeout(step.hold_ms ?? 55);
+              await page.mouse.up();
+              clicks.push({ t: clickT, pos: [cursor[0], cursor[1]], target: step.selector || undefined });
+              await nudgeCompositor();
+            } else if (step.selector) {
+              missingSelectors.push(`${clip.name}.click (${step.selector})`);
+            }
+            break;
+          }
+          case 'type': {
+            if (step.selector) {
+              const target = await selectorCenter(step.selector);
+              if (target) {
+                await smoothMove(target, 280);
+                const clickT = r3(nowSec());
+                await page.click(step.selector);
+                clicks.push({ t: clickT, pos: [cursor[0], cursor[1]], target: step.selector });
+                if (step.clear) await page.fill(step.selector, '');
+              }
+            }
+            const delay = Math.max(12, step.delay_ms ?? 45);
+            for (const ch of step.text) {
+              keys.push({ t: r3(nowSec()), key: ch });
+              await page.keyboard.type(ch, { delay: 0 });
+              await page.waitForTimeout(delay);
+            }
+            break;
+          }
+          case 'press': {
+            keys.push({ t: r3(nowSec()), key: step.key });
+            await page.keyboard.press(step.key);
+            await page.waitForTimeout(40);
+            break;
+          }
+          case 'scroll': {
+            let sx = step.x ?? cursor[0];
+            let sy = step.y ?? cursor[1];
+            if (step.selector) {
+              const c = await selectorCenter(step.selector);
+              if (c) { sx = c[0]; sy = c[1]; }
+            }
+            await smoothMove([sx, sy], 220);
+            const stepsN = Math.max(1, step.steps || 12);
+            const perMs = Math.max(12, (step.duration_ms || stepsN * 24) / stepsN);
+            for (let i = 0; i < stepsN; i++) {
+              await page.mouse.wheel((step.dx || 0) / stepsN, (step.dy || 0) / stepsN);
+              await page.waitForTimeout(perMs);
+            }
+            break;
+          }
+          case 'drag': {
+            const from = step.from || (step.from_selector ? await selectorCenter(step.from_selector) : null);
+            const to = step.to || (step.to_selector ? await selectorCenter(step.to_selector) : null);
+            if (from && to) {
+              await smoothMove(from, 280);
+              const fromT = r3(nowSec());
+              await page.mouse.down();
+              const dur = step.duration_ms ?? Math.max(260, (step.steps || 30) * 16);
+              await smoothMove(to, dur);
+              const toT = r3(nowSec());
+              await page.mouse.up();
+              drags.push({ from_t: fromT, to_t: toT, from: [r2(from[0]), r2(from[1])], to: [r2(to[0]), r2(to[1])] });
+              await nudgeCompositor();
+            }
+            break;
+          }
+          case 'eval':
+            await page.evaluate(step.script);
+            await nudgeCompositor();
+            break;
+          case 'measure':
+            await measureSelectors(clip.name, step.selectors, clipBoxes, missingSelectors);
+            Object.assign(boxes, clipBoxes);
+            break;
+        }
+      }
+
+      if ((clip.tail_ms ?? 600) > 0) {
+        await page.waitForTimeout(clip.tail_ms ?? 600);
+      }
+      await nudgeCompositor();
+      await page.waitForTimeout(60);
+      const totalDur = Math.max(0.1, nowSec());
+      await cdp.send('Page.stopScreencast');
+      await cdp.detach().catch(() => {});
+      await removePulse();
+
+      if (frames.length === 0) {
+        const fp = path.join(tmpDir, 'f_000000.png');
+        await page.screenshot({ path: fp });
+        frames.push({ file: fp, ts: 0 });
+      }
+      frames[0].ts = 0;
+      encodeClipConcat(ffmpeg_bin, frames, totalDur, fps, outMp4, targetW, targetH);
+
+      clips.push(outMp4);
+      eventsClips[clip.name] = {
+        video: `${clip.name}.mp4`,
+        fps,
+        duration: r3(totalDur),
+        viewport: spec.viewport,
+        scale: dpr,
+        waypoints,
+        clicks,
+        drags,
+        keys,
+        boxes: clipBoxes,
+      };
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
 const boxesPath = path.join(out_dir, 'boxes.json');
-fs.writeFileSync(boxesPath, JSON.stringify({ viewport: spec.viewport, scale: spec.scale || 2, boxes }, null, 2));
+fs.writeFileSync(boxesPath, JSON.stringify({ viewport: spec.viewport, scale: dpr, boxes }, null, 2));
+
+let eventsFile = null;
+if (Object.keys(eventsClips).length > 0) {
+  eventsFile = path.join(out_dir, 'events.json');
+  fs.writeFileSync(eventsFile, JSON.stringify({
+    viewport: spec.viewport,
+    scale: dpr,
+    clips: eventsClips,
+  }, null, 2));
+}
+
 await browser.close();
 
 process.stdout.write(JSON.stringify({
   out_dir,
   boxes_file: boxesPath,
+  events_file: eventsFile,
   shots,
+  clips,
   box_count: Object.keys(boxes).length,
   blocked_writes: blockedWrites,
   missing_selectors: missingSelectors,

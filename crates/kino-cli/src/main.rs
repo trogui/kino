@@ -126,6 +126,29 @@ enum Commands {
     Beats {
         audio: PathBuf,
     },
+    Voiceover {
+        text: String,
+        #[arg(short, long)]
+        out: PathBuf,
+        #[arg(long)]
+        words: Option<PathBuf>,
+        #[arg(long)]
+        voice: Option<String>,
+        #[arg(long)]
+        rate: Option<f64>,
+        #[arg(long)]
+        json: bool,
+    },
+    Sfx {
+        #[arg(long)]
+        list: bool,
+        #[arg(long)]
+        preset: Option<String>,
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     Compare {
         #[arg(required = true, num_args = 2..)]
         scenes: Vec<PathBuf>,
@@ -699,13 +722,17 @@ fn main() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&rep)?);
             } else {
                 println!(
-                    "captured {} shot(s), {} box(es) -> {} (blocked_writes={}, {} ms)",
+                    "captured {} shot(s), {} clip(s), {} box(es) -> {} (blocked_writes={}, {} ms)",
                     rep.shots.len(),
+                    rep.clips.len(),
                     rep.box_count,
                     rep.boxes_file,
                     rep.blocked_writes,
                     rep.elapsed_ms
                 );
+                if let Some(ef) = &rep.events_file {
+                    println!("  events -> {ef}");
+                }
                 for missing in &rep.missing_selectors {
                     eprintln!("warn: selector matched nothing: {missing}");
                 }
@@ -744,6 +771,9 @@ fn main() -> Result<()> {
                 for c in &report.camera_changes {
                     println!("camera: {c}");
                 }
+                for s in &report.shots_changed {
+                    println!("shot: {s}");
+                }
                 if report.audio_changed {
                     println!("audio: changed");
                 }
@@ -768,6 +798,75 @@ fn main() -> Result<()> {
             let backend = UltrafastBackend::discover();
             let beats = backend.extract_beats(&audio)?;
             println!("{}", serde_json::to_string_pretty(&beats)?);
+        }
+        Commands::Voiceover {
+            text,
+            out,
+            words,
+            voice,
+            rate,
+            json,
+        } => {
+            let words_path = words.unwrap_or_else(|| out.with_extension("words.json"));
+            let backend = UltrafastBackend::discover();
+            let res = backend.generate_voiceover(
+                &text,
+                &out,
+                &words_path,
+                voice.as_deref(),
+                rate,
+            )?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else {
+                let fb = if res.fallback_aligned {
+                    " (fallback aligned)"
+                } else {
+                    ""
+                };
+                println!(
+                    "voiceover -> {} ({:.2}s, {} words -> {}{fb})",
+                    res.audio, res.duration, res.word_count, res.words_file
+                );
+            }
+        }
+        Commands::Sfx {
+            list,
+            preset,
+            out,
+            json,
+        } => {
+            if list || preset.is_none() {
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&kino_core::SFX_PRESETS)?);
+                } else {
+                    for name in kino_core::SFX_PRESETS {
+                        println!("{name}");
+                    }
+                }
+            } else if let Some(p) = preset {
+                let bytes = kino_core::synthesize_sfx_wav(&p)
+                    .ok_or_else(|| anyhow!("unknown SFX preset `{p}`. Run `kino sfx --list`."))?;
+                let target = out.unwrap_or_else(|| PathBuf::from(format!("{p}.wav")));
+                if let Some(parent) = target.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                }
+                std::fs::write(&target, &bytes)?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "preset": p,
+                            "out": target.display().to_string(),
+                            "bytes": bytes.len(),
+                        }))?
+                    );
+                } else {
+                    println!("sfx `{p}` -> {} ({} bytes)", target.display(), bytes.len());
+                }
+            }
         }
         Commands::Compare {
             scenes,

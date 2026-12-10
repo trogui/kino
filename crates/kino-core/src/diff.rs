@@ -18,6 +18,8 @@ pub struct DiffReport {
     pub markers_changed: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub camera_changes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shots_changed: Vec<String>,
     pub audio_changed: bool,
     pub added: Vec<String>,
     pub removed: Vec<String>,
@@ -31,7 +33,7 @@ pub fn diff_scenes(old: &ResolvedScene, new: &ResolvedScene) -> DiffReport {
     let new_layout = compute_layout(new);
 
     let canvas_changed = old.canvas != new.canvas;
-    let audio_changed = old.audio != new.audio;
+    let audio_changed = old.audio != new.audio || old.mix != new.mix || old.cues != new.cues;
 
     let mut markers_changed = Vec::new();
     for (k, v) in &new.markers {
@@ -54,12 +56,22 @@ pub fn diff_scenes(old: &ResolvedScene, new: &ResolvedScene) -> DiffReport {
         .filter(|d| d.abs() > 1e-6)
         .collect();
     let camera_changes = camera_diff(old.camera.as_ref(), new.camera.as_ref());
+    let shots_changed = shots_diff(&old.shots, &new.shots);
     let mut timing_cascades = 0usize;
 
     let mut old_map = BTreeMap::new();
     flatten_nodes(&old.nodes, &mut old_map);
+    for s in &old.shots {
+        flatten_nodes(&s.nodes, &mut old_map);
+    }
+    flatten_nodes(&old.hud, &mut old_map);
+
     let mut new_map = BTreeMap::new();
     flatten_nodes(&new.nodes, &mut new_map);
+    for s in &new.shots {
+        flatten_nodes(&s.nodes, &mut new_map);
+    }
+    flatten_nodes(&new.hud, &mut new_map);
 
     let mut added = Vec::new();
     let mut removed = Vec::new();
@@ -145,6 +157,7 @@ pub fn diff_scenes(old: &ResolvedScene, new: &ResolvedScene) -> DiffReport {
         canvas_changed,
         markers_changed,
         camera_changes,
+        shots_changed,
         audio_changed,
         added,
         removed,
@@ -222,6 +235,42 @@ fn camera_diff(old: Option<&ResolvedCamera>, new: Option<&ResolvedCamera>) -> Ve
     }
 }
 
+fn shots_diff(
+    old: &[crate::scene::ResolvedShot],
+    new: &[crate::scene::ResolvedShot],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let old_by_id: BTreeMap<&str, &crate::scene::ResolvedShot> =
+        old.iter().map(|s| (s.id.as_str(), s)).collect();
+    let new_by_id: BTreeMap<&str, &crate::scene::ResolvedShot> =
+        new.iter().map(|s| (s.id.as_str(), s)).collect();
+    for (id, ns) in &new_by_id {
+        match old_by_id.get(id) {
+            None => out.push(format!("shot `{id}` added ({:.2}s)", ns.duration)),
+            Some(os) => {
+                if (os.start - ns.start).abs() > 1e-4 || (os.duration - ns.duration).abs() > 1e-4 {
+                    out.push(format!(
+                        "shot `{id}` timing [{:.2}s, +{:.2}s] -> [{:.2}s, +{:.2}s]",
+                        os.start, os.duration, ns.start, ns.duration
+                    ));
+                }
+                if os.transition != ns.transition {
+                    out.push(format!("shot `{id}` transition changed"));
+                }
+                for ch in camera_diff(os.camera.as_ref(), ns.camera.as_ref()) {
+                    out.push(format!("shot `{id}` camera: {ch}"));
+                }
+            }
+        }
+    }
+    for id in old_by_id.keys() {
+        if !new_by_id.contains_key(id) {
+            out.push(format!("shot `{id}` removed"));
+        }
+    }
+    out
+}
+
 fn content_kind(c: &ResolvedContent) -> &'static str {
     match c {
         ResolvedContent::Group { .. } => "group",
@@ -233,6 +282,7 @@ fn content_kind(c: &ResolvedContent) -> &'static str {
         ResolvedContent::Video { .. } => "video",
         ResolvedContent::Svg { .. } => "svg",
         ResolvedContent::Code { .. } => "code",
+        ResolvedContent::Captions { .. } => "captions",
         ResolvedContent::Gpu { .. } => "gpu",
     }
 }

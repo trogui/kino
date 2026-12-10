@@ -137,6 +137,43 @@ pub fn fingerprint_scene_with(
             &mut sum_w,
         );
     }
+    for shot in &scene.shots {
+        record_fill(shot.background.as_ref(), &mut hex_counts);
+        for n in &shot.nodes {
+            collect_fp_data(
+                n,
+                &layout.boxes,
+                canvas_w,
+                canvas_h,
+                canvas_area,
+                &mut hex_counts,
+                &mut fonts,
+                &mut min_font,
+                &mut max_font,
+                &mut word_count,
+                &mut sum_wx,
+                &mut sum_wy,
+                &mut sum_w,
+            );
+        }
+    }
+    for n in &scene.hud {
+        collect_fp_data(
+            n,
+            &layout.boxes,
+            canvas_w,
+            canvas_h,
+            canvas_area,
+            &mut hex_counts,
+            &mut fonts,
+            &mut min_font,
+            &mut max_font,
+            &mut word_count,
+            &mut sum_wx,
+            &mut sum_wy,
+            &mut sum_w,
+        );
+    }
 
     let mut sorted_hex: Vec<(String, usize)> = hex_counts.into_iter().collect();
     sorted_hex.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -395,6 +432,22 @@ fn collect_fp_data(
             *min_font = min_font.min(*size);
             *max_font = max_font.max(*size);
             *word_count += strip_text_markup(text).split_whitespace().count();
+        }
+        ResolvedContent::Captions {
+            font,
+            color,
+            highlight,
+            ..
+        } => {
+            if let Some(c) = color {
+                *hex_counts.entry(c.to_ascii_lowercase()).or_insert(0) += 1;
+            }
+            if let Some(h) = highlight {
+                *hex_counts.entry(h.to_ascii_lowercase()).or_insert(0) += 1;
+            }
+            if let Some(f) = font {
+                fonts.insert(f.clone());
+            }
         }
         _ => {}
     }

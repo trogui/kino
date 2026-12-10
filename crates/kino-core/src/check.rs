@@ -4,8 +4,8 @@ use crate::fingerprint::{fingerprint_distance, fingerprint_scene_with, load_hist
 use crate::layout::{apply_transform_to_box, compute_layout, strip_text_markup, LayoutMap, RectBox};
 use crate::rhythm::analyze_rhythm_with_layout;
 use crate::scene::{
-    FillSpec, ImageFit, ResolvedContent, ResolvedEffect, ResolvedNode, ResolvedScene, Scene,
-    StrokeSpec,
+    FillSpec, ImageFit, ResolvedCamera, ResolvedContent, ResolvedEffect, ResolvedNode,
+    ResolvedScene, Scene, StrokeSpec,
 };
 use crate::slop::analyze_slop_with;
 use serde::{Deserialize, Serialize};
@@ -159,39 +159,37 @@ pub fn check_scene_for_path(
         lint_audio(track, idx, base_dir, &mut diagnostics);
     }
 
-    if let Some(cam) = &resolved.camera {
-        if let Some(pan) = &cam.pan {
-            lint_anim_vec2(pan, "/camera/pan", "camera", &mut diagnostics);
-        }
-        if let Some(zoom) = &cam.zoom {
-            lint_anim_f64(zoom, "/camera/zoom", "camera", &mut diagnostics);
-        }
-        if let Some(rot) = &cam.rotation {
-            lint_anim_f64(rot, "/camera/rotation", "camera", &mut diagnostics);
-        }
-        if let Some(sh) = &cam.shake {
-            lint_anim_f64(sh, "/camera/shake", "camera", &mut diagnostics);
-        }
-        if let Some(foc) = &cam.focus {
-            lint_anim_f64(foc, "/camera/focus", "camera", &mut diagnostics);
-        }
-        if let Some(ap) = &cam.aperture {
-            lint_anim_f64(ap, "/camera/aperture", "camera", &mut diagnostics);
-        }
-        if let Some(haze) = &cam.haze {
-            if has_placeholder(haze) {
+    if let Some(cues) = &resolved.cues {
+        if let Some(src) = &cues.src {
+            if has_placeholder(src) {
                 diagnostics.push(Diagnostic {
                     severity: Severity::Error,
                     code: "unresolved_placeholder".to_string(),
-                    message: format!("`camera.haze` still contains a placeholder: `{haze}`"),
-                    json_pointer: "/camera/haze".to_string(),
+                    message: format!("`cues.src` still contains a placeholder: `{src}`"),
+                    json_pointer: "/cues/src".to_string(),
                     node_id: None,
                     time: None,
                     fix_hint: Some("Define the key in top-level `vars`.".to_string()),
                 });
+            } else if let Some(dir) = base_dir {
+                let p = resolve_asset_path(dir, src);
+                if !p.is_file() {
+                    diagnostics.push(Diagnostic {
+                        severity: Severity::Error,
+                        code: "missing_asset".to_string(),
+                        message: format!("cues file not found: `{}`", p.display()),
+                        json_pointer: "/cues/src".to_string(),
+                        node_id: None,
+                        time: None,
+                        fix_hint: Some("Generate words JSON with `kino voiceover` or fix `cues.src`.".to_string()),
+                    });
+                }
             }
         }
-        lint_effects_anims(&cam.effects, "/camera", "camera", base_dir, &mut diagnostics);
+    }
+
+    if let Some(cam) = &resolved.camera {
+        lint_camera(cam, "/camera", "camera", base_dir, &mut diagnostics);
     }
 
     let layout = compute_layout(&resolved);
@@ -201,6 +199,8 @@ pub fn check_scene_for_path(
     lint_siblings(
         &resolved.nodes,
         &resolved,
+        resolved.canvas.duration,
+        resolved.camera.as_ref(),
         &layout,
         bg_rgb,
         false,
@@ -209,6 +209,80 @@ pub fn check_scene_for_path(
         &mut seen_ids,
         &mut diagnostics,
     );
+
+    for (idx, shot) in resolved.shots.iter().enumerate() {
+        let shot_ptr = format!("/shots/{idx}");
+        if shot.duration <= 0.0 {
+            diagnostics.push(Diagnostic {
+                severity: Severity::Error,
+                code: "invalid_duration".to_string(),
+                message: format!("shot `{}` duration ({:.3}s) must be > 0", shot.id, shot.duration),
+                json_pointer: format!("{shot_ptr}/duration"),
+                node_id: Some(shot.id.clone()),
+                time: Some(shot.start),
+                fix_hint: Some("Set shot `duration` to a positive number of seconds.".to_string()),
+            });
+        }
+        if let Some(bg) = &shot.background {
+            for c in fill_strings(bg) {
+                if has_placeholder(c) {
+                    diagnostics.push(Diagnostic {
+                        severity: Severity::Error,
+                        code: "unresolved_placeholder".to_string(),
+                        message: format!("shot `{}` `background` still contains a placeholder: `{c}`", shot.id),
+                        json_pointer: format!("{shot_ptr}/background"),
+                        node_id: Some(shot.id.clone()),
+                        time: Some(shot.start),
+                        fix_hint: Some("Define the key in top-level `vars`.".to_string()),
+                    });
+                    break;
+                }
+            }
+        }
+        if let Some(cam) = &shot.camera {
+            lint_camera(
+                cam,
+                &format!("{shot_ptr}/camera"),
+                &format!("{}.camera", shot.id),
+                base_dir,
+                &mut diagnostics,
+            );
+        }
+        let shot_bg = shot
+            .background
+            .as_ref()
+            .or(resolved.canvas.background.as_ref())
+            .and_then(fill_primary_rgb);
+        lint_siblings(
+            &shot.nodes,
+            &resolved,
+            shot.duration,
+            shot.camera.as_ref(),
+            &layout,
+            shot_bg,
+            false,
+            base_dir,
+            1.0,
+            &mut seen_ids,
+            &mut diagnostics,
+        );
+    }
+
+    if !resolved.hud.is_empty() {
+        lint_siblings(
+            &resolved.hud,
+            &resolved,
+            resolved.canvas.duration,
+            None,
+            &layout,
+            None,
+            false,
+            base_dir,
+            1.0,
+            &mut seen_ids,
+            &mut diagnostics,
+        );
+    }
 
     let rhythm = analyze_rhythm_with_layout(&resolved, &layout);
     for v in &rhythm.wcag_flash_violations {
@@ -339,9 +413,53 @@ fn rect_covers(outer: RectBox, inner: RectBox) -> bool {
     (iw * ih) / inner_area >= 0.85
 }
 
+fn lint_camera(
+    cam: &ResolvedCamera,
+    base_ptr: &str,
+    cam_id: &str,
+    base_dir: Option<&Path>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if let Some(pan) = &cam.pan {
+        lint_anim_vec2(pan, &format!("{base_ptr}/pan"), cam_id, diagnostics);
+    }
+    if let Some(zoom) = &cam.zoom {
+        lint_anim_f64(zoom, &format!("{base_ptr}/zoom"), cam_id, diagnostics);
+    }
+    if let Some(rot) = &cam.rotation {
+        lint_anim_f64(rot, &format!("{base_ptr}/rotation"), cam_id, diagnostics);
+    }
+    if let Some(sh) = &cam.shake {
+        lint_anim_f64(sh, &format!("{base_ptr}/shake"), cam_id, diagnostics);
+    }
+    if let Some(foc) = &cam.focus {
+        lint_anim_f64(foc, &format!("{base_ptr}/focus"), cam_id, diagnostics);
+    }
+    if let Some(ap) = &cam.aperture {
+        lint_anim_f64(ap, &format!("{base_ptr}/aperture"), cam_id, diagnostics);
+    }
+    if let Some(haze) = &cam.haze {
+        if has_placeholder(haze) {
+            diagnostics.push(Diagnostic {
+                severity: Severity::Error,
+                code: "unresolved_placeholder".to_string(),
+                message: format!("`{cam_id}.haze` still contains a placeholder: `{haze}`"),
+                json_pointer: format!("{base_ptr}/haze"),
+                node_id: None,
+                time: None,
+                fix_hint: Some("Define the key in top-level `vars`.".to_string()),
+            });
+        }
+    }
+    lint_effects_anims(&cam.effects, base_ptr, cam_id, base_dir, diagnostics);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn lint_siblings(
     nodes: &[ResolvedNode],
     scene: &ResolvedScene,
+    stage_duration: f64,
+    stage_camera: Option<&ResolvedCamera>,
     layout: &LayoutMap,
     inherited_bg: Option<[f64; 3]>,
     clipped: bool,
@@ -373,6 +491,8 @@ fn lint_siblings(
         lint_node(
             node,
             scene,
+            stage_duration,
+            stage_camera,
             layout,
             effective_bg,
             clipped,
@@ -417,9 +537,12 @@ fn lint_siblings(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lint_node(
     node: &ResolvedNode,
     scene: &ResolvedScene,
+    stage_duration: f64,
+    stage_camera: Option<&ResolvedCamera>,
     layout: &LayoutMap,
     inherited_bg: Option<[f64; 3]>,
     clipped: bool,
@@ -455,18 +578,18 @@ fn lint_node(
         });
     }
 
-    if node.time_out <= 0.0 || node.time_in >= scene.canvas.duration {
+    if node.time_out <= 0.0 || node.time_in >= stage_duration {
         out.push(Diagnostic {
             severity: Severity::Warning,
             code: "outside_canvas_duration".to_string(),
             message: format!(
-                "node `{}` window [{:.2}s, {:.2}s] never overlaps canvas [0, {:.2}s]",
-                node.id, node.time_in, node.time_out, scene.canvas.duration
+                "node `{}` window [{:.2}s, {:.2}s] never overlaps stage [0, {:.2}s]",
+                node.id, node.time_in, node.time_out, stage_duration
             ),
             json_pointer: node.pointer.clone(),
             node_id: Some(node.id.clone()),
             time: Some(node.time_in),
-            fix_hint: Some("Adjust `in`/`out` or increase `canvas.duration`.".to_string()),
+            fix_hint: Some("Adjust `in`/`out` or increase duration.".to_string()),
         });
     }
 
@@ -503,7 +626,7 @@ fn lint_node(
     lint_placeholders(node, out);
 
     let rect = layout.boxes.get(&node.id).copied();
-    let sample_times = sample_window_times(node.time_in, node.time_out, scene.canvas.duration);
+    let sample_times = sample_window_times(node.time_in, node.time_out, stage_duration);
 
     let is_clipped = clipped || node.mask.is_some();
     if let Some(r) = rect {
@@ -621,7 +744,7 @@ fn lint_node(
             if !skim {
                 let clean = strip_text_markup(text);
                 let words = clean.split_whitespace().count();
-                let visible_dur = estimate_visible_duration(node, scene.canvas.duration);
+                let visible_dur = estimate_visible_duration(node, stage_duration);
                 let needed = (0.6 + words as f64 * 0.22).min(4.0);
                 if words > 0 && visible_dur < needed {
                     out.push(Diagnostic {
@@ -679,10 +802,8 @@ fn lint_node(
                     });
                 } else if let (Some(r), Some((nat_w, nat_h))) = (rect, read_image_dimensions(&img_path)) {
                     let t0 = node.time_in.max(0.0);
-                    let t1 = node.time_out.min(scene.canvas.duration);
-                    let cam_z = scene
-                        .camera
-                        .as_ref()
+                    let t1 = node.time_out.min(stage_duration);
+                    let cam_z = stage_camera
                         .and_then(|c| c.zoom.as_ref())
                         .map(|z| max_anim_f64_window(z, t0, t1))
                         .unwrap_or(1.0);
@@ -756,9 +877,36 @@ fn lint_node(
                 }
             }
         }
+        ResolvedContent::Captions { src, words, .. } => {
+            if src.is_none() && words.is_none() {
+                out.push(Diagnostic {
+                    severity: Severity::Error,
+                    code: "invalid_captions".to_string(),
+                    message: format!("captions node `{}` requires either `src` or inline `words`", node.id),
+                    json_pointer: node.pointer.clone(),
+                    node_id: Some(node.id.clone()),
+                    time: Some(node.time_in),
+                    fix_hint: Some("Set `src` to a words JSON / SRT / VTT file or provide `words`.".to_string()),
+                });
+            }
+            if let (Some(dir), Some(s)) = (base_dir, src.as_deref()) {
+                let p = resolve_asset_path(dir, s);
+                if !has_placeholder(s) && !p.is_file() {
+                    out.push(Diagnostic {
+                        severity: Severity::Error,
+                        code: "missing_asset".to_string(),
+                        message: format!("captions `{}` file not found: `{}`", node.id, p.display()),
+                        json_pointer: format!("{}/src", node.pointer),
+                        node_id: Some(node.id.clone()),
+                        time: Some(node.time_in),
+                        fix_hint: Some("Generate words JSON with `kino voiceover` or check the file path.".to_string()),
+                    });
+                }
+            }
+        }
         ResolvedContent::Group { children, clip, .. } => {
             let t0 = node.time_in.max(0.0);
-            let t1 = node.time_out.min(scene.canvas.duration);
+            let t1 = node.time_out.min(stage_duration);
             let group_s = node
                 .transform
                 .as_ref()
@@ -768,6 +916,8 @@ fn lint_node(
             lint_siblings(
                 children,
                 scene,
+                stage_duration,
+                stage_camera,
                 layout,
                 next_bg,
                 is_clipped || *clip,
@@ -985,6 +1135,9 @@ fn lint_audio(
 ) {
     let pointer = format!("/audio/{idx}");
     lint_anim_f64(&track.volume, &format!("{pointer}/volume"), &track.id, out);
+    if let Some(g) = &track.gain_db {
+        lint_anim_f64(g, &format!("{pointer}/gain_db"), &track.id, out);
+    }
     if track.src.trim().is_empty() {
         out.push(Diagnostic {
             severity: Severity::Error,
@@ -993,7 +1146,7 @@ fn lint_audio(
             json_pointer: format!("{pointer}/src"),
             node_id: Some(track.id.clone()),
             time: Some(track.time_in),
-            fix_hint: Some("Set `src` to the path of an audio file, or remove the track.".to_string()),
+            fix_hint: Some("Set `src` to an audio path or `sfx` to a built-in preset name.".to_string()),
         });
     } else if has_placeholder(&track.src) {
         out.push(Diagnostic {
@@ -1008,6 +1161,18 @@ fn lint_audio(
             time: Some(track.time_in),
             fix_hint: Some("Define the key in top-level `vars` or fix the placeholder name.".to_string()),
         });
+    } else if track.src.starts_with("sfx:") {
+        if !crate::sfx::is_valid_sfx(&track.src) {
+            out.push(Diagnostic {
+                severity: Severity::Error,
+                code: "unknown_sfx".to_string(),
+                message: format!("audio track `{}` uses unknown SFX preset `{}`", track.id, track.src),
+                json_pointer: format!("{pointer}/sfx"),
+                node_id: Some(track.id.clone()),
+                time: Some(track.time_in),
+                fix_hint: Some("Use `kino sfx --list` to see built-in presets (e.g. click, key_tap, whoosh, sub_hit, pop, chime).".to_string()),
+            });
+        }
     } else if let Some(dir) = base_dir {
         let p = resolve_asset_path(dir, &track.src);
         if !p.is_file() {
@@ -1287,6 +1452,30 @@ fn lint_placeholders(node: &ResolvedNode, out: &mut Vec<Diagnostic>) {
             }
             if let Some(f) = font {
                 fields.push(("font", f));
+            }
+        }
+        ResolvedContent::Captions {
+            src,
+            font,
+            color,
+            highlight,
+            spoken,
+            highlight_background,
+            background,
+            ..
+        } => {
+            for (name, v) in [
+                ("src", src),
+                ("font", font),
+                ("color", color),
+                ("highlight", highlight),
+                ("spoken", spoken),
+                ("highlight_background", highlight_background),
+                ("background", background),
+            ] {
+                if let Some(v) = v {
+                    fields.push((name, v));
+                }
             }
         }
         ResolvedContent::Gpu { .. } => {}

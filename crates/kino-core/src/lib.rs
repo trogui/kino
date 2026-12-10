@@ -10,6 +10,7 @@ pub mod layout;
 pub mod qr;
 pub mod rhythm;
 pub mod scene;
+pub mod sfx;
 pub mod slop;
 pub mod spark;
 pub mod time;
@@ -34,9 +35,12 @@ pub use inspect::{inspect_scene, InspectReport, InspectedNode, OverlapPair};
 pub use layout::{bundled_fonts, compute_layout, FontInfo, LayoutMap, RectBox};
 pub use rhythm::{analyze_rhythm, EnergyBucket, FlashViolation, RhythmReport};
 pub use scene::{
-    hydrate_targets, load_scene_from_path, parse_scene, ResolvedContent, ResolvedNode,
-    ResolvedScene, Scene, SceneMeta, SparkMeta, TreatmentMeta,
+    hydrate_events, hydrate_targets, load_scene_from_path, parse_scene, AudioBusSpec,
+    AudioDuckSpec, AudioMixSpec, CameraFollowSpec, ClipEvents, CuesSpec, ResolvedContent,
+    ResolvedCues, ResolvedNode, ResolvedScene, ResolvedShot, Scene, SceneMeta, ShotSpec,
+    ShotTransition, SparkMeta, TransitionKind, TreatmentMeta,
 };
+pub use sfx::{canonical_sfx_name, is_valid_sfx, materialize_sfx_wav, synthesize_sfx_wav, SFX_PRESETS};
 pub use slop::{analyze_slop, SlopReport};
 pub use spark::{
     catalog as spark_catalog, generate_spark, generate_spark_with_options, SparkConstraint,
@@ -47,10 +51,19 @@ pub use validate::{SceneParseError, UnknownField};
 
 pub fn strip_text_nodes(scene: &mut ResolvedScene) {
     filter_text_nodes(&mut scene.nodes);
+    filter_text_nodes(&mut scene.hud);
+    for shot in &mut scene.shots {
+        filter_text_nodes(&mut shot.nodes);
+    }
 }
 
 fn filter_text_nodes(nodes: &mut Vec<ResolvedNode>) {
-    nodes.retain(|n| !matches!(n.content, ResolvedContent::Text { .. }));
+    nodes.retain(|n| {
+        !matches!(
+            n.content,
+            ResolvedContent::Text { .. } | ResolvedContent::Captions { .. }
+        )
+    });
     for n in nodes.iter_mut() {
         if let ResolvedContent::Group { children, .. } = &mut n.content {
             filter_text_nodes(children);
@@ -1041,5 +1054,170 @@ mod tests {
         let check_dark = check_scene(&parse_scene(dark_strobe).unwrap());
         assert!(!check_dark.ok, "dark strobe over white canvas must fail WCAG");
         assert!(check_dark.diagnostics.iter().any(|d| d.code == "wcag_flash_risk"));
+    }
+
+    #[test]
+    fn sfx_presets_synthesize_valid_wav_and_materialize() {
+        let dir = std::env::temp_dir().join(format!("kino_sfx_test_{}", std::process::id()));
+        for &preset in SFX_PRESETS {
+            assert!(is_valid_sfx(preset), "invalid preset {preset}");
+            assert!(is_valid_sfx(&format!("sfx:{preset}")));
+            let wav = synthesize_sfx_wav(preset).expect("wav bytes");
+            assert!(wav.len() > 44, "wav too short for {preset}");
+            assert_eq!(&wav[0..4], b"RIFF");
+            assert_eq!(&wav[8..12], b"WAVE");
+            let path = materialize_sfx_wav(&format!("sfx:{preset}"), &dir).unwrap();
+            assert!(path.is_file());
+        }
+        assert!(!is_valid_sfx("sfx:not_a_real_sound"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shots_sequence_transitions_hud_and_audio_buses_resolve_cleanly() {
+        let raw = r##"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 6.0, "background": "#0E1117" },
+          "cues": { "names": { "hook": "1.2s" } },
+          "mix": {
+            "loudness": -14,
+            "true_peak": -1,
+            "voice": { "loudness": -14 },
+            "music": { "gain_db": -12, "duck": { "under": "voice", "by": 10, "attack": 0.08, "release": 0.45 } }
+          },
+          "shots": [
+            {
+              "id": "open",
+              "duration": 2.5,
+              "background": "#10141C",
+              "nodes": [
+                { "id": "s1_title", "type": "text", "text": "Opening shot", "size": 72, "color": "#FFFFFF", "box": { "x": 120, "y": 140, "width": 700 } }
+              ],
+              "audio": [
+                { "id": "hit1", "sfx": "sub_hit", "in": 0.1, "bus": "sfx" }
+              ]
+            },
+            {
+              "id": "detail",
+              "duration": 3.5,
+              "transition": { "kind": "wipe", "duration": 0.4, "direction": 0, "sfx": "whoosh_fast" },
+              "nodes": [
+                { "id": "s2_title", "type": "text", "text": "Second shot", "size": 72, "color": "#FFFFFF", "box": { "x": 120, "y": 140, "width": 700 } }
+              ]
+            }
+          ],
+          "hud": [
+            {
+              "id": "caps",
+              "type": "captions",
+              "words": "0.0 0.5 Hello\n0.5 1.0 world",
+              "style": "karaoke",
+              "color": "#FFFFFF",
+              "highlight": "#FFD23F"
+            }
+          ]
+        }"##;
+        let scene = parse_scene(raw).unwrap();
+        let report = check_scene(&scene);
+        assert!(report.ok, "unexpected errors: {:?}", report.diagnostics);
+
+        let resolved = resolve_scene(&scene).unwrap();
+        assert_eq!(resolved.shots.len(), 2);
+        assert!((resolved.shots[0].start - 0.0).abs() < 1e-6);
+        assert!((resolved.shots[1].start - 2.5).abs() < 1e-6);
+        assert_eq!(resolved.hud.len(), 1);
+        assert!(resolved.audio.iter().any(|a| a.src == "sfx:sub_hit" && a.bus.as_deref() == Some("sfx")));
+        assert!(resolved.audio.iter().any(|a| a.src == "sfx:whoosh_fast"));
+
+        let insp_early = inspect_scene(&resolved, 1.0, None);
+        assert!(insp_early.nodes.iter().any(|n| n.id == "s1_title"));
+        assert!(!insp_early.nodes.iter().any(|n| n.id == "s2_title"));
+        assert!(insp_early.nodes.iter().any(|n| n.id == "caps"));
+
+        let insp_late = inspect_scene(&resolved, 3.5, None);
+        assert!(insp_late.nodes.iter().any(|n| n.id == "s2_title"));
+        assert!(!insp_late.nodes.iter().any(|n| n.id == "s1_title"));
+    }
+
+    #[test]
+    fn events_pointer_auto_sfx_camera_follow_and_window_frame() {
+        let raw = r##"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 3.0, "background": "#0B0E14" },
+          "events": {
+            "demo": {
+              "video": "demo.mp4",
+              "fps": 60,
+              "duration": 3.0,
+              "viewport": [1920, 1080],
+              "waypoints": [
+                { "t": 0.0, "pos": [400, 300] },
+                { "t": 1.0, "pos": [1500, 820] },
+                { "t": 2.2, "pos": [960, 540] }
+              ],
+              "clicks": [
+                { "t": 1.1, "pos": [1500, 820] }
+              ],
+              "keys": [
+                { "t": 1.5, "key": "a" },
+                { "t": 1.6, "key": "b" }
+              ]
+            }
+          },
+          "camera": {
+            "follow": {
+              "events": "demo",
+              "zoom": 1.35,
+              "click_zoom": 1.75,
+              "click_hold": 0.4,
+              "clamp_to_canvas": true
+            }
+          },
+          "nodes": [
+            {
+              "id": "win",
+              "type": "window_frame",
+              "title": "Echo Studio",
+              "chrome": "macos",
+              "radius": 16,
+              "box": { "x": 160, "y": 90, "width": 1600, "height": 900 },
+              "children": [
+                { "id": "content", "type": "rect", "box": { "x": 0, "y": 0, "width": 1600, "height": 860 }, "fill": "#151922" }
+              ]
+            },
+            {
+              "id": "cursor",
+              "type": "pointer",
+              "events": "demo",
+              "click_sfx": "click_soft",
+              "key_sfx": "key_tap"
+            }
+          ]
+        }"##;
+        let scene = parse_scene(raw).unwrap();
+        let report = check_scene(&scene);
+        assert!(report.ok, "unexpected errors: {:?}", report.diagnostics);
+
+        let resolved = resolve_scene(&scene).unwrap();
+        let cam = resolved.camera.as_ref().unwrap();
+        assert!(cam.synthetic_motion);
+        let zoom = cam.zoom.as_ref().unwrap();
+        assert!(zoom.eval(1.25) > 1.5, "expected click zoom burst, got {}", zoom.eval(1.25));
+        let pan = cam.pan.as_ref().unwrap();
+        for i in 0..=30 {
+            let t = i as f64 * 0.1;
+            let [px, py] = pan.eval(t);
+            let z = zoom.eval(t).max(1.0);
+            let max_x = 960.0 * (1.0 - 1.0 / z) + 2.0;
+            let max_y = 540.0 * (1.0 - 1.0 / z) + 2.0;
+            assert!(px.abs() <= max_x, "pan x={px} exceeded canvas clamp {max_x} at t={t}");
+            assert!(py.abs() <= max_y, "pan y={py} exceeded canvas clamp {max_y} at t={t}");
+        }
+
+        let click_tracks = resolved.audio.iter().filter(|a| a.src == "sfx:click_soft").count();
+        let key_tracks = resolved.audio.iter().filter(|a| a.src == "sfx:key_tap").count();
+        assert_eq!(click_tracks, 1);
+        assert_eq!(key_tracks, 2);
+
+        let rhythm = analyze_rhythm(&resolved);
+        assert!(rhythm.animated_segments < 25, "camera.follow polluted rhythm segments: {}", rhythm.animated_segments);
     }
 }

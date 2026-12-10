@@ -2,8 +2,9 @@ use kino_core::check::parse_hex_rgb;
 use kino_core::curve::{Ease, NamedEase, ResolvedAnim, ResolvedKeyframe};
 use kino_core::layout::{compute_layout, project_25d_corners, strip_text_markup, LayoutMap, RectBox};
 use kino_core::scene::{
-    BlendMode, FillSpec, GradientKind, GradientSpec, ImageFit, MaskMode, ResolvedContent,
-    ResolvedEffect, ResolvedNode, ResolvedScene, StrokeSpec, TextAlign,
+    BlendMode, FillSpec, GradientKind, GradientSpec, ImageFit, MaskMode, ResolvedCamera,
+    ResolvedContent, ResolvedEffect, ResolvedNode, ResolvedScene, StrokeSpec, TextAlign,
+    TransitionKind,
 };
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -13,6 +14,7 @@ pub fn compile_to_ultrafast(scene: &ResolvedScene) -> Value {
     let mut compiler = Compiler {
         scene,
         layout: &layout,
+        stage_duration: scene.canvas.duration,
         nodes: Map::new(),
         compiled_ids: BTreeMap::new(),
         pending_inputs: Vec::new(),
@@ -24,6 +26,7 @@ pub fn compile_to_ultrafast(scene: &ResolvedScene) -> Value {
 struct Compiler<'a> {
     scene: &'a ResolvedScene,
     layout: &'a LayoutMap,
+    stage_duration: f64,
     nodes: Map<String, Value>,
     compiled_ids: BTreeMap<String, String>,
     pending_inputs: Vec<(String, String, String)>,
@@ -55,6 +58,193 @@ impl<'a> Compiler<'a> {
             });
         }
 
+        let mut acc = if !self.scene.shots.is_empty() {
+            let mut seq_items = Vec::with_capacity(self.scene.shots.len());
+            let mut cursor = 0.0;
+            for (idx, shot) in self.scene.shots.iter().enumerate() {
+                let bg = shot
+                    .background
+                    .as_ref()
+                    .or(self.scene.canvas.background.as_ref());
+                let src = self.compile_stage(
+                    bg,
+                    &shot.nodes,
+                    shot.camera.as_ref(),
+                    shot.duration,
+                    &format!("shot_{}", shot.id),
+                );
+                let mut item = Map::new();
+                item.insert("source".to_string(), json!(src));
+                if idx > 0 || shot.start > 1e-4 || shot.over {
+                    if (shot.start - cursor).abs() > 1e-4 || shot.over {
+                        item.insert("start".to_string(), json!(shot.start));
+                    }
+                }
+                item.insert("duration".to_string(), json!(shot.duration));
+                if shot.over {
+                    item.insert("over".to_string(), json!(true));
+                }
+                if let Some(tr) = &shot.transition {
+                    if tr.kind != TransitionKind::Cut {
+                        item.insert("transition".to_string(), json!(transition_kind_str(tr.kind)));
+                        item.insert("transition_time".to_string(), json!(tr.duration));
+                        if let Some(dir) = tr.direction {
+                            item.insert("direction".to_string(), json!(dir));
+                        }
+                        if let Some(soft) = tr.softness {
+                            item.insert("softness".to_string(), json!(soft));
+                        }
+                        if let Some(col) = &tr.color {
+                            item.insert("color".to_string(), json!(col));
+                        }
+                    }
+                }
+                seq_items.push(Value::Object(item));
+                if !shot.over {
+                    cursor = shot.start + shot.duration;
+                }
+            }
+            let seq_id = self.fresh("sequence");
+            self.insert(
+                seq_id,
+                json!({
+                    "op": "sequence",
+                    "items": seq_items,
+                }),
+            )
+        } else {
+            self.compile_stage(
+                self.scene.canvas.background.as_ref(),
+                &self.scene.nodes,
+                self.scene.camera.as_ref(),
+                self.scene.canvas.duration,
+                "stage",
+            )
+        };
+
+        if !self.scene.hud.is_empty() {
+            self.stage_duration = self.scene.canvas.duration;
+            for node in &self.scene.hud {
+                acc = self.compile_and_composite_node(node, acc);
+            }
+        }
+
+        let pending = std::mem::take(&mut self.pending_inputs);
+        for (uf_id, port, kino_target) in pending {
+            if let Some(resolved_id) = self.compiled_ids.get(&kino_target).cloned() {
+                if let Some(node_obj) = self.nodes.get_mut(&uf_id).and_then(Value::as_object_mut) {
+                    if let Some(inputs_obj) =
+                        node_obj.get_mut("inputs").and_then(Value::as_object_mut)
+                    {
+                        inputs_obj.insert(port, Value::String(resolved_id));
+                    }
+                }
+            }
+        }
+
+        let sfx_dir = std::env::temp_dir().join("kino_sfx");
+        for track in &self.scene.audio {
+            let src_path = if track.src.starts_with("sfx:") {
+                kino_core::materialize_sfx_wav(&track.src, &sfx_dir)
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|_| track.src.clone())
+            } else {
+                track.src.clone()
+            };
+            let mut params = Map::new();
+            params.insert("src".to_string(), json!(src_path));
+            params.insert("from".to_string(), json!(track.time_in));
+            if let Some(dur) = track.duration {
+                params.insert("duration".to_string(), json!(dur));
+            }
+            if track.trim_in > 0.0 {
+                params.insert("start".to_string(), json!(track.trim_in));
+            }
+            params.insert("gain".to_string(), anim_f64_to_uf(&track.volume));
+            if let Some(gdb) = &track.gain_db {
+                params.insert("gain_db".to_string(), anim_f64_to_uf(gdb));
+            }
+            if track.fade_in > 0.0 {
+                params.insert("fade_in".to_string(), json!(track.fade_in));
+            }
+            if track.fade_out > 0.0 {
+                params.insert("fade_out".to_string(), json!(track.fade_out));
+            }
+            if (track.rate - 1.0).abs() > 1e-4 {
+                params.insert("rate".to_string(), json!(track.rate));
+            }
+            if let Some(bus) = &track.bus {
+                params.insert("bus".to_string(), json!(bus));
+            }
+            let aid = self.fresh(&track.id);
+            self.insert(aid, json!({ "op": "audio", "params": Value::Object(params) }));
+        }
+
+        let mut doc = Map::new();
+        doc.insert("version".to_string(), json!(1));
+        doc.insert("format".to_string(), format);
+        doc.insert("output".to_string(), json!(acc));
+        if let Some(cues) = &self.scene.cues {
+            let mut co = Map::new();
+            if let Some(src) = &cues.src {
+                co.insert("src".to_string(), json!(src));
+            }
+            if !cues.names.is_empty() {
+                co.insert("names".to_string(), json!(cues.names));
+            }
+            if !co.is_empty() {
+                doc.insert("cues".to_string(), Value::Object(co));
+            }
+        }
+        if let Some(mix) = &self.scene.mix {
+            let mut mo = Map::new();
+            if let Some(l) = mix.loudness {
+                mo.insert("loudness".to_string(), json!(l));
+            }
+            if let Some(tp) = mix.true_peak {
+                mo.insert("true_peak".to_string(), json!(tp));
+            }
+            for (name, bus) in &mix.buses {
+                let mut bo = Map::new();
+                if let Some(g) = bus.gain_db {
+                    bo.insert("gain_db".to_string(), json!(g));
+                }
+                if let Some(l) = bus.loudness {
+                    bo.insert("loudness".to_string(), json!(l));
+                }
+                if let Some(d) = &bus.duck {
+                    let mut dk = Map::new();
+                    dk.insert("under".to_string(), json!(d.under));
+                    if let Some(by) = d.by {
+                        dk.insert("by".to_string(), json!(by));
+                    }
+                    if let Some(att) = d.attack {
+                        dk.insert("attack".to_string(), json!(att));
+                    }
+                    if let Some(rel) = d.release {
+                        dk.insert("release".to_string(), json!(rel));
+                    }
+                    bo.insert("duck".to_string(), Value::Object(dk));
+                }
+                mo.insert(name.clone(), Value::Object(bo));
+            }
+            if !mo.is_empty() {
+                doc.insert("mix".to_string(), Value::Object(mo));
+            }
+        }
+        doc.insert("nodes".to_string(), Value::Object(self.nodes.clone()));
+        Value::Object(doc)
+    }
+
+    fn compile_stage(
+        &mut self,
+        background: Option<&FillSpec>,
+        nodes: &[ResolvedNode],
+        camera: Option<&ResolvedCamera>,
+        stage_duration: f64,
+        prefix: &str,
+    ) -> String {
+        self.stage_duration = stage_duration;
         let canvas_box = RectBox {
             x: 0.0,
             y: 0.0,
@@ -62,30 +252,30 @@ impl<'a> Compiler<'a> {
             height: self.scene.canvas.height as f64,
         };
 
-        let bg_id = match &self.scene.canvas.background {
+        let bg_name = if prefix == "stage" {
+            "bg".to_string()
+        } else {
+            self.fresh(&format!("{prefix}_bg"))
+        };
+        let bg_id = match background {
             Some(FillSpec::Color(c)) => self.insert(
-                "bg".to_string(),
+                bg_name,
                 json!({ "op": "solid", "params": { "color": c } }),
             ),
-            Some(FillSpec::Gradient(g)) => self.emit_gradient("bg", g, canvas_box),
+            Some(FillSpec::Gradient(g)) => self.emit_gradient(&bg_name, g, canvas_box),
             None => self.insert(
-                "bg".to_string(),
+                bg_name,
                 json!({ "op": "solid", "params": { "color": "#000000" } }),
             ),
         };
 
-        let use_scene2d = self.scene.nodes.iter().any(|n| !n.hidden && n.depth.is_some())
-            || self
-                .scene
-                .camera
-                .as_ref()
-                .map(|c| c.uses_camera2d())
-                .unwrap_or(false);
+        let use_scene2d = nodes.iter().any(|n| !n.hidden && n.depth.is_some())
+            || camera.map(|c| c.uses_camera2d()).unwrap_or(false);
 
-        let acc = if use_scene2d {
+        if use_scene2d {
             let mut items = vec![json!({ "source": bg_id, "parallax": 0.0 })];
             let mut prior_layers = vec![bg_id.clone()];
-            for node in &self.scene.nodes {
+            for node in nodes {
                 let has_glass = matches!(
                     &node.content,
                     ResolvedContent::Group { glass: Some(_), .. }
@@ -190,7 +380,7 @@ impl<'a> Compiler<'a> {
                         );
                     }
                     let full_window =
-                        node.time_in <= 1e-6 && node.time_out >= self.scene.canvas.duration - 1e-6;
+                        node.time_in <= 1e-6 && node.time_out >= stage_duration - 1e-6;
                     if !full_window {
                         let gid = self.fresh(&format!("{}_win", node.id));
                         layer = self.insert(
@@ -213,7 +403,7 @@ impl<'a> Compiler<'a> {
                     prior_layers.push(layer);
                 }
             }
-            let world_id = self.fresh("world");
+            let world_id = self.fresh(&format!("{prefix}_world"));
             let world = self.insert(
                 world_id,
                 json!({
@@ -224,7 +414,7 @@ impl<'a> Compiler<'a> {
             let cx = self.scene.canvas.width as f64 * 0.5;
             let cy = self.scene.canvas.height as f64 * 0.5;
             let mut cam_params = Map::new();
-            if let Some(cam) = &self.scene.camera {
+            if let Some(cam) = camera {
                 if let Some(p) = &cam.pan {
                     cam_params.insert("look".to_string(), anim_vec2_shifted_to_uf(p, [cx, cy]));
                 }
@@ -256,7 +446,7 @@ impl<'a> Compiler<'a> {
                     cam_params.insert("aperture".to_string(), anim_f64_to_uf(ap));
                 }
             }
-            let cam_id = self.fresh("camera2d");
+            let cam_id = self.fresh(&format!("{prefix}_camera2d"));
             let mut out = self.insert(
                 cam_id,
                 json!({
@@ -265,18 +455,18 @@ impl<'a> Compiler<'a> {
                     "params": Value::Object(cam_params),
                 }),
             );
-            if let Some(cam) = &self.scene.camera {
+            if let Some(cam) = camera {
                 for eff in &cam.effects {
-                    out = self.apply_effect(&out, eff, "camera");
+                    out = self.apply_effect(&out, eff, &format!("{prefix}_camera"));
                 }
             }
             out
         } else {
             let mut acc = bg_id;
-            for node in &self.scene.nodes {
+            for node in nodes {
                 acc = self.compile_and_composite_node(node, acc);
             }
-            if let Some(cam) = &self.scene.camera {
+            if let Some(cam) = camera {
                 let cx = self.scene.canvas.width as f64 * 0.5;
                 let cy = self.scene.canvas.height as f64 * 0.5;
                 if cam.pan.is_some() || cam.zoom.is_some() || cam.rotation.is_some() {
@@ -287,7 +477,7 @@ impl<'a> Compiler<'a> {
                             p,
                             cam.zoom.as_ref(),
                             [cx, cy],
-                            self.scene.canvas.duration,
+                            stage_duration,
                             self.scene.canvas.fps,
                         ),
                         None => json!([cx, cy]),
@@ -299,7 +489,7 @@ impl<'a> Compiler<'a> {
                     if let Some(r) = &cam.rotation {
                         params.insert("rotation".to_string(), anim_f64_negated_to_uf(r));
                     }
-                    let cam_id = self.fresh("camera_xf");
+                    let cam_id = self.fresh(&format!("{prefix}_camera_xf"));
                     acc = self.insert(
                         cam_id,
                         json!({
@@ -310,55 +500,11 @@ impl<'a> Compiler<'a> {
                     );
                 }
                 for eff in &cam.effects {
-                    acc = self.apply_effect(&acc, eff, "camera");
+                    acc = self.apply_effect(&acc, eff, &format!("{prefix}_camera"));
                 }
             }
             acc
-        };
-
-        let pending = std::mem::take(&mut self.pending_inputs);
-        for (uf_id, port, kino_target) in pending {
-            if let Some(resolved_id) = self.compiled_ids.get(&kino_target).cloned() {
-                if let Some(node_obj) = self.nodes.get_mut(&uf_id).and_then(Value::as_object_mut) {
-                    if let Some(inputs_obj) =
-                        node_obj.get_mut("inputs").and_then(Value::as_object_mut)
-                    {
-                        inputs_obj.insert(port, Value::String(resolved_id));
-                    }
-                }
-            }
         }
-
-        for track in &self.scene.audio {
-            let mut params = Map::new();
-            params.insert("src".to_string(), json!(track.src));
-            params.insert("from".to_string(), json!(track.time_in));
-            if let Some(dur) = track.duration {
-                params.insert("duration".to_string(), json!(dur));
-            }
-            if track.trim_in > 0.0 {
-                params.insert("start".to_string(), json!(track.trim_in));
-            }
-            params.insert("gain".to_string(), anim_f64_to_uf(&track.volume));
-            if track.fade_in > 0.0 {
-                params.insert("fade_in".to_string(), json!(track.fade_in));
-            }
-            if track.fade_out > 0.0 {
-                params.insert("fade_out".to_string(), json!(track.fade_out));
-            }
-            if (track.rate - 1.0).abs() > 1e-4 {
-                params.insert("rate".to_string(), json!(track.rate));
-            }
-            let aid = self.fresh(&track.id);
-            self.insert(aid, json!({ "op": "audio", "params": Value::Object(params) }));
-        }
-
-        json!({
-            "version": 1,
-            "format": format,
-            "output": acc,
-            "nodes": Value::Object(self.nodes.clone()),
-        })
     }
 
     fn emit_glass_pane(
@@ -478,7 +624,7 @@ impl<'a> Compiler<'a> {
                 ResolvedAnim::Keys(_) => true,
             };
             let full_window =
-                node.time_in <= 1e-6 && node.time_out >= self.scene.canvas.duration - 1e-6;
+                node.time_in <= 1e-6 && node.time_out >= self.stage_duration - 1e-6;
             if needs_opacity || !full_window {
                 let mut blend_over = json!({
                     "op": "over",
@@ -892,6 +1038,103 @@ impl<'a> Compiler<'a> {
                     params.insert("width".to_string(), json!(rect.width));
                 }
                 self.insert(id, json!({ "op": "code", "params": Value::Object(params) }))
+            }
+            ResolvedContent::Captions {
+                src,
+                words,
+                style,
+                font,
+                size,
+                weight,
+                color,
+                highlight,
+                spoken,
+                highlight_background,
+                background,
+                uppercase,
+                tracking,
+                max_lines,
+                line_height,
+                align,
+                safe,
+                linger,
+            } => {
+                let id = self.fresh(&node.id);
+                let mut params = Map::new();
+                if let Some(v) = src {
+                    params.insert("src".to_string(), json!(v));
+                }
+                if let Some(v) = words {
+                    params.insert("words".to_string(), json!(v));
+                }
+                if let Some(v) = style {
+                    params.insert("style".to_string(), json!(v));
+                }
+                if let Some(v) = font {
+                    params.insert("font".to_string(), json!(v));
+                }
+                if let Some(v) = size {
+                    params.insert("size".to_string(), json!(v));
+                }
+                if let Some(v) = weight {
+                    params.insert("weight".to_string(), json!(v));
+                }
+                if let Some(v) = color {
+                    params.insert("color".to_string(), json!(v));
+                }
+                if let Some(v) = highlight {
+                    params.insert("highlight".to_string(), json!(v));
+                }
+                if let Some(v) = spoken {
+                    params.insert("spoken".to_string(), json!(v));
+                }
+                if let Some(v) = highlight_background {
+                    params.insert("highlight_background".to_string(), json!(v));
+                }
+                if let Some(v) = background {
+                    params.insert("background".to_string(), json!(v));
+                }
+                if let Some(v) = uppercase {
+                    params.insert("uppercase".to_string(), json!(v));
+                }
+                if let Some(v) = tracking {
+                    params.insert("tracking".to_string(), json!(v));
+                }
+                if let Some(v) = max_lines {
+                    params.insert("max_lines".to_string(), json!(v));
+                }
+                if let Some(v) = line_height {
+                    params.insert("line_height".to_string(), json!(v));
+                }
+                if let Some(a) = align {
+                    let s = match a {
+                        TextAlign::Left => "left",
+                        TextAlign::Center => "center",
+                        TextAlign::Right => "right",
+                    };
+                    params.insert("align".to_string(), json!(s));
+                }
+                if let Some(v) = safe {
+                    params.insert("safe".to_string(), json!(v));
+                }
+                if let Some(v) = linger {
+                    params.insert("linger".to_string(), json!(v));
+                }
+                if node.box_spec.x.is_some() || node.box_spec.y.is_some() {
+                    let pos = if node.box_spec.width.is_some() || node.box_spec.height.is_some() {
+                        rect.center()
+                    } else {
+                        [rect.x, rect.y]
+                    };
+                    params.insert("position".to_string(), json!(pos));
+                }
+                if let Some(w) = node.box_spec.width {
+                    params.insert("width".to_string(), json!(w));
+                }
+                self.insert(
+                    id,
+                    json!({ "op": "captions", "params": Value::Object(params) }),
+                )
             }
             ResolvedContent::Gpu { op, params, inputs } => {
                 let id = self.fresh(&node.id);
@@ -1533,7 +1776,7 @@ impl<'a> Compiler<'a> {
             }
         };
 
-        let full_window = t_in <= 1e-6 && t_out >= self.scene.canvas.duration - 1e-6;
+        let full_window = t_in <= 1e-6 && t_out >= self.stage_duration - 1e-6;
         if !full_window {
             node["timing"] = json!({
                 "in": t_in,
@@ -1543,6 +1786,22 @@ impl<'a> Compiler<'a> {
 
         let id = self.fresh(&format!("comp_{label}"));
         self.insert(id, node)
+    }
+}
+
+fn transition_kind_str(kind: TransitionKind) -> &'static str {
+    match kind {
+        TransitionKind::Cut => "cut",
+        TransitionKind::Crossfade => "crossfade",
+        TransitionKind::Dip => "dip",
+        TransitionKind::Wipe => "wipe",
+        TransitionKind::Push => "push",
+        TransitionKind::Slide => "slide",
+        TransitionKind::Iris => "iris",
+        TransitionKind::Zoom => "zoom",
+        TransitionKind::Dissolve => "dissolve",
+        TransitionKind::Glitch => "glitch",
+        TransitionKind::Blur => "blur",
     }
 }
 
@@ -2374,5 +2633,70 @@ mod tests {
             .unwrap();
         let keys = cam["params"]["position"]["keys"].as_array().unwrap();
         assert!(keys.len() <= 5, "hold vertical pan should not expand to 30Hz ramp, got {} keys", keys.len());
+    }
+
+    #[test]
+    fn compiles_shots_sequence_hud_mix_cues_captions_and_procedural_sfx() {
+        let raw = r##"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 5.0, "background": "#0B0E14" },
+          "cues": { "names": { "cta": "1.5s" } },
+          "mix": {
+            "loudness": -14,
+            "true_peak": -1,
+            "voice": { "loudness": -14 },
+            "music": { "gain_db": -12, "duck": { "under": "voice", "by": 9 } }
+          },
+          "shots": [
+            {
+              "id": "intro",
+              "duration": 2.0,
+              "nodes": [
+                { "id": "a", "type": "rect", "box": { "x": 100, "y": 100, "width": 400, "height": 200 }, "fill": "#FF5500" }
+              ],
+              "audio": [
+                { "id": "boom", "sfx": "sub_hit", "in": 0.0, "bus": "sfx", "gain_db": -3 }
+              ]
+            },
+            {
+              "id": "outro",
+              "duration": 3.0,
+              "transition": { "kind": "crossfade", "duration": 0.4, "sfx": "whoosh" },
+              "nodes": [
+                { "id": "b", "type": "rect", "box": { "x": 300, "y": 200, "width": 400, "height": 200 }, "fill": "#22CC88" }
+              ]
+            }
+          ],
+          "hud": [
+            {
+              "id": "subtitles",
+              "type": "captions",
+              "words": "0.0 0.6 Build\n0.6 1.2 fast",
+              "style": "pop",
+              "highlight": "#FFD23F"
+            }
+          ]
+        }"##;
+        let resolved = resolve_scene(&parse_scene(raw).unwrap()).unwrap();
+        let uf = compile_to_ultrafast(&resolved);
+        let nodes = uf["nodes"].as_object().unwrap();
+
+        let seq = nodes.values().find(|n| n["op"] == "sequence").expect("sequence op");
+        let items = seq["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1]["transition"].as_str(), Some("crossfade"));
+        assert!((items[1]["transition_time"].as_f64().unwrap() - 0.4).abs() < 1e-6);
+
+        assert!(nodes.values().any(|n| n["op"] == "captions"), "captions op missing");
+        assert_eq!(uf["mix"]["loudness"].as_f64(), Some(-14.0));
+        assert_eq!(uf["mix"]["music"]["duck"]["under"].as_str(), Some("voice"));
+        assert_eq!(uf["cues"]["names"]["cta"].as_f64(), Some(1.5));
+
+        let audio_nodes: Vec<&Value> = nodes.values().filter(|n| n["op"] == "audio").collect();
+        assert_eq!(audio_nodes.len(), 2);
+        for an in audio_nodes {
+            let src = an["params"]["src"].as_str().unwrap();
+            assert!(src.ends_with(".wav"), "expected materialized wav path, got {src}");
+            assert!(std::path::Path::new(src).is_file(), "materialized wav missing: {src}");
+        }
     }
 }

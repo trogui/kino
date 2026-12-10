@@ -55,6 +55,38 @@ pub fn inspect_scene(scene: &ResolvedScene, t: f64, filter_node: Option<&str>) -
             &mut nodes,
         );
     }
+    for shot in &scene.shots {
+        let active_shot = t >= shot.start && t <= shot.start + shot.duration;
+        if active_shot || filter_node.is_some() {
+            let local_t = t - shot.start;
+            for node in &shot.nodes {
+                collect_inspected(
+                    node,
+                    scene,
+                    &layout,
+                    local_t,
+                    if active_shot { 1.0 } else { 0.0 },
+                    false,
+                    &ancestors,
+                    filter_node,
+                    &mut nodes,
+                );
+            }
+        }
+    }
+    for node in &scene.hud {
+        collect_inspected(
+            node,
+            scene,
+            &layout,
+            t,
+            1.0,
+            false,
+            &ancestors,
+            filter_node,
+            &mut nodes,
+        );
+    }
 
     let mut text_overlaps = Vec::new();
     let visible_texts: Vec<&InspectedNode> = nodes
@@ -150,6 +182,7 @@ fn collect_inspected<'a>(
         ResolvedContent::Video { .. } => ("video", None),
         ResolvedContent::Svg { .. } => ("svg", None),
         ResolvedContent::Code { .. } => ("code", None),
+        ResolvedContent::Captions { .. } => ("captions", None),
         ResolvedContent::Gpu { .. } => ("gpu", None),
     };
 

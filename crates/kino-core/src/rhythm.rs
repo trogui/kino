@@ -71,24 +71,59 @@ pub fn analyze_rhythm_with_layout(scene: &ResolvedScene, layout: &LayoutMap) -> 
     let mut flash_events: Vec<f64> = Vec::new();
     let mut cut_frames: BTreeSet<isize> = BTreeSet::new();
 
-    let mut leaves: Vec<(&ResolvedNode, f64)> = Vec::new();
-    collect_weighted_nodes(&scene.nodes, &layout.boxes, canvas_area, None, &mut leaves);
+    let mut leaves: Vec<(&ResolvedNode, f64, f64, f64)> = Vec::new();
+    collect_weighted_nodes(
+        &scene.nodes,
+        &layout.boxes,
+        canvas_area,
+        None,
+        0.0,
+        duration,
+        &mut leaves,
+    );
+    for shot in &scene.shots {
+        collect_weighted_nodes(
+            &shot.nodes,
+            &layout.boxes,
+            canvas_area,
+            None,
+            shot.start,
+            shot.duration,
+            &mut leaves,
+        );
+        let f_shot = (shot.start * fps).round() as isize;
+        if f_shot > 0 && (f_shot as usize) < total_frames {
+            content_series[f_shot as usize] += 1.2;
+            cut_frames.insert(f_shot);
+        }
+    }
+    collect_weighted_nodes(
+        &scene.hud,
+        &layout.boxes,
+        canvas_area,
+        None,
+        0.0,
+        duration,
+        &mut leaves,
+    );
+
     let has_video = leaves
         .iter()
-        .any(|(n, _)| matches!(n.content, ResolvedContent::Video { .. }));
+        .any(|(n, _, _, _)| matches!(n.content, ResolvedContent::Video { .. }));
     let shader_driven = has_video
-        || leaves.iter().any(|(n, _)| {
+        || leaves.iter().any(|(n, _, _, _)| {
             matches!(
                 &n.content,
                 ResolvedContent::Gpu { op, .. } if matches!(op.as_str(), "shader" | "raymarch" | "feedback")
             )
         });
 
-    for (node, w) in &leaves {
+    for (node, w, offset, stage_dur) in &leaves {
         if *w <= 1e-6 {
             continue;
         }
-        let f_in = (node.time_in * fps).round() as isize;
+        let g_in = offset + node.time_in.clamp(0.0, *stage_dur);
+        let f_in = (g_in * fps).round() as isize;
         if f_in > 0 && (f_in as usize) < total_frames {
             let alpha = node.opacity.eval(node.time_in + dt * 0.5).clamp(0.0, 1.0);
             if alpha > 0.05 {
@@ -96,7 +131,8 @@ pub fn analyze_rhythm_with_layout(scene: &ResolvedScene, layout: &LayoutMap) -> 
                 cut_frames.insert(f_in);
             }
         }
-        let f_out = (node.time_out * fps).round() as isize;
+        let g_out = offset + node.time_out.clamp(0.0, *stage_dur);
+        let f_out = (g_out * fps).round() as isize;
         if f_out > 0 && (f_out as usize) < total_frames {
             let alpha = node.opacity.eval((node.time_out - dt * 0.5).max(0.0)).clamp(0.0, 1.0);
             if alpha > 0.05 {
@@ -128,32 +164,49 @@ pub fn analyze_rhythm_with_layout(scene: &ResolvedScene, layout: &LayoutMap) -> 
         let t = frame as f64 * dt;
         let t_prev = (t - dt).max(0.0);
 
-        if let Some(cam) = &scene.camera {
+        let active_cam = if !scene.shots.is_empty() {
+            scene
+                .shots
+                .iter()
+                .rev()
+                .find(|s| t >= s.start && t <= s.start + s.duration)
+                .and_then(|s| s.camera.as_ref().map(|c| (c, s.start)))
+                .or_else(|| scene.camera.as_ref().map(|c| (c, 0.0)))
+        } else {
+            scene.camera.as_ref().map(|c| (c, 0.0))
+        };
+        if let Some((cam, cam_offset)) = active_cam {
+            let ct = (t - cam_offset).max(0.0);
+            let ct_prev = (t_prev - cam_offset).max(0.0);
             let mut ce = 0.0;
             if let Some(p) = &cam.pan {
-                let a = p.eval(t_prev);
-                let b = p.eval(t);
+                let a = p.eval(ct_prev);
+                let b = p.eval(ct);
                 ce += (b[0] - a[0]).hypot(b[1] - a[1]) / dt * 0.012;
             }
             if let Some(z) = &cam.zoom {
-                ce += (z.eval(t) - z.eval(t_prev)).abs() / dt * 4.0;
+                ce += (z.eval(ct) - z.eval(ct_prev)).abs() / dt * 4.0;
             }
             if let Some(r) = &cam.rotation {
-                ce += (r.eval(t) - r.eval(t_prev)).abs() / dt * 0.2;
+                ce += (r.eval(ct) - r.eval(ct_prev)).abs() / dt * 0.2;
             }
             camera_series[frame] = ce;
         }
 
         let mut e_frame = 0.0;
         let mut screen_luma = bg_luma;
-        for (node, w) in &leaves {
+        for (node, w, offset, stage_dur) in &leaves {
             if *w <= 1e-6 {
                 continue;
             }
-            let active_now = t >= node.time_in && t <= node.time_out;
-            let active_prev = frame > 0 && t_prev >= node.time_in && t_prev <= node.time_out;
+            let lt = t - *offset;
+            let lt_prev = t_prev - *offset;
+            let in_stage_now = lt >= 0.0 && lt <= *stage_dur;
+            let in_stage_prev = frame > 0 && lt_prev >= 0.0 && lt_prev <= *stage_dur;
+            let active_now = in_stage_now && lt >= node.time_in && lt <= node.time_out;
+            let active_prev = in_stage_prev && lt_prev >= node.time_in && lt_prev <= node.time_out;
             let alpha_now = if active_now {
-                node.opacity.eval(t).clamp(0.0, 1.0)
+                node.opacity.eval(lt).clamp(0.0, 1.0)
             } else {
                 0.0
             };
@@ -169,11 +222,11 @@ pub fn analyze_rhythm_with_layout(scene: &ResolvedScene, layout: &LayoutMap) -> 
             if !active_now && !active_prev {
                 continue;
             }
-            if frame == 0 {
+            if frame == 0 || !in_stage_now || !in_stage_prev {
                 continue;
             }
 
-            let ne = node_frame_delta_energy(node, t_prev, t, dt, *w, alpha_now);
+            let ne = node_frame_delta_energy(node, lt_prev, lt, dt, *w, alpha_now);
             e_frame += ne;
         }
 
@@ -286,30 +339,82 @@ pub fn analyze_rhythm_with_layout(scene: &ResolvedScene, layout: &LayoutMap) -> 
     let mut raw_durs_ms: Vec<f64> = Vec::new();
     let mut total_segments = 0usize;
 
-    if let Some(cam) = &scene.camera {
-        if let Some(p) = &cam.pan {
-            collect_vec2_segments(
-                p,
-                &mut ease_counts,
-                &mut ease_families,
-                &mut dur_counts,
-                &mut raw_durs_ms,
-                &mut total_segments,
-            );
-        }
-        if let Some(z) = &cam.zoom {
-            collect_f64_segments(
-                z,
-                &mut ease_counts,
-                &mut ease_families,
-                &mut dur_counts,
-                &mut raw_durs_ms,
-                &mut total_segments,
-            );
+    let collect_cam = |cam: &crate::scene::ResolvedCamera,
+                       ease_counts: &mut BTreeMap<String, usize>,
+                       ease_families: &mut BTreeMap<String, usize>,
+                       dur_counts: &mut BTreeMap<u64, usize>,
+                       raw_durs_ms: &mut Vec<f64>,
+                       total_segments: &mut usize| {
+        if !cam.synthetic_motion {
+            if let Some(p) = &cam.pan {
+                collect_vec2_segments(
+                    p,
+                    ease_counts,
+                    ease_families,
+                    dur_counts,
+                    raw_durs_ms,
+                    total_segments,
+                );
+            }
+            if let Some(z) = &cam.zoom {
+                collect_f64_segments(
+                    z,
+                    ease_counts,
+                    ease_families,
+                    dur_counts,
+                    raw_durs_ms,
+                    total_segments,
+                );
+            }
         }
         if let Some(r) = &cam.rotation {
             collect_f64_segments(
                 r,
+                ease_counts,
+                ease_families,
+                dur_counts,
+                raw_durs_ms,
+                total_segments,
+            );
+        }
+    };
+
+    if let Some(cam) = &scene.camera {
+        collect_cam(
+            cam,
+            &mut ease_counts,
+            &mut ease_families,
+            &mut dur_counts,
+            &mut raw_durs_ms,
+            &mut total_segments,
+        );
+    }
+
+    for n in &scene.nodes {
+        collect_node_segments(
+            n,
+            &mut ease_counts,
+            &mut ease_families,
+            &mut dur_counts,
+            &mut raw_durs_ms,
+            &mut total_segments,
+        );
+    }
+
+    for shot in &scene.shots {
+        if let Some(cam) = &shot.camera {
+            collect_cam(
+                cam,
+                &mut ease_counts,
+                &mut ease_families,
+                &mut dur_counts,
+                &mut raw_durs_ms,
+                &mut total_segments,
+            );
+        }
+        for n in &shot.nodes {
+            collect_node_segments(
+                n,
                 &mut ease_counts,
                 &mut ease_families,
                 &mut dur_counts,
@@ -319,7 +424,7 @@ pub fn analyze_rhythm_with_layout(scene: &ResolvedScene, layout: &LayoutMap) -> 
         }
     }
 
-    for n in &scene.nodes {
+    for n in &scene.hud {
         collect_node_segments(
             n,
             &mut ease_counts,
@@ -371,7 +476,7 @@ pub fn analyze_rhythm_with_layout(scene: &ResolvedScene, layout: &LayoutMap) -> 
     let center_tol = scene.canvas.width as f64 * 0.08;
     let mut weight_sum = 0.0;
     let mut centered_weight = 0.0;
-    for (n, w) in &leaves {
+    for (n, w, _, _) in &leaves {
         if let Some(b) = layout.boxes.get(&n.id) {
             if b.width > 1.0 && b.height > 1.0 && *w > 0.0 {
                 weight_sum += *w;
@@ -530,7 +635,9 @@ fn collect_weighted_nodes<'a>(
     boxes: &BTreeMap<String, RectBox>,
     canvas_area: f64,
     clip_bounds: Option<RectBox>,
-    out: &mut Vec<(&'a ResolvedNode, f64)>,
+    offset: f64,
+    stage_dur: f64,
+    out: &mut Vec<(&'a ResolvedNode, f64, f64, f64)>,
 ) {
     for n in nodes {
         if n.hidden {
@@ -549,13 +656,13 @@ fn collect_weighted_nodes<'a>(
         match &n.content {
             ResolvedContent::Group { children, fill, glass, clip, .. } => {
                 if fill.is_some() || glass.is_some() || n.transform.is_some() || matches!(n.opacity, ResolvedAnim::Keys(_)) {
-                    out.push((n, w));
+                    out.push((n, w, offset, stage_dur));
                 }
                 let child_clip = if *clip { eff_box } else { clip_bounds };
-                collect_weighted_nodes(children, boxes, canvas_area, child_clip, out);
+                collect_weighted_nodes(children, boxes, canvas_area, child_clip, offset, stage_dur, out);
             }
             _ => {
-                out.push((n, w));
+                out.push((n, w, offset, stage_dur));
             }
         }
     }
