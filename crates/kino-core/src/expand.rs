@@ -60,6 +60,7 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
             0.0,
             scene.canvas.duration,
             0.0,
+            0.0,
             &mut def_stack,
             &mut nodes,
         )?;
@@ -302,6 +303,7 @@ impl<'a> ExpandCtx<'a> {
         pointer: &str,
         parent_in: f64,
         parent_out: f64,
+        parent_offset: f64,
         time_offset: f64,
         def_stack: &mut HashSet<String>,
         out: &mut Vec<ResolvedNode>,
@@ -329,7 +331,16 @@ impl<'a> ExpandCtx<'a> {
                 let substituted = substitute_node(template, vars, pointer)?;
                 let merged = merge_use_overrides(substituted, node);
                 let shift = time_offset + extra_offset.unwrap_or(0.0);
-                self.expand_node(&merged, pointer, parent_in, parent_out, shift, def_stack, out)?;
+                self.expand_node(
+                    &merged,
+                    pointer,
+                    parent_in,
+                    parent_out,
+                    parent_offset,
+                    shift,
+                    def_stack,
+                    out,
+                )?;
                 def_stack.remove(def);
                 return Ok(());
             }
@@ -405,7 +416,14 @@ impl<'a> ExpandCtx<'a> {
                     let shift = time_offset + (*stagger) * (idx as f64);
                     let child_ptr = format!("{pointer}[{idx}]");
                     self.expand_node(
-                        &inst, &child_ptr, parent_in, parent_out, shift, def_stack, out,
+                        &inst,
+                        &child_ptr,
+                        parent_in,
+                        parent_out,
+                        parent_offset,
+                        shift,
+                        def_stack,
+                        out,
                     )?;
                 }
 
@@ -417,7 +435,9 @@ impl<'a> ExpandCtx<'a> {
             _ => {}
         }
 
-        let parent_markers = self.markers.with_local_markers(parent_in, parent_out);
+        let parent_markers = self
+            .markers
+            .with_local_markers(parent_in - parent_offset, parent_out - parent_offset);
         let time_in = match &node.time_in {
             Some(spec) => parent_markers
                 .eval_shifted(spec, time_offset)
@@ -425,7 +445,7 @@ impl<'a> ExpandCtx<'a> {
                     pointer: format!("{pointer}/in"),
                     err,
                 })?,
-            None => parent_in,
+            None => parent_in + (time_offset - parent_offset),
         };
         let time_out = match &node.time_out {
             Some(spec) => parent_markers
@@ -474,6 +494,7 @@ impl<'a> ExpandCtx<'a> {
                     &format!("{pointer}/mask/node"),
                     time_in,
                     time_out,
+                    time_offset,
                     time_offset,
                     def_stack,
                     &mut mask_nodes,
@@ -526,6 +547,7 @@ impl<'a> ExpandCtx<'a> {
                         &cptr,
                         time_in,
                         time_out,
+                        time_offset,
                         time_offset,
                         def_stack,
                         &mut resolved_children,
@@ -801,7 +823,7 @@ impl<'a> ExpandCtx<'a> {
                 let mut sample_ts: Vec<f64> = vec![time_in, time_out];
                 if *constant_screen_size {
                     if let Some(ResolvedAnim::Keys(zks)) = &self.camera_zoom {
-                        let step = 1.0 / 30.0;
+                        let step = 1.0 / self.scene.canvas.fps.clamp(1.0, 120.0);
                         for pair in zks.windows(2) {
                             let t0 = pair[0].t.clamp(time_in, time_out);
                             let t1 = pair[1].t.clamp(time_in, time_out);
@@ -878,8 +900,9 @@ impl<'a> ExpandCtx<'a> {
                         1.0
                     };
                     let diam = rrad * 2.0 * inv_z;
+                    let ring_id = self.next_id(Some(&format!("{id}_ring_{ci}")), "ring");
                     children.push(ResolvedNode {
-                        id: format!("{id}_ring_{ci}"),
+                        id: ring_id,
                         pointer: format!("{pointer}/clicks/{ci}"),
                         time_in: ct,
                         time_out: (ct + rdur).min(time_out),
@@ -929,6 +952,8 @@ impl<'a> ExpandCtx<'a> {
                         mask: None,
                         depth: None,
                         hidden: false,
+                        synthetic_scale: false,
+                        fill_parent: false,
                         effects: Vec::new(),
                         content: ResolvedContent::Ellipse {
                             fill: None,
@@ -982,8 +1007,9 @@ impl<'a> ExpandCtx<'a> {
                 let bx = if style == "dot" { -s * 0.5 } else { 0.0 };
                 let by = if style == "dot" { -s * 0.5 } else { 0.0 };
 
+                let glyph_id = self.next_id(Some(&format!("{id}_glyph")), "glyph");
                 children.push(ResolvedNode {
-                    id: format!("{id}_glyph"),
+                    id: glyph_id,
                     pointer: format!("{pointer}/style"),
                     time_in,
                     time_out,
@@ -1015,6 +1041,8 @@ impl<'a> ExpandCtx<'a> {
                     mask: None,
                     depth: None,
                     hidden: false,
+                    synthetic_scale: true,
+                    fill_parent: false,
                     effects: vec![ResolvedEffect::DropShadow {
                         color: "#000000".to_string(),
                         offset: [0.0, 3.0],
@@ -1128,6 +1156,7 @@ impl<'a> ExpandCtx<'a> {
                 resolved_states.sort_by(|a, b| a.0.total_cmp(&b.0));
 
                 let bspec = node.box_spec.clone().unwrap_or_default();
+                let explicit_dims = bspec.width.is_some() || bspec.height.is_some();
                 let w = bspec.width.unwrap_or(self.scene.canvas.width as f64);
                 let h = bspec.height.unwrap_or(self.scene.canvas.height as f64);
 
@@ -1155,16 +1184,17 @@ impl<'a> ExpandCtx<'a> {
                     } else {
                         ResolvedAnim::Static(1.0)
                     };
+                    let state_id = self.next_id(Some(&format!("{id}_state_{si}")), "ui_state");
                     children.push(ResolvedNode {
-                        id: format!("{id}_state_{si}"),
+                        id: state_id,
                         pointer: format!("{pointer}/states/{si}"),
                         time_in: child_in,
                         time_out: child_out,
                         box_spec: BoxSpec {
                             x: Some(0.0),
                             y: Some(0.0),
-                            width: Some(w),
-                            height: Some(h),
+                            width: if explicit_dims { Some(w) } else { None },
+                            height: if explicit_dims { Some(h) } else { None },
                             flex_grow: None,
                             align_self: None,
                         },
@@ -1174,6 +1204,8 @@ impl<'a> ExpandCtx<'a> {
                         mask: None,
                         depth: None,
                         hidden: false,
+                        synthetic_scale: false,
+                        fill_parent: !explicit_dims,
                         effects: Vec::new(),
                         content: ResolvedContent::Image {
                             src: src.clone(),
@@ -1271,8 +1303,10 @@ impl<'a> ExpandCtx<'a> {
                     }
                 })?;
                 if let Some(bg_color) = bg {
+                    let bg_id = self.next_id(Some(&format!("{id}_bg")), "qr_bg");
+                    let fg_id = self.next_id(Some(&format!("{id}_modules")), "qr_modules");
                     let bg_child = ResolvedNode {
-                        id: format!("{id}_bg"),
+                        id: bg_id,
                         pointer: format!("{pointer}/bg"),
                         time_in,
                         time_out,
@@ -1290,6 +1324,8 @@ impl<'a> ExpandCtx<'a> {
                         mask: None,
                         depth: None,
                         hidden: false,
+                        synthetic_scale: false,
+                        fill_parent: bspec.width.is_none() && bspec.height.is_none(),
                         effects: Vec::new(),
                         content: ResolvedContent::Rect {
                             fill: Some(crate::scene::FillSpec::Color(bg_color.clone())),
@@ -1298,7 +1334,7 @@ impl<'a> ExpandCtx<'a> {
                         },
                     };
                     let fg_child = ResolvedNode {
-                        id: format!("{id}_modules"),
+                        id: fg_id,
                         pointer: format!("{pointer}/value"),
                         time_in,
                         time_out,
@@ -1316,6 +1352,8 @@ impl<'a> ExpandCtx<'a> {
                         mask: None,
                         depth: None,
                         hidden: false,
+                        synthetic_scale: false,
+                        fill_parent: bspec.width.is_none() && bspec.height.is_none(),
                         effects: Vec::new(),
                         content: ResolvedContent::Path {
                             d,
@@ -1359,18 +1397,37 @@ impl<'a> ExpandCtx<'a> {
             NodeContent::Use { .. } | NodeContent::Repeat { .. } => unreachable!(),
         };
 
+        let mut resolved_box = node.box_spec.clone().unwrap_or_default();
+        if matches!(node.content, NodeContent::UiStates { .. })
+            && resolved_box.width.is_none()
+            && resolved_box.height.is_none()
+            && resolved_box.flex_grow.is_none()
+        {
+            resolved_box.width = Some(self.scene.canvas.width as f64);
+            resolved_box.height = Some(self.scene.canvas.height as f64);
+        } else if matches!(node.content, NodeContent::Qr { .. })
+            && resolved_box.width.is_none()
+            && resolved_box.height.is_none()
+            && resolved_box.flex_grow.is_none()
+        {
+            resolved_box.width = Some(240.0);
+            resolved_box.height = Some(240.0);
+        }
+
         out.push(ResolvedNode {
             id,
             pointer: pointer.to_string(),
             time_in,
             time_out,
-            box_spec: node.box_spec.clone().unwrap_or_default(),
+            box_spec: resolved_box,
             opacity,
             transform,
             blend: node.blend.unwrap_or_default(),
             mask,
             depth: node.depth,
             hidden: node.hidden,
+            synthetic_scale: false,
+            fill_parent: false,
             effects,
             content,
         });
@@ -1681,6 +1738,12 @@ fn merge_use_overrides(mut base: Node, use_node: &Node) -> Node {
     if use_node.mask.is_some() {
         base.mask = use_node.mask.clone();
     }
+    if use_node.depth.is_some() {
+        base.depth = use_node.depth;
+    }
+    if use_node.hidden {
+        base.hidden = true;
+    }
     if !use_node.effects.is_empty() {
         base.effects.extend(use_node.effects.clone());
     }
@@ -1738,17 +1801,32 @@ pub(crate) fn substitute_value(val: &mut Value, vars: &BTreeMap<String, Value>) 
                     return;
                 }
             }
-            let mut out = s.clone();
-            for (k, v) in vars {
-                let needle = format!("{{{{{k}}}}}");
-                if out.contains(&needle) {
-                    let rep = match v {
-                        Value::String(vs) => vs.clone(),
-                        other => other.to_string(),
-                    };
-                    out = out.replace(&needle, &rep);
+            if !s.contains("{{") {
+                return;
+            }
+            let mut out = String::with_capacity(s.len());
+            let mut rest = s.as_str();
+            while let Some(open) = rest.find("{{") {
+                out.push_str(&rest[..open]);
+                let after_open = &rest[open + 2..];
+                if let Some(close) = after_open.find("}}") {
+                    let key = after_open[..close].trim();
+                    if let Some(v) = vars.get(key) {
+                        match v {
+                            Value::String(vs) => out.push_str(vs),
+                            other => out.push_str(&other.to_string()),
+                        }
+                    } else {
+                        out.push_str(&rest[open..open + 2 + close + 2]);
+                    }
+                    rest = &after_open[close + 2..];
+                } else {
+                    out.push_str(&rest[open..]);
+                    rest = "";
+                    break;
                 }
             }
+            out.push_str(rest);
             *s = out;
         }
         Value::Array(arr) => {

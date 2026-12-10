@@ -125,6 +125,12 @@ pub fn diff_scenes(old: &ResolvedScene, new: &ResolvedScene) -> DiffReport {
         if old_node.mask != new_node.mask {
             changes.push("mask changed".to_string());
         }
+        if old_node.depth != new_node.depth {
+            changes.push(value_change("depth", &old_node.depth, &new_node.depth));
+        }
+        if old_node.hidden != new_node.hidden {
+            changes.push(format!("hidden {} -> {}", old_node.hidden, new_node.hidden));
+        }
 
         if !changes.is_empty() {
             modified.push(NodeDiff {
@@ -186,6 +192,27 @@ fn camera_diff(old: Option<&ResolvedCamera>, new: Option<&ResolvedCamera>) -> Ve
             }
             if o.rotation != n.rotation {
                 out.push(value_change("rotation", &o.rotation, &n.rotation));
+            }
+            if o.drift != n.drift {
+                out.push(value_change("drift", &o.drift, &n.drift));
+            }
+            if o.shake != n.shake {
+                out.push(value_change("shake", &o.shake, &n.shake));
+            }
+            if o.seed != n.seed {
+                out.push(value_change("seed", &o.seed, &n.seed));
+            }
+            if o.haze != n.haze {
+                out.push(value_change("haze", &o.haze, &n.haze));
+            }
+            if o.haze_amount != n.haze_amount {
+                out.push(value_change("haze_amount", &o.haze_amount, &n.haze_amount));
+            }
+            if o.focus != n.focus {
+                out.push(value_change("focus", &o.focus, &n.focus));
+            }
+            if o.aperture != n.aperture {
+                out.push(value_change("aperture", &o.aperture, &n.aperture));
             }
             if o.effects != n.effects {
                 out.push(value_change("effects", &o.effects, &n.effects));

@@ -1,9 +1,12 @@
 use crate::curve::{Anim, Ease, ResolvedAnim};
 use crate::time::TimeSpec;
+use crate::validate::{index_json_lines, validate_scene_value, SceneParseError, UnknownField};
+use anyhow::Context;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TreatmentMeta {
@@ -72,10 +75,18 @@ pub struct Scene {
     pub defs: BTreeMap<String, Value>,
     #[serde(default)]
     pub nodes: Vec<Node>,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub unknown_fields: Vec<UnknownField>,
 }
 
-pub fn parse_scene(raw: &str) -> Result<Scene, serde_json::Error> {
-    let mut doc: Value = serde_json::from_str(raw)?;
+pub fn parse_scene(raw: &str) -> Result<Scene, SceneParseError> {
+    let mut doc: Value = serde_json::from_str(raw).map_err(|e| SceneParseError::Syntax {
+        line: e.line(),
+        column: e.column(),
+        message: e.to_string(),
+    })?;
+    let lines = index_json_lines(raw);
     let vars_value = doc.as_object_mut().and_then(|obj| obj.remove("vars"));
     if let Some(Value::Object(map)) = &vars_value {
         let mut vars: BTreeMap<String, Value> =
@@ -99,7 +110,61 @@ pub fn parse_scene(raw: &str) -> Result<Scene, serde_json::Error> {
     if let (Some(obj), Some(v)) = (doc.as_object_mut(), vars_value) {
         obj.insert("vars".to_string(), v);
     }
-    serde_json::from_value(doc)
+    let unknown_fields = validate_scene_value(&doc, &lines)?;
+    let mut scene: Scene = serde_json::from_value(doc)?;
+    scene.unknown_fields = unknown_fields;
+    Ok(scene)
+}
+
+pub fn hydrate_targets(scene: &mut Scene, base_dir: &Path) -> anyhow::Result<()> {
+    let Some(tf) = scene.targets_file.clone() else {
+        return Ok(());
+    };
+    for rel in tf.paths() {
+        let tpath = if Path::new(rel).is_absolute() {
+            PathBuf::from(rel)
+        } else {
+            base_dir.join(rel)
+        };
+        let raw_t = std::fs::read_to_string(&tpath)
+            .with_context(|| format!("failed to read targets_file {}", tpath.display()))?;
+        let val: Value = serde_json::from_str(&raw_t)
+            .with_context(|| format!("failed to parse targets_file {}", tpath.display()))?;
+        let map = val
+            .get("boxes")
+            .and_then(Value::as_object)
+            .or_else(|| val.as_object());
+        if let Some(obj) = map {
+            for (k, v) in obj {
+                if let Some(arr) = v.as_array() {
+                    if arr.len() == 4 {
+                        if let (Some(x), Some(y), Some(w), Some(h)) = (
+                            arr[0].as_f64(),
+                            arr[1].as_f64(),
+                            arr[2].as_f64(),
+                            arr[3].as_f64(),
+                        ) {
+                            scene.targets.entry(k.clone()).or_insert([x, y, w, h]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn load_scene_from_path(path: &Path) -> anyhow::Result<Scene> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    let mut scene = parse_scene(&text)
+        .with_context(|| format!("failed to parse kino scene {}", path.display()))?;
+    let base = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    hydrate_targets(&mut scene, base)?;
+    Ok(scene)
 }
 
 fn default_version() -> String {
@@ -1184,6 +1249,10 @@ pub struct ResolvedNode {
     pub depth: Option<f64>,
     #[serde(default)]
     pub hidden: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub synthetic_scale: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fill_parent: bool,
     pub effects: Vec<ResolvedEffect>,
     pub content: ResolvedContent,
 }

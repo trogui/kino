@@ -13,6 +13,7 @@ pub mod scene;
 pub mod slop;
 pub mod spark;
 pub mod time;
+pub mod validate;
 
 pub use backend::{
     Backend, BackendInfo, BackendKind, FrameOptions, RenderOptions, RenderResult, SheetOptions,
@@ -28,13 +29,13 @@ pub use fingerprint::{
     load_history, oklab_distance, rgb_to_oklab, structural_distance, HistoryEntry, OklabColor,
     SceneFingerprint,
 };
-pub use fmt::{format_scene, scene_schema};
+pub use fmt::{format_scene, format_scene_raw, scene_schema};
 pub use inspect::{inspect_scene, InspectReport, InspectedNode, OverlapPair};
 pub use layout::{bundled_fonts, compute_layout, FontInfo, LayoutMap, RectBox};
 pub use rhythm::{analyze_rhythm, EnergyBucket, FlashViolation, RhythmReport};
 pub use scene::{
-    parse_scene, ResolvedContent, ResolvedNode, ResolvedScene, Scene, SceneMeta, SparkMeta,
-    TreatmentMeta,
+    hydrate_targets, load_scene_from_path, parse_scene, ResolvedContent, ResolvedNode,
+    ResolvedScene, Scene, SceneMeta, SparkMeta, TreatmentMeta,
 };
 pub use slop::{analyze_slop, SlopReport};
 pub use spark::{
@@ -42,6 +43,7 @@ pub use spark::{
     SparkOptions, SparkPrompt,
 };
 pub use time::{MarkerTable, TimeError, TimeSpec};
+pub use validate::{SceneParseError, UnknownField};
 
 pub fn strip_text_nodes(scene: &mut ResolvedScene) {
     filter_text_nodes(&mut scene.nodes);
@@ -636,8 +638,8 @@ mod tests {
         assert_eq!(fp_a.spark_ids, vec!["C1", "K2"]);
 
         let slop = analyze_slop(&res_a);
-        assert!(slop.findings.iter().any(|d| d.code == "V2"));
-        assert!(slop.findings.iter().any(|d| d.code == "R6"));
+        assert!(slop.findings.iter().any(|d| d.code == "V10"));
+        assert!(slop.findings.iter().any(|d| d.code == "R9"));
         assert!(slop.findings.iter().all(|d| d.severity == Severity::Info));
 
         let v3_cliche = v2_cliche
@@ -645,7 +647,7 @@ mod tests {
             .replace("#E63218", "#A3FF12")
             .replace("ultrafast:display", "ultrafast:mono");
         let res_v3 = resolve_scene(&parse_scene(&v3_cliche).unwrap()).unwrap();
-        assert!(analyze_slop(&res_v3).findings.iter().any(|d| d.code == "V3"));
+        assert!(analyze_slop(&res_v3).findings.iter().any(|d| d.code == "V10"));
 
         let color_swap = v2_cliche.replace("#F2EFE9", "#0B1220").replace("#E63218", "#38BDF8");
         let res_b = resolve_scene(&parse_scene(&color_swap).unwrap()).unwrap();
@@ -671,7 +673,7 @@ mod tests {
             .diagnostics
             .iter()
             .any(|d| d.code == "similar_to_recent" && d.severity == Severity::Info));
-        assert!(check.diagnostics.iter().any(|d| d.code == "V2"));
+        assert!(check.diagnostics.iter().any(|d| d.code == "V10"));
         let _ = std::fs::remove_file(&tmp);
     }
 
@@ -757,7 +759,7 @@ mod tests {
         assert!(report.ok);
         assert!(!report.diagnostics.iter().any(|d| d.code == "low_contrast"), "{:?}", report.diagnostics);
         assert!(!report.diagnostics.iter().any(|d| d.code == "out_of_bounds"), "{:?}", report.diagnostics);
-        assert!(!report.diagnostics.iter().any(|d| d.code == "V6"), "{:?}", report.diagnostics);
+        assert!(!report.diagnostics.iter().any(|d| d.code == "V11"), "{:?}", report.diagnostics);
 
         let resolved = resolve_scene(&scene).unwrap();
         let rhythm = analyze_rhythm(&resolved);
@@ -890,5 +892,154 @@ mod tests {
         assert!((s_drag - 0.84).abs() < 1e-3, "expected 0.84 during drag, got {s_drag}");
         let [s_after, _] = scale.eval(5.5);
         assert!((s_after - 1.0).abs() < 1e-3, "expected 1.0 after drag, got {s_after}");
+    }
+
+    #[test]
+    fn parse_errors_report_pointer_line_and_unknown_fields_warn() {
+        let bad_ease = "{\n  \"canvas\": { \"width\": 1920, \"height\": 1080, \"duration\": 3.0 },\n  \"nodes\": [\n    {\n      \"id\": \"a\",\n      \"type\": \"rect\",\n      \"opacity\": [\n        { \"t\": 0, \"v\": 0, \"ease\": \"ease_out\" },\n        { \"t\": 1, \"v\": 1 }\n      ]\n    }\n  ]\n}";
+        let err = parse_scene(bad_ease).unwrap_err().to_string();
+        assert!(err.contains("/nodes/0/opacity/0/ease"), "got: {err}");
+        assert!(err.contains("line 8"), "got: {err}");
+        assert!(err.contains("out_cubic"), "got: {err}");
+
+        let typo_field = r##"{
+          "vars": { "who": "kino" },
+          "canvas": { "width": 1920, "height": 1080, "duration": 3.0 },
+          "nodes": [
+            { "id": "r", "type": "rect", "border_radius": 16, "box": { "width": 100, "height": 100 }, "fill": "#fff" },
+            { "id": "t", "type": "text", "text": "Hello {{ who }}!", "size": 48, "box": { "x": 20, "y": 20 } }
+          ]
+        }"##;
+        let scene = parse_scene(typo_field).unwrap();
+        let report = check_scene(&scene);
+        let unk = report
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "unknown_field")
+            .expect("expected unknown_field warning");
+        assert_eq!(unk.severity, Severity::Warning);
+        assert_eq!(unk.json_pointer, "/nodes/0/border_radius");
+        assert!(unk.fix_hint.as_deref().unwrap_or("").contains("radius"));
+
+        let resolved = resolve_scene(&scene).unwrap();
+        match &find(&resolved.nodes, "t").unwrap().content {
+            ResolvedContent::Text { text, .. } => assert_eq!(text, "Hello kino!"),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn format_scene_raw_preserves_vars_and_targets_file() {
+        let raw = r##"{"vars":{"accent":"#ff3366"},"targets_file":"boxes.json","canvas":{"width":1920,"height":1080,"duration":3.0},"nodes":[{"id":"r","type":"rect","fill":"{{accent}}","box":{"width":100,"height":100}}]}"##;
+        let formatted = format_scene_raw(raw).unwrap();
+        assert!(formatted.contains("{{accent}}"), "{formatted}");
+        assert!(formatted.contains("\"targets_file\""), "{formatted}");
+        assert!(!formatted.contains("\"targets\":"), "{formatted}");
+    }
+
+    #[test]
+    fn nested_repeat_children_do_not_double_shift_in_and_use_keeps_depth_hidden() {
+        let raw = r##"{
+          "canvas": { "width": 1920, "height": 1080, "duration": 6.0 },
+          "defs": {
+            "card": { "type": "rect", "box": { "width": 100, "height": 100 }, "fill": "#fff" }
+          },
+          "nodes": [
+            {
+              "id": "rep",
+              "type": "repeat",
+              "count": 3,
+              "stagger": 0.5,
+              "template": {
+                "type": "group",
+                "in": 1.0,
+                "out": 4.0,
+                "box": { "width": 100, "height": 100 },
+                "children": [
+                  { "id": "ch", "type": "rect", "in": "@in + 0.1s", "box": { "width": 50, "height": 50 }, "fill": "#fff" }
+                ]
+              }
+            },
+            { "id": "u", "type": "use", "def": "card", "depth": 0.4, "hidden": true }
+          ]
+        }"##;
+        let resolved = resolve_scene(&parse_scene(raw).unwrap()).unwrap();
+        approx(find(&resolved.nodes, "rep_0").unwrap().time_in, 1.0);
+        approx(find(&resolved.nodes, "ch").unwrap().time_in, 1.1);
+        approx(find(&resolved.nodes, "rep_1").unwrap().time_in, 1.5);
+        approx(find(&resolved.nodes, "ch_2").unwrap().time_in, 1.6);
+        approx(find(&resolved.nodes, "rep_2").unwrap().time_in, 2.0);
+        approx(find(&resolved.nodes, "ch_3").unwrap().time_in, 2.1);
+
+        let u = find(&resolved.nodes, "u").unwrap();
+        assert_eq!(u.depth, Some(0.4));
+        assert!(u.hidden);
+
+        let insp = inspect_scene(&resolved, 2.5, None);
+        assert!(!insp.nodes.iter().any(|n| n.id == "u"));
+    }
+
+    #[test]
+    fn pointer_scale_does_not_pollute_rhythm_and_wcag_handles_ui_states_and_dark_strobes() {
+        let ptr_scene = r##"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 6.0 },
+          "targets": { "btn": [400, 300, 200, 80] },
+          "camera": {
+            "frame": [
+              { "t": 0.0, "target": "canvas", "ease": "heavy_settle" },
+              { "t": 2.0, "target": "btn", "ease": "snappy" },
+              { "t": 4.5, "target": "canvas" }
+            ]
+          },
+          "nodes": [
+            {
+              "id": "ptr",
+              "type": "pointer",
+              "waypoints": [
+                { "t": 0.5, "pos": [100, 100], "ease": "snappy" },
+                { "t": 1.8, "target": "btn" }
+              ]
+            }
+          ]
+        }"##;
+        let resolved = resolve_scene(&parse_scene(ptr_scene).unwrap()).unwrap();
+        let rep = analyze_rhythm(&resolved);
+        assert!(rep.animated_segments < 15, "synthetic pointer scale polluted segments: {}", rep.animated_segments);
+        assert_ne!(rep.dominant_ease.as_deref(), Some("linear"));
+
+        let ui_rapid = r##"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 3.0 },
+          "nodes": [
+            {
+              "id": "ui",
+              "type": "ui_states",
+              "box": { "x": 0, "y": 0, "width": 1920, "height": 1080 },
+              "states": [
+                { "at": 0.0, "src": "s0.png" },
+                { "at": 0.15, "src": "s1.png" },
+                { "at": 0.30, "src": "s2.png" },
+                { "at": 0.45, "src": "s3.png" },
+                { "at": 0.60, "src": "s4.png" },
+                { "at": 0.75, "src": "s5.png" }
+              ]
+            }
+          ]
+        }"##;
+        let check_ui = check_scene(&parse_scene(ui_rapid).unwrap());
+        assert!(check_ui.ok, "rapid ui_states must not fail WCAG: {:?}", check_ui.diagnostics);
+
+        let dark_strobe = r##"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 2.0, "background": "#ffffff" },
+          "nodes": [
+            { "id": "d1", "type": "rect", "in": 0.10, "out": 0.16, "box": { "x": 0, "y": 0, "width": 1920, "height": 1080 }, "fill": "#000000" },
+            { "id": "d2", "type": "rect", "in": 0.25, "out": 0.31, "box": { "x": 0, "y": 0, "width": 1920, "height": 1080 }, "fill": "#000000" },
+            { "id": "d3", "type": "rect", "in": 0.40, "out": 0.46, "box": { "x": 0, "y": 0, "width": 1920, "height": 1080 }, "fill": "#000000" },
+            { "id": "d4", "type": "rect", "in": 0.55, "out": 0.61, "box": { "x": 0, "y": 0, "width": 1920, "height": 1080 }, "fill": "#000000" },
+            { "id": "d5", "type": "rect", "in": 0.70, "out": 0.76, "box": { "x": 0, "y": 0, "width": 1920, "height": 1080 }, "fill": "#000000" }
+          ]
+        }"##;
+        let check_dark = check_scene(&parse_scene(dark_strobe).unwrap());
+        assert!(!check_dark.ok, "dark strobe over white canvas must fail WCAG");
+        assert!(check_dark.diagnostics.iter().any(|d| d.code == "wcag_flash_risk"));
     }
 }

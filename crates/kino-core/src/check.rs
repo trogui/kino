@@ -1,14 +1,16 @@
 use crate::curve::{Ease, ResolvedAnim};
 use crate::expand::resolve_scene;
-use crate::fingerprint::{fingerprint_distance, fingerprint_scene, load_history};
+use crate::fingerprint::{fingerprint_distance, fingerprint_scene_with, load_history};
 use crate::layout::{apply_transform_to_box, compute_layout, strip_text_markup, LayoutMap, RectBox};
-use crate::rhythm::analyze_rhythm;
+use crate::rhythm::analyze_rhythm_with_layout;
 use crate::scene::{
-    FillSpec, ResolvedContent, ResolvedEffect, ResolvedNode, ResolvedScene, Scene, StrokeSpec,
+    FillSpec, ImageFit, ResolvedContent, ResolvedEffect, ResolvedNode, ResolvedScene, Scene,
+    StrokeSpec,
 };
-use crate::slop::analyze_slop;
+use crate::slop::analyze_slop_with;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::io::Read;
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +101,42 @@ pub fn check_scene_for_path(
         });
     }
 
+    for u in &scene.unknown_fields {
+        let loc_line = u.line.map(|l| format!(" (line {l})")).unwrap_or_default();
+        diagnostics.push(Diagnostic {
+            severity: Severity::Warning,
+            code: "unknown_field".to_string(),
+            message: format!(
+                "unknown field `{}` on {}{loc_line} will be ignored",
+                u.field, u.context
+            ),
+            json_pointer: u.pointer.clone(),
+            node_id: None,
+            time: None,
+            fix_hint: u
+                .suggestion
+                .clone()
+                .or_else(|| Some("Remove this key or check the spelling in `kino schema`.".to_string())),
+        });
+    }
+
+    if let Some(bg) = &scene.canvas.background {
+        for c in fill_strings(bg) {
+            if has_placeholder(c) {
+                diagnostics.push(Diagnostic {
+                    severity: Severity::Error,
+                    code: "unresolved_placeholder".to_string(),
+                    message: format!("`canvas.background` still contains a placeholder: `{c}`"),
+                    json_pointer: "/canvas/background".to_string(),
+                    node_id: None,
+                    time: None,
+                    fix_hint: Some("Define the key in top-level `vars` or fix the placeholder name.".to_string()),
+                });
+                break;
+            }
+        }
+    }
+
     let resolved = match resolve_scene(scene) {
         Ok(r) => r,
         Err(err) => {
@@ -115,8 +153,10 @@ pub fn check_scene_for_path(
         }
     };
 
+    let base_dir = scene_path.and_then(|p| p.parent());
+
     for (idx, track) in resolved.audio.iter().enumerate() {
-        lint_audio(track, idx, &mut diagnostics);
+        lint_audio(track, idx, base_dir, &mut diagnostics);
     }
 
     if let Some(cam) = &resolved.camera {
@@ -129,11 +169,33 @@ pub fn check_scene_for_path(
         if let Some(rot) = &cam.rotation {
             lint_anim_f64(rot, "/camera/rotation", "camera", &mut diagnostics);
         }
+        if let Some(sh) = &cam.shake {
+            lint_anim_f64(sh, "/camera/shake", "camera", &mut diagnostics);
+        }
+        if let Some(foc) = &cam.focus {
+            lint_anim_f64(foc, "/camera/focus", "camera", &mut diagnostics);
+        }
+        if let Some(ap) = &cam.aperture {
+            lint_anim_f64(ap, "/camera/aperture", "camera", &mut diagnostics);
+        }
+        if let Some(haze) = &cam.haze {
+            if has_placeholder(haze) {
+                diagnostics.push(Diagnostic {
+                    severity: Severity::Error,
+                    code: "unresolved_placeholder".to_string(),
+                    message: format!("`camera.haze` still contains a placeholder: `{haze}`"),
+                    json_pointer: "/camera/haze".to_string(),
+                    node_id: None,
+                    time: None,
+                    fix_hint: Some("Define the key in top-level `vars`.".to_string()),
+                });
+            }
+        }
+        lint_effects_anims(&cam.effects, "/camera", "camera", base_dir, &mut diagnostics);
     }
 
     let layout = compute_layout(&resolved);
     let bg_rgb = resolved.canvas.background.as_ref().and_then(fill_primary_rgb);
-    let base_dir = scene_path.and_then(|p| p.parent());
     let mut seen_ids = HashSet::new();
 
     lint_siblings(
@@ -148,7 +210,7 @@ pub fn check_scene_for_path(
         &mut diagnostics,
     );
 
-    let rhythm = analyze_rhythm(&resolved);
+    let rhythm = analyze_rhythm_with_layout(&resolved, &layout);
     for v in &rhythm.wcag_flash_violations {
         diagnostics.push(Diagnostic {
             severity: Severity::Error,
@@ -166,19 +228,27 @@ pub fn check_scene_for_path(
         });
     }
 
+    let needs_fp = include_taste || history_path.is_some();
+    let fp = if needs_fp {
+        Some(fingerprint_scene_with(&resolved, &layout, &rhythm))
+    } else {
+        None
+    };
+
     if include_taste {
-        diagnostics.extend(analyze_slop(&resolved).findings);
+        if let Some(ref fp_ref) = fp {
+            diagnostics.extend(analyze_slop_with(&resolved, &layout, &rhythm, fp_ref).findings);
+        }
     }
 
-    if let Some(path) = history_path {
+    if let (Some(path), Some(fp_ref)) = (history_path, fp.as_ref()) {
         let history = load_history(path);
         if !history.is_empty() {
-            let fp = fingerprint_scene(&resolved);
             let recent_start = history.len().saturating_sub(5);
             if let Some((best_entry, best_dist)) = history[recent_start..]
                 .iter()
                 .filter(|entry| !is_same_scene_lineage(&entry.scene_path, scene_path))
-                .map(|entry| (entry, fingerprint_distance(&fp, &entry.fingerprint)))
+                .map(|entry| (entry, fingerprint_distance(fp_ref, &entry.fingerprint)))
                 .min_by(|a, b| a.1.total_cmp(&b.1))
             {
                 if best_dist < 0.18 {
@@ -326,6 +396,14 @@ fn lint_siblings(
                         };
                         backdrops.push((full, node.time_in, node.time_out, SiblingBackdrop::DynamicGpu));
                     }
+                    ResolvedContent::Image { .. }
+                    | ResolvedContent::Video { .. }
+                    | ResolvedContent::Svg { .. } => {
+                        backdrops.push((r, node.time_in, node.time_out, SiblingBackdrop::DynamicGpu));
+                    }
+                    ResolvedContent::Group { glass: Some(_), .. } => {
+                        backdrops.push((r, node.time_in, node.time_out, SiblingBackdrop::DynamicGpu));
+                    }
                     ResolvedContent::Rect { fill: Some(f), .. }
                     | ResolvedContent::Group { fill: Some(f), .. } => {
                         if let Some(rgb) = fill_primary_rgb(f) {
@@ -400,6 +478,9 @@ fn lint_node(
         if let Some(a) = &tr.rotation {
             lint_anim_f64(a, &format!("{}/transform/rotation", node.pointer), &node.id, out);
         }
+        if let Some(a) = &tr.skew {
+            lint_anim_f64(a, &format!("{}/transform/skew", node.pointer), &node.id, out);
+        }
         if let Some(a) = &tr.translate {
             lint_anim_vec2(a, &format!("{}/transform/translate", node.pointer), &node.id, out);
         }
@@ -412,6 +493,10 @@ fn lint_node(
         if let Some(a) = &tr.z {
             lint_anim_f64(a, &format!("{}/transform/z", node.pointer), &node.id, out);
         }
+    }
+    lint_effects_anims(&node.effects, &node.pointer, &node.id, base_dir, out);
+    if let Some(mask) = &node.mask {
+        lint_placeholders(&mask.node, out);
     }
 
     lint_keyframe_windows(node, out);
@@ -459,6 +544,7 @@ fn lint_node(
     }
 
     let next_bg = match &node.content {
+        ResolvedContent::Group { glass: Some(_), .. } => None,
         ResolvedContent::Group { fill, .. } => {
             fill.as_ref().and_then(fill_primary_rgb).or(inherited_bg)
         }
@@ -466,13 +552,55 @@ fn lint_node(
     };
 
     match &node.content {
+        ResolvedContent::Path {
+            trim_start,
+            trim_end,
+            ..
+        } => {
+            if let Some(a) = trim_start {
+                lint_anim_f64(a, &format!("{}/trim_start", node.pointer), &node.id, out);
+            }
+            if let Some(a) = trim_end {
+                lint_anim_f64(a, &format!("{}/trim_end", node.pointer), &node.id, out);
+            }
+        }
         ResolvedContent::Text {
             text,
             size,
             color,
+            weight,
+            tracking,
+            glyphs,
+            reveal,
+            path_offset,
+            number,
+            scramble,
             skim,
             ..
         } => {
+            for (name, a) in [
+                ("weight", weight),
+                ("tracking", tracking),
+                ("reveal", reveal),
+                ("path_offset", path_offset),
+                ("number", number),
+                ("scramble", scramble),
+            ] {
+                if let Some(a) = a {
+                    lint_anim_f64(a, &format!("{}/{name}", node.pointer), &node.id, out);
+                }
+            }
+            if let Some(g) = glyphs {
+                if let Some(a) = &g.offset {
+                    lint_anim_vec2(a, &format!("{}/glyphs/offset", node.pointer), &node.id, out);
+                }
+                if let Some(a) = &g.opacity {
+                    lint_anim_f64(a, &format!("{}/glyphs/opacity", node.pointer), &node.id, out);
+                }
+                if let Some(a) = &g.rotation {
+                    lint_anim_f64(a, &format!("{}/glyphs/rotation", node.pointer), &node.id, out);
+                }
+            }
             let short_edge = scene.canvas.width.min(scene.canvas.height) as f64;
             let min_legible = (short_edge * 0.016).max(16.0);
             if *size < min_legible {
@@ -532,14 +660,24 @@ fn lint_node(
                 }
             }
         }
-        ResolvedContent::Image { src, .. } => {
-            if let (Some(r), Some(dir)) = (rect, base_dir) {
-                let img_path = if Path::new(src).is_absolute() {
-                    Path::new(src).to_path_buf()
-                } else {
-                    dir.join(src)
-                };
-                if let Some((nat_w, nat_h)) = read_image_dimensions(&img_path) {
+        ResolvedContent::Image { src, fit } => {
+            if let Some(dir) = base_dir {
+                let img_path = resolve_asset_path(dir, src);
+                if !has_placeholder(src) && !img_path.is_file() {
+                    out.push(Diagnostic {
+                        severity: Severity::Error,
+                        code: "missing_asset".to_string(),
+                        message: format!(
+                            "image `{}` file not found: `{}`",
+                            node.id,
+                            img_path.display()
+                        ),
+                        json_pointer: format!("{}/src", node.pointer),
+                        node_id: Some(node.id.clone()),
+                        time: Some(node.time_in),
+                        fix_hint: Some("Check the path relative to the scene file or generate/capture the asset first.".to_string()),
+                    });
+                } else if let (Some(r), Some((nat_w, nat_h))) = (rect, read_image_dimensions(&img_path)) {
                     let t0 = node.time_in.max(0.0);
                     let t1 = node.time_out.min(scene.canvas.duration);
                     let cam_z = scene
@@ -559,7 +697,10 @@ fn lint_node(
                     let req_h = r.height * eff_scale;
                     let ratio_w = req_w / (nat_w.max(1) as f64);
                     let ratio_h = req_h / (nat_h.max(1) as f64);
-                    let upscale = ratio_w.max(ratio_h);
+                    let upscale = match fit {
+                        ImageFit::Contain => ratio_w.min(ratio_h),
+                        ImageFit::Cover | ImageFit::Fill => ratio_w.max(ratio_h),
+                    };
                     if upscale > 1.15 {
                         out.push(Diagnostic {
                             severity: Severity::Warning,
@@ -577,6 +718,41 @@ fn lint_node(
                             )),
                         });
                     }
+                }
+            }
+        }
+        ResolvedContent::Video { src, time, .. } => {
+            if let Some(a) = time {
+                lint_anim_f64(a, &format!("{}/time", node.pointer), &node.id, out);
+            }
+            if let Some(dir) = base_dir {
+                let vid_path = resolve_asset_path(dir, src);
+                if !has_placeholder(src) && !vid_path.is_file() {
+                    out.push(Diagnostic {
+                        severity: Severity::Error,
+                        code: "missing_asset".to_string(),
+                        message: format!("video `{}` file not found: `{}`", node.id, vid_path.display()),
+                        json_pointer: format!("{}/src", node.pointer),
+                        node_id: Some(node.id.clone()),
+                        time: Some(node.time_in),
+                        fix_hint: Some("Check the video path relative to the scene file.".to_string()),
+                    });
+                }
+            }
+        }
+        ResolvedContent::Svg { src, .. } => {
+            if let Some(dir) = base_dir {
+                let svg_path = resolve_asset_path(dir, src);
+                if !has_placeholder(src) && !svg_path.is_file() {
+                    out.push(Diagnostic {
+                        severity: Severity::Error,
+                        code: "missing_asset".to_string(),
+                        message: format!("svg `{}` file not found: `{}`", node.id, svg_path.display()),
+                        json_pointer: format!("{}/src", node.pointer),
+                        node_id: Some(node.id.clone()),
+                        time: Some(node.time_in),
+                        fix_hint: Some("Check the SVG path relative to the scene file.".to_string()),
+                    });
                 }
             }
         }
@@ -731,8 +907,84 @@ fn lint_ease(ease: &Ease, pointer: &str, node_id: &str, t: f64, out: &mut Vec<Di
     }
 }
 
-fn lint_audio(track: &crate::scene::ResolvedAudioTrack, idx: usize, out: &mut Vec<Diagnostic>) {
+fn resolve_asset_path(base_dir: &Path, src: &str) -> std::path::PathBuf {
+    let p = Path::new(src);
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        base_dir.join(p)
+    }
+}
+
+fn lint_effects_anims(
+    effects: &[ResolvedEffect],
+    base_ptr: &str,
+    node_id: &str,
+    base_dir: Option<&Path>,
+    out: &mut Vec<Diagnostic>,
+) {
+    for (i, eff) in effects.iter().enumerate() {
+        let eptr = format!("{base_ptr}/effects/{i}");
+        match eff {
+            ResolvedEffect::Blur { radius } => {
+                lint_anim_f64(radius, &format!("{eptr}/radius"), node_id, out);
+            }
+            ResolvedEffect::Aberration { amount } => {
+                lint_anim_f64(amount, &format!("{eptr}/amount"), node_id, out);
+            }
+            ResolvedEffect::Glitch { amount, .. } => {
+                lint_anim_f64(amount, &format!("{eptr}/amount"), node_id, out);
+            }
+            ResolvedEffect::Adjust {
+                exposure,
+                contrast,
+                saturation,
+                hue,
+                brightness,
+                gamma,
+            } => {
+                for (name, a) in [
+                    ("exposure", exposure),
+                    ("contrast", contrast),
+                    ("saturation", saturation),
+                    ("hue", hue),
+                    ("brightness", brightness),
+                    ("gamma", gamma),
+                ] {
+                    if let Some(a) = a {
+                        lint_anim_f64(a, &format!("{eptr}/{name}"), node_id, out);
+                    }
+                }
+            }
+            ResolvedEffect::Lut { src, .. } => {
+                if let Some(dir) = base_dir {
+                    let p = resolve_asset_path(dir, src);
+                    if !has_placeholder(src) && !p.is_file() {
+                        out.push(Diagnostic {
+                            severity: Severity::Error,
+                            code: "missing_asset".to_string(),
+                            message: format!("LUT file on `{node_id}` not found: `{}`", p.display()),
+                            json_pointer: format!("{eptr}/src"),
+                            node_id: Some(node_id.to_string()),
+                            time: None,
+                            fix_hint: Some("Check the `.cube` LUT path relative to the scene file.".to_string()),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn lint_audio(
+    track: &crate::scene::ResolvedAudioTrack,
+    idx: usize,
+    base_dir: Option<&Path>,
+    out: &mut Vec<Diagnostic>,
+) {
     let pointer = format!("/audio/{idx}");
+    lint_anim_f64(&track.volume, &format!("{pointer}/volume"), &track.id, out);
     if track.src.trim().is_empty() {
         out.push(Diagnostic {
             severity: Severity::Error,
@@ -743,8 +995,7 @@ fn lint_audio(track: &crate::scene::ResolvedAudioTrack, idx: usize, out: &mut Ve
             time: Some(track.time_in),
             fix_hint: Some("Set `src` to the path of an audio file, or remove the track.".to_string()),
         });
-    }
-    if has_placeholder(&track.src) {
+    } else if has_placeholder(&track.src) {
         out.push(Diagnostic {
             severity: Severity::Error,
             code: "unresolved_placeholder".to_string(),
@@ -757,6 +1008,19 @@ fn lint_audio(track: &crate::scene::ResolvedAudioTrack, idx: usize, out: &mut Ve
             time: Some(track.time_in),
             fix_hint: Some("Define the key in top-level `vars` or fix the placeholder name.".to_string()),
         });
+    } else if let Some(dir) = base_dir {
+        let p = resolve_asset_path(dir, &track.src);
+        if !p.is_file() {
+            out.push(Diagnostic {
+                severity: Severity::Error,
+                code: "missing_asset".to_string(),
+                message: format!("audio track `{}` file not found: `{}`", track.id, p.display()),
+                json_pointer: format!("{pointer}/src"),
+                node_id: Some(track.id.clone()),
+                time: Some(track.time_in),
+                fix_hint: Some("Check the audio file path relative to the scene file.".to_string()),
+            });
+        }
     }
     if let Some(d) = track.duration {
         if d <= 0.0 {
@@ -823,13 +1087,37 @@ fn lint_keyframe_windows(node: &ResolvedNode, out: &mut Vec<Diagnostic>) {
             ResolvedEffect::Blur { radius } => {
                 spans.push((format!("effects/{i}/radius"), key_span(radius)));
             }
-            ResolvedEffect::Aberration { amount } => {
+            ResolvedEffect::Aberration { amount } | ResolvedEffect::Glitch { amount, .. } => {
                 spans.push((format!("effects/{i}/amount"), key_span(amount)));
+            }
+            ResolvedEffect::Adjust {
+                exposure,
+                contrast,
+                saturation,
+                hue,
+                brightness,
+                gamma,
+            } => {
+                for (name, a) in [
+                    ("exposure", exposure),
+                    ("contrast", contrast),
+                    ("saturation", saturation),
+                    ("hue", hue),
+                    ("brightness", brightness),
+                    ("gamma", gamma),
+                ] {
+                    if let Some(a) = a {
+                        spans.push((format!("effects/{i}/{name}"), key_span(a)));
+                    }
+                }
             }
             _ => {}
         }
     }
     match &node.content {
+        ResolvedContent::Video { time: Some(a), .. } => {
+            spans.push(("time".to_string(), key_span(a)));
+        }
         ResolvedContent::Path {
             trim_start,
             trim_end,
@@ -979,10 +1267,26 @@ fn lint_placeholders(node: &ResolvedNode, out: &mut Vec<Diagnostic>) {
         | ResolvedContent::Svg { src, .. } => {
             fields.push(("src", src));
         }
-        ResolvedContent::Code { code, title, .. } => {
+        ResolvedContent::Code {
+            code,
+            title,
+            language,
+            theme,
+            font,
+            ..
+        } => {
             fields.push(("code", code));
             if let Some(t) = title {
                 fields.push(("title", t));
+            }
+            if let Some(l) = language {
+                fields.push(("language", l));
+            }
+            if let Some(th) = theme {
+                fields.push(("theme", th));
+            }
+            if let Some(f) = font {
+                fields.push(("font", f));
             }
         }
         ResolvedContent::Gpu { .. } => {}
@@ -993,6 +1297,19 @@ fn lint_placeholders(node: &ResolvedNode, out: &mut Vec<Diagnostic>) {
             ResolvedEffect::Vignette { inner, outer } => {
                 fields.push(("effects", inner));
                 fields.push(("effects", outer));
+            }
+            ResolvedEffect::Lut { src, .. } => fields.push(("effects", src)),
+            ResolvedEffect::FilmLook {
+                vignette: Some(v), ..
+            } => fields.push(("effects", v)),
+            ResolvedEffect::Halftone { color: Some(c), .. } => fields.push(("effects", c)),
+            ResolvedEffect::Engrave { ink, paper, .. } => {
+                if let Some(c) = ink {
+                    fields.push(("effects", c));
+                }
+                if let Some(c) = paper {
+                    fields.push(("effects", c));
+                }
             }
             _ => {}
         }
@@ -1076,7 +1393,7 @@ pub fn parse_hex_rgb(hex: &str) -> Option<[f64; 3]> {
     }
 }
 
-fn rel_luminance([r, g, b]: [f64; 3]) -> f64 {
+pub fn rel_luminance([r, g, b]: [f64; 3]) -> f64 {
     let lin = |c: f64| {
         if c <= 0.03928 {
             c / 12.92
@@ -1131,11 +1448,32 @@ fn max_anim_vec2_window(anim: &ResolvedAnim<[f64; 2]>, t0: f64, t1: f64) -> f64 
 }
 
 fn read_image_dimensions(path: &Path) -> Option<(u32, u32)> {
-    let bytes = std::fs::read(path).ok()?;
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::with_capacity(4096);
+    file.take(65536).read_to_end(&mut bytes).ok()?;
     if bytes.len() >= 24 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" && &bytes[12..16] == b"IHDR" {
         let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
         let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
         return Some((w, h));
+    }
+    if bytes.len() >= 30 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        let chunk = &bytes[12..16];
+        if chunk == b"VP8X" {
+            let w = (u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0])) + 1;
+            let h = (u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0])) + 1;
+            return Some((w, h));
+        }
+        if chunk == b"VP8 " && bytes[23..26] == [0x9d, 0x01, 0x2a] {
+            let w = (u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3fff) as u32;
+            let h = (u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3fff) as u32;
+            return Some((w, h));
+        }
+        if chunk == b"VP8L" && bytes[20] == 0x2f {
+            let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
+            let w = (bits & 0x3fff) + 1;
+            let h = ((bits >> 14) & 0x3fff) + 1;
+            return Some((w, h));
+        }
     }
     if bytes.len() >= 12 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
         let mut i = 2usize;

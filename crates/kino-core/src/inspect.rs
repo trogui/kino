@@ -1,7 +1,7 @@
 use crate::layout::{
     apply_transform_to_box, compute_layout, strip_text_markup, text_ink_box, LayoutMap, RectBox,
 };
-use crate::scene::{ResolvedContent, ResolvedNode, ResolvedScene};
+use crate::scene::{ResolvedContent, ResolvedNode, ResolvedScene, ResolvedTransform};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,8 +41,19 @@ pub struct InspectReport {
 pub fn inspect_scene(scene: &ResolvedScene, t: f64, filter_node: Option<&str>) -> InspectReport {
     let layout = compute_layout(scene);
     let mut nodes = Vec::new();
+    let ancestors: Vec<(&ResolvedTransform, RectBox)> = Vec::new();
     for node in &scene.nodes {
-        collect_inspected(node, scene, &layout, t, 1.0, filter_node, &mut nodes);
+        collect_inspected(
+            node,
+            scene,
+            &layout,
+            t,
+            1.0,
+            false,
+            &ancestors,
+            filter_node,
+            &mut nodes,
+        );
     }
 
     let mut text_overlaps = Vec::new();
@@ -74,20 +85,26 @@ pub fn inspect_scene(scene: &ResolvedScene, t: f64, filter_node: Option<&str>) -
     }
 }
 
-fn collect_inspected(
-    node: &ResolvedNode,
+#[allow(clippy::too_many_arguments)]
+fn collect_inspected<'a>(
+    node: &'a ResolvedNode,
     scene: &ResolvedScene,
     layout: &LayoutMap,
     t: f64,
     parent_opacity: f64,
+    parent_hidden: bool,
+    ancestors: &[(&'a ResolvedTransform, RectBox)],
     filter_node: Option<&str>,
     out: &mut Vec<InspectedNode>,
 ) {
+    let is_hidden = parent_hidden || node.hidden;
     let own_opacity = node.opacity.eval(t).clamp(0.0, 1.0);
     let effective_opacity = own_opacity * parent_opacity;
     let in_window = t >= node.time_in && t <= node.time_out;
-    let visible = in_window && effective_opacity > 0.001;
-    let hidden_reason = if !in_window {
+    let visible = !is_hidden && in_window && effective_opacity > 0.001;
+    let hidden_reason = if is_hidden {
+        Some("hidden: true".to_string())
+    } else if !in_window {
         Some(format!(
             "outside active window [{:.2}s, {:.2}s]",
             node.time_in, node.time_out
@@ -104,12 +121,8 @@ fn collect_inspected(
         width: 0.0,
         height: 0.0,
     });
-    let visual_box = apply_transform_to_box(layout_box, node.transform.as_ref(), t);
-    let out_of_bounds =
-        visual_box.width > 0.0 && visual_box.height > 0.0
-            && visual_box.is_out_of_bounds(scene.canvas.width as f64, scene.canvas.height as f64);
-
-    let ink_box = match &node.content {
+    let mut visual_box = apply_transform_to_box(layout_box, node.transform.as_ref(), t);
+    let mut ink_box = match &node.content {
         ResolvedContent::Text {
             size, line_height, ..
         } => apply_transform_to_box(
@@ -119,6 +132,13 @@ fn collect_inspected(
         ),
         _ => visual_box,
     };
+    for &(anc_tr, anc_rect) in ancestors.iter().rev() {
+        visual_box = apply_parent_transform(visual_box, anc_rect, anc_tr, t);
+        ink_box = apply_parent_transform(ink_box, anc_rect, anc_tr, t);
+    }
+    let out_of_bounds =
+        visual_box.width > 0.0 && visual_box.height > 0.0
+            && visual_box.is_out_of_bounds(scene.canvas.width as f64, scene.canvas.height as f64);
 
     let (kind, text) = match &node.content {
         ResolvedContent::Group { .. } => ("group", None),
@@ -157,6 +177,10 @@ fn collect_inspected(
     }
 
     if let ResolvedContent::Group { children, .. } = &node.content {
+        let mut next_ancestors = ancestors.to_vec();
+        if let Some(tr) = &node.transform {
+            next_ancestors.push((tr, layout_box));
+        }
         for child in children {
             collect_inspected(
                 child,
@@ -164,10 +188,53 @@ fn collect_inspected(
                 layout,
                 t,
                 effective_opacity,
+                is_hidden,
+                &next_ancestors,
                 filter_node,
                 out,
             );
         }
+    }
+}
+
+fn apply_parent_transform(rect: RectBox, parent_rect: RectBox, tr: &ResolvedTransform, t: f64) -> RectBox {
+    let [dx, dy] = tr.translate.as_ref().map(|a| a.eval(t)).unwrap_or([0.0, 0.0]);
+    let [sx, sy] = tr.scale.as_ref().map(|a| a.eval(t)).unwrap_or([1.0, 1.0]);
+    let rot_rad = tr.rotation.as_ref().map(|a| a.eval(t)).unwrap_or(0.0).to_radians();
+    let skew_tan = tr
+        .skew
+        .as_ref()
+        .map(|a| a.eval(t).to_radians().tan())
+        .unwrap_or(0.0);
+    let ax = parent_rect.x + parent_rect.width * tr.anchor[0];
+    let ay = parent_rect.y + parent_rect.height * tr.anchor[1];
+    let (cos, sin) = (rot_rad.cos(), rot_rad.sin());
+    let corners = [
+        [rect.x, rect.y],
+        [rect.right(), rect.y],
+        [rect.right(), rect.bottom()],
+        [rect.x, rect.bottom()],
+    ];
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for [cx, cy] in corners {
+        let lx0 = (cx - ax) * sx;
+        let ly = (cy - ay) * sy;
+        let lx = lx0 + ly * skew_tan;
+        let rx = lx * cos - ly * sin + ax + dx;
+        let ry = lx * sin + ly * cos + ay + dy;
+        min_x = min_x.min(rx);
+        min_y = min_y.min(ry);
+        max_x = max_x.max(rx);
+        max_y = max_y.max(ry);
+    }
+    RectBox {
+        x: min_x,
+        y: min_y,
+        width: (max_x - min_x).max(0.0),
+        height: (max_y - min_y).max(0.0),
     }
 }
 

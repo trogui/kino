@@ -3,7 +3,7 @@ use crate::scene::{
     ResolvedTransform,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use taffy::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -46,7 +46,7 @@ pub struct LayoutMap {
 
 pub fn compute_layout(scene: &ResolvedScene) -> LayoutMap {
     let mut tree: TaffyTree<()> = TaffyTree::new();
-    let mut id_map: Vec<(String, NodeId)> = Vec::new();
+    let mut id_map: HashMap<NodeId, String> = HashMap::new();
 
     let mut root_children = Vec::new();
     for node in &scene.nodes {
@@ -54,6 +54,7 @@ pub fn compute_layout(scene: &ResolvedScene) -> LayoutMap {
             &mut tree,
             node,
             true,
+            None,
             scene.canvas.width as f64,
             &mut id_map,
         );
@@ -121,8 +122,9 @@ fn build_taffy_node(
     tree: &mut TaffyTree<()>,
     node: &ResolvedNode,
     parent_is_absolute: bool,
+    parent_direction: Option<FlexDirection>,
     avail_width: f64,
-    id_map: &mut Vec<(String, NodeId)>,
+    id_map: &mut HashMap<NodeId, String>,
 ) -> NodeId {
     let mut style = Style::default();
 
@@ -139,9 +141,21 @@ fn build_taffy_node(
 
     if let Some(grow) = node.box_spec.flex_grow {
         style.flex_grow = grow as f32;
-        if node.box_spec.width.is_none() && grow > 0.0 {
-            style.flex_basis = length(0.0);
-            style.min_size.width = length(0.0);
+        if grow > 0.0 {
+            match parent_direction {
+                Some(FlexDirection::Column) => {
+                    if node.box_spec.height.is_none() {
+                        style.flex_basis = length(0.0);
+                        style.min_size.height = length(0.0);
+                    }
+                }
+                _ => {
+                    if node.box_spec.width.is_none() {
+                        style.flex_basis = length(0.0);
+                        style.min_size.width = length(0.0);
+                    }
+                }
+            }
         }
     }
     if let Some(align_self) = node.box_spec.align_self {
@@ -242,12 +256,17 @@ fn build_taffy_node(
                 _ => inner_w,
             };
 
+            let child_dir = match layout {
+                Some(l) if matches!(l.display, DisplayMode::Flex) => Some(l.direction),
+                _ => None,
+            };
             let mut child_ids = Vec::with_capacity(children.len());
             for child in children {
                 child_ids.push(build_taffy_node(
                     tree,
                     child,
                     group_is_abs,
+                    child_dir,
                     child_avail_w,
                     id_map,
                 ));
@@ -255,7 +274,7 @@ fn build_taffy_node(
             let nid = tree
                 .new_with_children(style, &child_ids)
                 .expect("taffy group node");
-            id_map.push((node.id.clone(), nid));
+            id_map.insert(nid, node.id.clone());
             nid
         }
         ResolvedContent::Text {
@@ -266,17 +285,23 @@ fn build_taffy_node(
             line_height,
             tracking,
             number,
+            decimals,
             prefix,
             suffix,
             ..
         } => {
             let max_w = explicit_w.unwrap_or(avail_width);
-            let track = tracking.as_ref().map(|a| a.eval(0.0)).unwrap_or(0.0).max(0.0);
+            let track = tracking
+                .as_ref()
+                .map(|a| a.eval(node.time_in).max(a.eval(node.time_out)))
+                .unwrap_or(0.0)
+                .max(0.0);
             let w_val = weight.as_ref().map(|a| a.eval(1e9)).unwrap_or(400.0);
             let sample_text = if let Some(num) = number {
                 let v = num.eval(1e9);
+                let prec = decimals.unwrap_or(0) as usize;
                 format!(
-                    "{}{:.0}{}",
+                    "{}{:.prec$}{}",
                     prefix.as_deref().unwrap_or(""),
                     v,
                     suffix.as_deref().unwrap_or("")
@@ -298,7 +323,7 @@ fn build_taffy_node(
                 height: length(explicit_h.unwrap_or(est_h) as f32),
             };
             let nid = tree.new_leaf(style).expect("taffy text leaf");
-            id_map.push((node.id.clone(), nid));
+            id_map.insert(nid, node.id.clone());
             nid
         }
         ResolvedContent::Rect { .. }
@@ -309,12 +334,19 @@ fn build_taffy_node(
         | ResolvedContent::Svg { .. }
         | ResolvedContent::Code { .. }
         | ResolvedContent::Gpu { .. } => {
-            style.size = Size {
-                width: explicit_w.map(|w| length(w as f32)).unwrap_or_else(auto),
-                height: explicit_h.map(|h| length(h as f32)).unwrap_or_else(auto),
-            };
+            if node.fill_parent {
+                style.size = Size {
+                    width: percent(1.0),
+                    height: percent(1.0),
+                };
+            } else {
+                style.size = Size {
+                    width: explicit_w.map(|w| length(w as f32)).unwrap_or_else(auto),
+                    height: explicit_h.map(|h| length(h as f32)).unwrap_or_else(auto),
+                };
+            }
             let nid = tree.new_leaf(style).expect("taffy leaf");
-            id_map.push((node.id.clone(), nid));
+            id_map.insert(nid, node.id.clone());
             nid
         }
     }
@@ -325,25 +357,23 @@ fn collect_world_boxes(
     node_id: NodeId,
     parent_x: f64,
     parent_y: f64,
-    id_map: &[(String, NodeId)],
+    id_map: &HashMap<NodeId, String>,
     out: &mut BTreeMap<String, RectBox>,
 ) {
     let layout = tree.layout(node_id).expect("taffy layout");
     let world_x = parent_x + layout.location.x as f64;
     let world_y = parent_y + layout.location.y as f64;
 
-    for (name, nid) in id_map {
-        if *nid == node_id {
-            out.insert(
-                name.clone(),
-                RectBox {
-                    x: world_x,
-                    y: world_y,
-                    width: layout.size.width as f64,
-                    height: layout.size.height as f64,
-                },
-            );
-        }
+    if let Some(name) = id_map.get(&node_id) {
+        out.insert(
+            name.clone(),
+            RectBox {
+                x: world_x,
+                y: world_y,
+                width: layout.size.width as f64,
+                height: layout.size.height as f64,
+            },
+        );
     }
 
     if let Ok(children) = tree.children(node_id) {
@@ -717,6 +747,11 @@ pub fn apply_transform_to_box(rect: RectBox, transform: Option<&ResolvedTransfor
     let [dx, dy] = tr.translate.as_ref().map(|a| a.eval(t)).unwrap_or([0.0, 0.0]);
     let [sx, sy] = tr.scale.as_ref().map(|a| a.eval(t)).unwrap_or([1.0, 1.0]);
     let rot_deg = tr.rotation.as_ref().map(|a| a.eval(t)).unwrap_or(0.0);
+    let skew_tan = tr
+        .skew
+        .as_ref()
+        .map(|a| a.eval(t).to_radians().tan())
+        .unwrap_or(0.0);
 
     let ax = rect.x + rect.width * tr.anchor[0];
     let ay = rect.y + rect.height * tr.anchor[1];
@@ -738,8 +773,9 @@ pub fn apply_transform_to_box(rect: RectBox, transform: Option<&ResolvedTransfor
     let mut max_y = f64::NEG_INFINITY;
 
     for [cx, cy] in corners {
-        let lx = (cx - ax) * sx;
+        let lx0 = (cx - ax) * sx;
         let ly = (cy - ay) * sy;
+        let lx = lx0 + ly * skew_tan;
         let rx = lx * cos - ly * sin + ax + dx;
         let ry = lx * sin + ly * cos + ay + dy;
         min_x = min_x.min(rx);

@@ -1,7 +1,7 @@
 use crate::check::{Diagnostic, Severity};
-use crate::fingerprint::{fingerprint_scene, hex_to_oklab, OklabColor};
-use crate::layout::compute_layout;
-use crate::rhythm::analyze_rhythm;
+use crate::fingerprint::{fingerprint_scene_with, hex_to_oklab, OklabColor, SceneFingerprint};
+use crate::layout::{compute_layout, LayoutMap};
+use crate::rhythm::{analyze_rhythm_with_layout, RhythmReport};
 use crate::scene::{
     FillSpec, ResolvedContent, ResolvedEffect, ResolvedNode, ResolvedScene, TextAlign,
 };
@@ -15,10 +15,19 @@ pub struct SlopReport {
 }
 
 pub fn analyze_slop(scene: &ResolvedScene) -> SlopReport {
-    let mut findings = Vec::new();
-    let fp = fingerprint_scene(scene);
-    let rhythm = analyze_rhythm(scene);
     let layout = compute_layout(scene);
+    let rhythm = analyze_rhythm_with_layout(scene, &layout);
+    let fp = fingerprint_scene_with(scene, &layout, &rhythm);
+    analyze_slop_with(scene, &layout, &rhythm, &fp)
+}
+
+pub fn analyze_slop_with(
+    scene: &ResolvedScene,
+    layout: &LayoutMap,
+    rhythm: &RhythmReport,
+    fp: &SceneFingerprint,
+) -> SlopReport {
+    let mut findings = Vec::new();
 
     let canvas_area = (scene.canvas.width as f64 * scene.canvas.height as f64).max(1.0);
     let mut stats = SceneScan::default();
@@ -38,6 +47,52 @@ pub fn analyze_slop(scene: &ResolvedScene) -> SlopReport {
         );
     }
 
+    if stats.translucent_dark_cards >= 2 {
+        push_info(
+            &mut findings,
+            "V2",
+            format!(
+                "Found {} translucent dark rounded cards; consider borderless typography or crisp structural rules.",
+                stats.translucent_dark_cards
+            ),
+            "/nodes",
+            "Remove card chrome or replace with hairline dividers and asymmetric staging.",
+        );
+    }
+
+    if stats.rounded_rects >= 4 && stats.sharp_rects == 0 {
+        push_info(
+            &mut findings,
+            "V4",
+            "Every rectangle uses uniform rounded corners; mixing sharp and soft geometry sharpens visual identity.",
+            "/nodes",
+            "Use sharp corners or edge-bleeding bars to break pill-card uniformity.",
+        );
+    }
+
+    if stats.blur_or_bloom_count >= 3 {
+        push_info(
+            &mut findings,
+            "V5",
+            "Multiple stacked blur/bloom filters risk washing out crisp typography.",
+            "/nodes",
+            "Reserve blur/bloom for one focal plane and keep text razor sharp.",
+        );
+    }
+
+    if stats.ambient_glow_ellipses >= 2 {
+        push_info(
+            &mut findings,
+            "V8",
+            format!(
+                "Found {} decorative radial glow ellipses; overuse creates generic SaaS backdrop blur.",
+                stats.ambient_glow_ellipses
+            ),
+            "/nodes",
+            "Replace decorative glow blobs with deliberate lighting, texture, or clean negative space.",
+        );
+    }
+
     let has_vermilion_terracotta = fp.palette_oklab.iter().any(|&c| is_warm_vermilion(c));
     let uses_serif = fp
         .font_families
@@ -46,8 +101,8 @@ pub fn analyze_slop(scene: &ResolvedScene) -> SlopReport {
     if is_warm_cream(bg) && uses_serif && has_vermilion_terracotta {
         push_info(
             &mut findings,
-            "V2",
-            "Warm cream paper + serif + vermilion/terracotta accent matches the Swiss-editorial second-mean cliché.",
+            "V10",
+            "Warm cream paper + serif + vermilion/terracotta accent matches the Swiss-editorial second-wave cliché.",
             "/canvas/background",
             "Break the second mean: try a mid-tone colored ground, duotone cool inks, or a non-serif voice.",
         );
@@ -59,36 +114,10 @@ pub fn analyze_slop(scene: &ResolvedScene) -> SlopReport {
     if bg.l < 0.16 && has_acid_green && mono_only {
         push_info(
             &mut findings,
-            "V3",
-            "Black ground + acid-green + monospace matches the brutalist-HUD second-mean cliché.",
+            "V10",
+            "Black ground + acid-green + monospace matches the brutalist-HUD second-wave cliché.",
             "/canvas/background",
             "Vary color polarity or typographic voice so HUD work does not collapse into one template.",
-        );
-    }
-
-    if stats.translucent_dark_cards >= 2 {
-        push_info(
-            &mut findings,
-            "V4",
-            format!(
-                "Found {} translucent dark rounded cards; consider borderless typography or crisp structural rules.",
-                stats.translucent_dark_cards
-            ),
-            "/nodes",
-            "Remove card chrome or replace with hairline dividers and asymmetric staging.",
-        );
-    }
-
-    if stats.ambient_glow_ellipses >= 2 {
-        push_info(
-            &mut findings,
-            "V5",
-            format!(
-                "Found {} decorative radial glow ellipses; overuse creates generic SaaS backdrop blur.",
-                stats.ambient_glow_ellipses
-            ),
-            "/nodes",
-            "Replace decorative glow blobs with deliberate lighting, texture, or clean negative space.",
         );
     }
 
@@ -113,7 +142,7 @@ pub fn analyze_slop(scene: &ResolvedScene) -> SlopReport {
     if p75_cov > 0.92 && stats.fg_leaves.len() >= 6 {
         push_info(
             &mut findings,
-            "V6",
+            "V11",
             "Very dense canvas coverage with minimal negative space.",
             "/nodes",
             "Trim secondary elements or open at least 30% clean breathing margin.",
@@ -123,20 +152,10 @@ pub fn analyze_slop(scene: &ResolvedScene) -> SlopReport {
     if fp.palette_oklab.len() <= 2 && stats.leaf_count >= 5 {
         push_info(
             &mut findings,
-            "V7",
+            "V12",
             "Very narrow 2-tone palette across many elements may flatten hierarchy.",
             "/nodes",
             "Introduce a clear tonal step or single narrow-hue focal accent.",
-        );
-    }
-
-    if stats.blur_or_bloom_count >= 3 {
-        push_info(
-            &mut findings,
-            "V8",
-            "Multiple stacked blur/bloom filters risk washing out crisp typography.",
-            "/nodes",
-            "Reserve blur/bloom for one focal plane and keep text razor sharp.",
         );
     }
 
@@ -148,27 +167,17 @@ pub fn analyze_slop(scene: &ResolvedScene) -> SlopReport {
     if max_l_diff < 0.35 && !fp.palette_oklab.is_empty() {
         push_info(
             &mut findings,
-            "V9",
+            "V13",
             "Weak lightness separation between ground and foreground colors.",
             "/canvas/background",
             "Increase OKLab lightness contrast between primary ink and substrate.",
         );
     }
 
-    if stats.rounded_rects >= 4 && stats.sharp_rects == 0 {
-        push_info(
-            &mut findings,
-            "V10",
-            "Every rectangle uses uniform rounded corners; mixing sharp and soft geometry sharpens visual identity.",
-            "/nodes",
-            "Use sharp corners or edge-bleeding bars to break pill-card uniformity.",
-        );
-    }
-
     if stats.text_count >= 2 && fp.type_scale_ratio < 1.8 {
         push_info(
             &mut findings,
-            "T1",
+            "T2",
             format!(
                 "Weak typographic scale contrast ({:.2}:1); medium-on-medium sizing flattens hierarchy.",
                 fp.type_scale_ratio
@@ -181,7 +190,7 @@ pub fn analyze_slop(scene: &ResolvedScene) -> SlopReport {
     if fp.word_count > 45 && scene.canvas.duration <= 8.0 {
         push_info(
             &mut findings,
-            "T2",
+            "T6",
             format!(
                 "Dense copy ({} words in {:.1}s) risks feeling like a slide deck.",
                 fp.word_count, scene.canvas.duration
@@ -194,7 +203,7 @@ pub fn analyze_slop(scene: &ResolvedScene) -> SlopReport {
     if stats.text_count >= 3 && stats.centered_text_count == stats.text_count {
         push_info(
             &mut findings,
-            "T3",
+            "T7",
             "Every text node is center-aligned.",
             "/nodes",
             "Anchor headlines or metadata left/right on a strong grid axis.",
@@ -204,7 +213,7 @@ pub fn analyze_slop(scene: &ResolvedScene) -> SlopReport {
     if fp.font_families.len() > 3 {
         push_info(
             &mut findings,
-            "T4",
+            "T8",
             format!("{} different font families dilute typographic coherence.", fp.font_families.len()),
             "/nodes",
             "Limit scenes to 1-2 complementary font families.",
@@ -214,7 +223,7 @@ pub fn analyze_slop(scene: &ResolvedScene) -> SlopReport {
     if stats.tiny_text_count > 0 {
         push_info(
             &mut findings,
-            "T5",
+            "T9",
             format!("{} text node(s) sit below 19px and may blur on social compression.", stats.tiny_text_count),
             "/nodes",
             "Keep secondary labels at 20px+ on 1080p canvases.",
@@ -224,31 +233,17 @@ pub fn analyze_slop(scene: &ResolvedScene) -> SlopReport {
     if stats.text_count >= 3 && stats.text_colors.len() == 1 && fp.type_scale_ratio < 2.2 {
         push_info(
             &mut findings,
-            "T6",
+            "T10",
             "All text shares one color and narrow scale range.",
             "/nodes",
             "Differentiate hierarchy with scale, weight, italic emphasis, or a tonal step.",
         );
     }
 
-    if rhythm.animated_segments >= 4 && rhythm.dominant_ease_share > 0.75 {
-        push_info(
-            &mut findings,
-            "R1",
-            format!(
-                "Monotonous easing: {:.0}% of segments use `{}`.",
-                rhythm.dominant_ease_share * 100.0,
-                rhythm.dominant_ease.as_deref().unwrap_or("unknown")
-            ),
-            "/nodes",
-            "Mix sharp arrivals (`whip`, `snappy`) with weighted settles (`heavy_settle`, `spring`).",
-        );
-    }
-
     if rhythm.animated_segments >= 4 && rhythm.dominant_duration_share > 0.75 {
         push_info(
             &mut findings,
-            "R2",
+            "R1",
             format!(
                 "Uniform timing: {:.0}% of segments share ~{}ms duration.",
                 rhythm.dominant_duration_share * 100.0,
@@ -259,10 +254,24 @@ pub fn analyze_slop(scene: &ResolvedScene) -> SlopReport {
         );
     }
 
+    if rhythm.animated_segments >= 4 && rhythm.dominant_ease_share > 0.75 {
+        push_info(
+            &mut findings,
+            "R2",
+            format!(
+                "Monotonous easing: {:.0}% of segments use `{}`.",
+                rhythm.dominant_ease_share * 100.0,
+                rhythm.dominant_ease.as_deref().unwrap_or("unknown")
+            ),
+            "/nodes",
+            "Mix sharp arrivals (`whip`, `snappy`) with weighted settles (`heavy_settle`, `spring`).",
+        );
+    }
+
     if rhythm.animated_segments >= 2 && rhythm.rest_ratio < 0.15 {
         push_info(
             &mut findings,
-            "R3",
+            "R5",
             "Less than 15% of frames are at rest; motion never breathes.",
             "/nodes",
             "Insert deliberate still holds (0.8s+) around hero beats.",
@@ -272,31 +281,17 @@ pub fn analyze_slop(scene: &ResolvedScene) -> SlopReport {
     if rhythm.animated_segments >= 3 && rhythm.crest_factor > 0.0 && rhythm.crest_factor < 1.6 {
         push_info(
             &mut findings,
-            "R4",
+            "R6",
             format!("Flat energy envelope (crest_factor={:.2}).", rhythm.crest_factor),
             "/nodes",
             "Concentrate kinetic energy into crisp beats separated by calm holds.",
         );
     }
 
-    if stats.entry_times.len() >= 4 {
-        let min_t = stats.entry_times.iter().copied().fold(f64::INFINITY, f64::min);
-        let max_t = stats.entry_times.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        if max_t - min_t <= 0.2 {
-            push_info(
-                &mut findings,
-                "R5",
-                "All elements enter within a 0.2s burst with no staging hierarchy.",
-                "/nodes",
-                "Stagger entrances across named `@markers` so the eye reads one beat at a time.",
-            );
-        }
-    }
-
     if !rhythm.shader_driven && rhythm.longest_hold_s > scene.canvas.duration * 0.55 && scene.canvas.duration >= 4.0 {
         push_info(
             &mut findings,
-            "R6",
+            "R9",
             format!(
                 "Single static stretch lasts {:.2}s (>{:.0}% of video).",
                 rhythm.longest_hold_s,
@@ -310,7 +305,7 @@ pub fn analyze_slop(scene: &ResolvedScene) -> SlopReport {
     if rhythm.cut_count as f64 / scene.canvas.duration.max(1.0) > 6.0 {
         push_info(
             &mut findings,
-            "R7",
+            "R10",
             "Very high cut density (>6 hard entrances/exits per second).",
             "/nodes",
             "Consolidate simultaneous elements into groups or slow the cut cadence.",
@@ -320,7 +315,7 @@ pub fn analyze_slop(scene: &ResolvedScene) -> SlopReport {
     if rhythm.camera_mean_energy > 0.4 && rhythm.mean_energy > 0.4 {
         push_info(
             &mut findings,
-            "R8",
+            "R11",
             "Continuous camera motion competes with constant foreground animation.",
             "/camera",
             "Lock the camera during dense foreground choreography or reserve camera push for holds.",
@@ -337,10 +332,24 @@ pub fn analyze_slop(scene: &ResolvedScene) -> SlopReport {
         );
     }
 
+    if stats.entry_times.len() >= 4 {
+        let min_t = stats.entry_times.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_t = stats.entry_times.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        if max_t - min_t <= 0.2 {
+            push_info(
+                &mut findings,
+                "N4",
+                "All elements enter within a 0.2s burst with no staging hierarchy.",
+                "/nodes",
+                "Stagger entrances across named `@markers` so the eye reads one beat at a time.",
+            );
+        }
+    }
+
     if rhythm.animated_segments >= 3 && rhythm.energy_concentration_20pct < 0.28 {
         push_info(
             &mut findings,
-            "N4",
+            "N5",
             format!(
                 "Weak focal peak (top 20% of frames carry only {:.0}% of energy).",
                 rhythm.energy_concentration_20pct * 100.0
@@ -355,7 +364,7 @@ pub fn analyze_slop(scene: &ResolvedScene) -> SlopReport {
             if score < 0.45 {
                 push_info(
                     &mut findings,
-                    "N6",
+                    "N5",
                     format!("Declared narrative arc `{arc}` mismatches measured energy curve (score {:.2}).", score),
                     "/meta/treatment/arc",
                     "Reshape keyframe timing to match the declared arc or update `meta.treatment.arc`.",
@@ -391,6 +400,9 @@ fn scan_node(
     canvas_area: f64,
     stats: &mut SceneScan,
 ) {
+    if node.hidden {
+        return;
+    }
     for eff in &node.effects {
         if matches!(eff, ResolvedEffect::Blur { .. } | ResolvedEffect::Bloom { .. }) {
             stats.blur_or_bloom_count += 1;

@@ -48,3 +48,8 @@ IDs align with `kino slop` (informational signals) and `kino-critic` review repo
 - **S2 — Relentless Mickey-Mousing:** >80% of beats hit with a primary visual accent, erasing phrase phrasing.
 - **X1 — Project House Style:** Different briefs in `.kino/history.jsonl` clustering in the same palette/layout/rhythm fingerprint.
 - **X2 — Critique Sanding:** Iterative revisions stripping away the declared `RISK` until the piece becomes safe and average.
+
+## Engine-Only Advisory Signals (`kino slop`)
+- **V11 / V12 / V13:** Dense canvas coverage (`>92%`), narrow 2-tone palette, weak OKLab lightness separation.
+- **T7 / T8 / T9 / T10:** All text center-aligned, `>3` font families, tiny text (`<19px`), single color + narrow scale range.
+- **R9 / R10 / R11:** Single static hold `>55%` of clip, `>6` hard cuts/s, continuous camera competing with continuous foreground motion.

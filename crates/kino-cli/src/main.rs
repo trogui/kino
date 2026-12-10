@@ -6,15 +6,18 @@ mod visual;
 use anyhow::{anyhow, Context, Result};
 use capture::run_capture;
 use clap::{Parser, Subcommand};
-use compare::{convert_to_greyscale_thumb, render_compare, thumb_render_size, verify_loop};
+use compare::{
+    convert_to_greyscale_thumb, default_preview_size, render_compare, thumb_render_size,
+    verify_loop,
+};
 use visual::analyze_visual_rhythm;
 use kino_backend_ultrafast::{compile_to_ultrafast, UltrafastBackend};
 use kino_core::{
     analyze_rhythm, analyze_slop, append_history, check_scene_for_path, diff_scenes,
-    fingerprint_scene, format_scene, generate_spark_with_options, history_spark_stats,
-    inspect_scene, load_history, resolve_scene, scene_schema, strip_text_nodes, Backend,
-    FrameOptions, MarkerTable, RenderOptions, Scene, Severity, SheetOptions, SparkOptions,
-    TimeSpec,
+    fingerprint_scene, format_scene_raw, generate_spark_with_options, history_spark_stats,
+    inspect_scene, load_history, load_scene_from_path, resolve_scene, scene_schema,
+    strip_text_nodes, Backend, CheckReport, Diagnostic, FrameOptions, MarkerTable, RenderOptions,
+    Scene, Severity, SheetOptions, SparkOptions, TimeSpec,
 };
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -76,6 +79,8 @@ enum Commands {
         taste: bool,
         #[arg(long)]
         no_history: bool,
+        #[arg(long)]
+        no_uf: bool,
         #[arg(long)]
         history: Option<PathBuf>,
         #[arg(long)]
@@ -210,46 +215,80 @@ pub(crate) fn default_history_path() -> PathBuf {
     PathBuf::from(".kino/history.jsonl")
 }
 
-pub(crate) fn load_scene(path: &Path) -> Result<Scene> {
-    let text = std::fs::read_to_string(path)
-        .with_context(|| format!("failed to read {}", path.display()))?;
-    let mut scene = kino_core::parse_scene(&text)
-        .with_context(|| format!("failed to parse kino scene {}", path.display()))?;
-    if let Some(tf) = scene.targets_file.clone() {
-        let base = parent_dir(path);
-        for rel in tf.paths() {
-            let tpath = if Path::new(rel).is_absolute() {
-                PathBuf::from(rel)
-            } else {
-                base.join(rel)
-            };
-            let raw_t = std::fs::read_to_string(&tpath)
-                .with_context(|| format!("failed to read targets_file {}", tpath.display()))?;
-            let val: serde_json::Value = serde_json::from_str(&raw_t)
-                .with_context(|| format!("failed to parse targets_file {}", tpath.display()))?;
-            let map = val
-                .get("boxes")
-                .and_then(serde_json::Value::as_object)
-                .or_else(|| val.as_object());
-            if let Some(obj) = map {
-                for (k, v) in obj {
-                    if let Some(arr) = v.as_array() {
-                        if arr.len() == 4 {
-                            if let (Some(x), Some(y), Some(w), Some(h)) = (
-                                arr[0].as_f64(),
-                                arr[1].as_f64(),
-                                arr[2].as_f64(),
-                                arr[3].as_f64(),
-                            ) {
-                                scene.targets.entry(k.clone()).or_insert([x, y, w, h]);
-                            }
-                        }
-                    }
-                }
-            }
+pub(crate) fn history_path_for_scene(scene_path: &Path) -> PathBuf {
+    let base = parent_dir(scene_path);
+    let mut cur = base.canonicalize().unwrap_or(base);
+    let start = cur.clone();
+    for _ in 0..6 {
+        if cur.join(".kino").is_dir() || cur.join(".git").exists() {
+            return cur.join(".kino").join("history.jsonl");
+        }
+        if !cur.pop() {
+            break;
         }
     }
-    Ok(scene)
+    start.join(".kino").join("history.jsonl")
+}
+
+pub(crate) fn run_full_check(
+    path: &Path,
+    scene: &Scene,
+    taste: bool,
+    history_path: Option<&Path>,
+    run_uf: bool,
+) -> CheckReport {
+    let mut report = check_scene_for_path(scene, taste, history_path, Some(path));
+    if !run_uf {
+        return report;
+    }
+    let Ok(resolved) = resolve_scene(scene) else {
+        return report;
+    };
+    let backend = UltrafastBackend::discover();
+    if !backend.is_available() {
+        return report;
+    }
+    if let Ok(uf) = backend.check_compiled(&resolved, &parent_dir(path)) {
+        let has_missing_asset = report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "missing_asset");
+        for issue in uf.issues {
+            if has_missing_asset && issue.message.contains("No such file or directory") {
+                continue;
+            }
+            let sev = match issue.severity.to_ascii_lowercase().as_str() {
+                "warning" | "warn" => Severity::Warning,
+                "info" => Severity::Info,
+                _ => Severity::Error,
+            };
+            report.diagnostics.push(Diagnostic {
+                severity: sev,
+                code: "ultrafast_check".to_string(),
+                message: issue.message,
+                json_pointer: "/nodes".to_string(),
+                node_id: issue.node,
+                time: None,
+                fix_hint: Some("Fix the compiled ultrafast/shader error reported above.".to_string()),
+            });
+        }
+        report.errors = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .count();
+        report.warnings = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Warning)
+            .count();
+        report.ok = report.errors == 0;
+    }
+    report
+}
+
+pub(crate) fn load_scene(path: &Path) -> Result<Scene> {
+    load_scene_from_path(path)
 }
 
 fn time_spec(raw: &str) -> TimeSpec {
@@ -448,8 +487,10 @@ fn main() -> Result<()> {
             }
         }
         Commands::Fmt { scene: path, write } => {
-            let scene = load_scene(&path)?;
-            let formatted = format_scene(&scene)?;
+            let raw = std::fs::read_to_string(&path)
+                .with_context(|| format!("failed to read {}", path.display()))?;
+            let formatted = format_scene_raw(&raw)
+                .with_context(|| format!("failed to format {}", path.display()))?;
             if write {
                 std::fs::write(&path, formatted)?;
             } else {
@@ -460,6 +501,7 @@ fn main() -> Result<()> {
             scene: path,
             taste,
             no_history,
+            no_uf,
             history,
             json,
         } => {
@@ -469,7 +511,7 @@ fn main() -> Result<()> {
             } else {
                 Some(history.unwrap_or_else(default_history_path))
             };
-            let report = check_scene_for_path(&scene, taste, hpath.as_deref(), Some(&path));
+            let report = run_full_check(&path, &scene, taste, hpath.as_deref(), !no_uf);
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else if report.diagnostics.is_empty() {
@@ -793,7 +835,11 @@ fn main() -> Result<()> {
             } else if full {
                 None
             } else {
-                Some(size.unwrap_or_else(|| "960x540".to_string()))
+                Some(
+                    size.unwrap_or_else(|| {
+                        default_preview_size(scene.canvas.width, scene.canvas.height)
+                    }),
+                )
             };
             let res = backend.render_frame(
                 &resolved,

@@ -19,6 +19,10 @@ pub struct CaptureSpec {
     #[serde(default = "default_true")]
     pub block_writes: bool,
     #[serde(default)]
+    pub allow_writes: Vec<String>,
+    #[serde(default)]
+    pub wait_until: Option<String>,
+    #[serde(default)]
     pub storage_state: Option<String>,
     #[serde(default)]
     pub color_scheme: Option<String>,
@@ -47,6 +51,8 @@ pub struct CaptureShot {
     pub name: String,
     #[serde(default)]
     pub url: Option<String>,
+    #[serde(default)]
+    pub wait_until: Option<String>,
     #[serde(default)]
     pub click: Option<String>,
     #[serde(default)]
@@ -85,6 +91,14 @@ fn default_scale() -> f64 {
 
 fn default_true() -> bool {
     true
+}
+
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 pub fn run_capture(spec_path: &Path, out_override: Option<&Path>) -> Result<CaptureReport> {
@@ -134,6 +148,8 @@ pub fn run_capture(spec_path: &Path, out_override: Option<&Path>) -> Result<Capt
     });
     std::fs::write(&config_path, serde_json::to_string(&payload)?)?;
     std::fs::write(&script_path, CAPTURE_SCRIPT)?;
+    let _script_guard = TempFileGuard(script_path.clone());
+    let _config_guard = TempFileGuard(config_path.clone());
 
     let mut node_paths: Vec<String> = Vec::new();
     if let Ok(existing) = std::env::var("NODE_PATH") {
@@ -188,8 +204,6 @@ pub fn run_capture(spec_path: &Path, out_override: Option<&Path>) -> Result<Capt
     }
 
     let output = cmd.output().context("failed to invoke node for kino capture")?;
-    let _ = std::fs::remove_file(&script_path);
-    let _ = std::fs::remove_file(&config_path);
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -244,10 +258,28 @@ const context = await browser.newContext(ctxOpts);
 const page = await context.newPage();
 
 let blockedWrites = 0;
+const allowWrites = Array.isArray(spec.allow_writes) ? spec.allow_writes : [];
+const isGraphqlRead = (req) => {
+  if (req.method() !== 'POST') return false;
+  const raw = req.postData();
+  if (!raw) return false;
+  try {
+    const parsed = JSON.parse(raw);
+    if (typeof parsed.query === 'string') {
+      return !/^\s*mutation\b/i.test(parsed.query);
+    }
+  } catch {}
+  return false;
+};
 if (spec.block_writes !== false) {
   await page.route('**/*', (route) => {
-    const m = route.request().method();
+    const req = route.request();
+    const m = req.method();
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(m)) {
+      const u = req.url();
+      if (allowWrites.some((pat) => u.includes(pat)) || isGraphqlRead(req)) {
+        return route.continue();
+      }
       blockedWrites += 1;
       return route.fulfill({ status: 204, body: '' });
     }
@@ -259,14 +291,42 @@ if (spec.clock && page.clock) {
   await page.clock.install({ time: new Date(spec.clock) });
 }
 
-const applyHide = async (sels) => {
+const applyHide = async (sels, scoped) => {
   if (!sels || sels.length === 0) return;
   const css = sels.map((s) => `${s} { display: none !important; visibility: hidden !important; }`).join('\n');
-  await page.addStyleTag({ content: css });
+  if (scoped) {
+    await page.evaluate((text) => {
+      const style = document.createElement('style');
+      style.setAttribute('data-kino-shot-hide', '1');
+      style.textContent = text;
+      document.head.appendChild(style);
+    }, css);
+  } else {
+    await page.addStyleTag({ content: css });
+  }
 };
 
-await page.goto(spec.url, { waitUntil: 'networkidle' });
-await applyHide(spec.hide);
+const clearShotHide = async () => {
+  await page.evaluate(() => {
+    document.querySelectorAll('style[data-kino-shot-hide]').forEach((el) => el.remove());
+  });
+};
+
+const navigate = async (targetUrl, waitUntilOpt) => {
+  const mode = waitUntilOpt || spec.wait_until || 'networkidle';
+  if (waitUntilOpt || spec.wait_until) {
+    await page.goto(targetUrl, { waitUntil: mode });
+  } else {
+    try {
+      await page.goto(targetUrl, { waitUntil: 'networkidle', timeout: 12000 });
+    } catch {
+      await page.waitForLoadState('load', { timeout: 15000 }).catch(() => {});
+    }
+  }
+};
+
+await navigate(spec.url, spec.wait_until);
+await applyHide(spec.hide, false);
 
 const boxes = {};
 const shots = [];
@@ -275,10 +335,12 @@ const shotList = spec.shots && spec.shots.length > 0 ? spec.shots : [{ name: 'ca
 
 for (const shot of shotList) {
   if (shot.url) {
-    await page.goto(shot.url, { waitUntil: 'networkidle' });
-    await applyHide(spec.hide);
+    await navigate(shot.url, shot.wait_until);
+    await applyHide(spec.hide, false);
+  } else {
+    await clearShotHide();
   }
-  await applyHide(shot.hide);
+  await applyHide(shot.hide, true);
   if (shot.wait_for) {
     await page.waitForSelector(shot.wait_for, { state: 'visible', timeout: 15000 });
   }

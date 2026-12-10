@@ -1,14 +1,21 @@
-use crate::compare::{convert_to_greyscale_thumb, render_compare, thumb_render_size, verify_loop};
+use crate::capture::run_capture;
+use crate::compare::{
+    convert_to_greyscale_thumb, default_preview_size, render_compare, thumb_render_size,
+    verify_loop,
+};
 use crate::visual::analyze_visual_rhythm;
-use crate::{default_history_path, eval_cli_time as eval_time, load_scene, parent_dir};
+use crate::{
+    default_history_path, eval_cli_time as eval_time, history_path_for_scene, load_scene,
+    parent_dir, run_full_check,
+};
 use anyhow::{anyhow, Result};
 use base64::Engine;
 use kino_backend_ultrafast::UltrafastBackend;
 use kino_core::{
-    analyze_rhythm, analyze_slop, append_history, check_scene_for_path, diff_scenes,
-    fingerprint_scene, generate_spark_with_options, history_spark_stats, inspect_scene,
-    load_history, resolve_scene, scene_schema, strip_text_nodes, Backend, FrameOptions,
-    RenderOptions, SheetOptions, SparkOptions,
+    analyze_rhythm, analyze_slop, append_history, diff_scenes, fingerprint_scene,
+    generate_spark_with_options, history_spark_stats, inspect_scene, load_history, resolve_scene,
+    scene_schema, strip_text_nodes, Backend, FrameOptions, RenderOptions, SheetOptions,
+    SparkOptions,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -78,7 +85,16 @@ pub fn run_mcp_stdio() -> Result<()> {
         }
         let req: Value = match serde_json::from_str(trimmed) {
             Ok(v) => v,
-            Err(_) => continue,
+            Err(e) => {
+                let resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": format!("parse error: {e}") }
+                });
+                writeln!(out, "{}", serde_json::to_string(&resp)?)?;
+                out.flush()?;
+                continue;
+            }
         };
         let id = req.get("id").cloned();
         let method = req.get("method").and_then(Value::as_str).unwrap_or("");
@@ -122,7 +138,13 @@ fn handle_request(method: &str, params: &Value) -> Result<Value> {
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            call_tool(name, &args)
+            match call_tool(name, &args) {
+                Ok(v) => Ok(v),
+                Err(err) => Ok(json!({
+                    "content": [{ "type": "text", "text": err.to_string() }],
+                    "isError": true
+                })),
+            }
         }
         _ => Err(anyhow!("unknown method `{method}`")),
     }
@@ -154,6 +176,7 @@ pub fn tool_definitions() -> Value {
                     "node": { "type": "string" },
                     "rhythm": { "type": "boolean" },
                     "visual": { "type": "boolean" },
+                    "samples": { "type": "integer" },
                     "diff_with": { "type": "string" }
                 }
             }
@@ -196,7 +219,8 @@ pub fn tool_definitions() -> Value {
                     "bitrate": { "type": "string" },
                     "max_bitrate": { "type": "string" },
                     "workers": { "type": "string" },
-                    "keep_parts": { "type": "boolean" }
+                    "keep_parts": { "type": "boolean" },
+                    "alpha": { "type": "boolean" }
                 }
             }
         },
@@ -207,10 +231,14 @@ pub fn tool_definitions() -> Value {
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": { "type": "string", "enum": ["schema", "spark", "fingerprint", "slop", "fonts", "beats", "info"] },
+                    "action": { "type": "string", "enum": ["schema", "spark", "fingerprint", "slop", "fonts", "beats", "capture", "info"] },
                     "scene": { "type": "string" },
+                    "spec": { "type": "string" },
+                    "out": { "type": "string" },
                     "seed": { "type": "integer" },
                     "duration": { "type": "number" },
+                    "has_asset": { "type": "boolean" },
+                    "has_audio": { "type": "boolean" },
                     "audio": { "type": "string" }
                 }
             }
@@ -225,8 +253,8 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
             let path = Path::new(req_str(args, "scene")?);
             let taste = args.get("taste").and_then(Value::as_bool).unwrap_or(false);
             let scene = load_scene(path)?;
-            let hpath = default_history_path();
-            let report = check_scene_for_path(&scene, taste, Some(&hpath), Some(path));
+            let hpath = history_path_for_scene(path);
+            let report = run_full_check(path, &scene, taste, Some(&hpath), true);
             json_result(serde_json::to_value(&report)?, started.elapsed().as_millis() as u64)
         }
         "kino_inspect" => {
@@ -367,8 +395,10 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                     } else {
                         args.get("size")
                             .and_then(Value::as_str)
-                            .unwrap_or("960x540")
-                            .to_string()
+                            .map(str::to_string)
+                            .unwrap_or_else(|| {
+                                default_preview_size(scene.canvas.width, scene.canvas.height)
+                            })
                     };
                     let res = backend.render_frame(
                         &resolved,
@@ -444,12 +474,12 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                         .get("keep_parts")
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
-                    alpha: false,
+                    alpha: args.get("alpha").and_then(Value::as_bool).unwrap_or(false),
                     base_dir,
                 },
             )?;
             let fp = fingerprint_scene(&resolved);
-            let _ = append_history(&default_history_path(), &path.display().to_string(), &fp);
+            let _ = append_history(&history_path_for_scene(path), &path.display().to_string(), &fp);
             text_result(&serde_json::to_string_pretty(&res)?)
         }
         "kino_utils" => {
@@ -466,7 +496,12 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                             .unwrap_or_default()
                             .as_secs()
                     });
-                    let entries = load_history(&default_history_path());
+                    let hpath = args
+                        .get("scene")
+                        .and_then(Value::as_str)
+                        .map(|s| history_path_for_scene(Path::new(s)))
+                        .unwrap_or_else(default_history_path);
+                    let entries = load_history(&hpath);
                     let (recent_ids, history_counts) = history_spark_stats(&entries);
                     let opts = SparkOptions {
                         seed,
@@ -511,6 +546,12 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                     let backend = UltrafastBackend::discover();
                     let beats = backend.extract_beats(Path::new(audio))?;
                     json_result(beats, started.elapsed().as_millis() as u64)
+                }
+                "capture" => {
+                    let spec = Path::new(req_str(args, "spec")?);
+                    let out = args.get("out").and_then(Value::as_str).map(Path::new);
+                    let rep = run_capture(spec, out)?;
+                    json_result(serde_json::to_value(&rep)?, started.elapsed().as_millis() as u64)
                 }
                 "fonts" => text_result(&serde_json::to_string(&font_catalog())?),
                 "info" => {
@@ -593,5 +634,15 @@ mod tests {
         let text = res["content"][0]["text"].as_str().unwrap();
         let parsed: Value = serde_json::from_str(text).unwrap();
         assert!(parsed.get("elapsed_ms").and_then(Value::as_u64).is_some());
+    }
+
+    #[test]
+    fn mcp_tool_error_returns_is_error_true() {
+        let res = handle_request(
+            "tools/call",
+            &json!({ "name": "kino_check", "arguments": { "scene": "/nonexistent_kino_scene_xyz.json" } }),
+        )
+        .unwrap();
+        assert_eq!(res.get("isError").and_then(Value::as_bool), Some(true));
     }
 }

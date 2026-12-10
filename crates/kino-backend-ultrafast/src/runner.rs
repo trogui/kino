@@ -3,9 +3,25 @@ use anyhow::{anyhow, Context, Result};
 use kino_core::{
     Backend, BackendInfo, FrameOptions, RenderOptions, RenderResult, ResolvedScene, SheetOptions,
 };
+use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UfCheckIssue {
+    pub severity: String,
+    pub message: String,
+    #[serde(default)]
+    pub node: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UfCheckReport {
+    pub ok: bool,
+    #[serde(default)]
+    pub issues: Vec<UfCheckIssue>,
+}
 
 pub struct UltrafastBackend {
     binary: Option<PathBuf>,
@@ -20,6 +36,32 @@ impl UltrafastBackend {
 
     pub fn with_binary(path: PathBuf) -> Self {
         Self { binary: Some(path) }
+    }
+
+    pub fn is_available(&self) -> bool {
+        self.binary.is_some()
+    }
+
+    pub fn check_compiled(&self, scene: &ResolvedScene, base_dir: &Path) -> Result<UfCheckReport> {
+        let bin = self.require_binary()?;
+        let doc = self.write_temp_doc(scene, base_dir)?;
+        let output = Command::new(bin)
+            .arg("check")
+            .arg(&doc.path)
+            .output()
+            .context("failed to invoke uf check")?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if let Ok(parsed) = serde_json::from_str::<UfCheckReport>(stdout.trim()) {
+            return Ok(parsed);
+        }
+        if output.status.success() {
+            return Ok(UfCheckReport {
+                ok: true,
+                issues: Vec::new(),
+            });
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Err(anyhow!("uf check failed: {stderr}{stdout}"))
     }
 
     fn require_binary(&self) -> Result<&Path> {
@@ -242,12 +284,38 @@ impl Backend for UltrafastBackend {
             .context("failed to invoke uf export")?;
         let mut recovered_note = String::new();
 
-        if !output.status.success() && is_teardown_abort(&output.status) && opts.workers.is_some() {
-            output = build_cmd(Some("1"), false)
-                .output()
-                .context("failed to invoke uf export fallback")?;
-            if output.status.success() {
-                recovered_note = " (recovered from multi-worker abort via 1-worker resume)".to_string();
+        if !output.status.success() && is_teardown_abort(&output.status) {
+            if opts.workers.is_some() {
+                output = build_cmd(Some("1"), false)
+                    .output()
+                    .context("failed to invoke uf export fallback")?;
+                if output.status.success() {
+                    recovered_note = " (recovered from multi-worker abort via 1-worker resume)".to_string();
+                }
+            } else {
+                let intact = out.is_file()
+                    && std::fs::metadata(out)
+                        .map(|m| m.len() > 1024)
+                        .unwrap_or(false);
+                if intact {
+                    recovered_note = " (recovered valid output after uf teardown abort)".to_string();
+                    let elapsed_ms = started.elapsed().as_millis() as u64;
+                    return Ok(RenderResult {
+                        output: out.display().to_string(),
+                        backend: "ultrafast".to_string(),
+                        elapsed_ms,
+                        detail: format!(
+                            "{}{recovered_note}",
+                            String::from_utf8_lossy(&output.stdout).trim()
+                        ),
+                    });
+                }
+                output = build_cmd(Some("1"), false)
+                    .output()
+                    .context("failed to invoke uf export retry")?;
+                if output.status.success() {
+                    recovered_note = " (recovered from teardown abort via retry)".to_string();
+                }
             }
         }
 
@@ -308,8 +376,11 @@ fn find_uf_binary() -> Option<PathBuf> {
         let home = PathBuf::from(home);
         for rel in [
             ".local/bin/uf",
+            ".local/bin/ultrafast",
             ".local/share/ultrafast/uf",
+            ".local/share/ultrafast/ultrafast",
             ".ultrafast/bin/uf",
+            ".ultrafast/bin/ultrafast",
         ] {
             let candidate = home.join(rel);
             if candidate.is_file() {

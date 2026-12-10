@@ -2,7 +2,8 @@ use crate::compare::decode_rgba;
 use anyhow::{anyhow, Result};
 use kino_backend_ultrafast::UltrafastBackend;
 use kino_core::{
-    analyze_rhythm, inspect_scene, Backend, EnergyBucket, ResolvedScene, SheetOptions,
+    analyze_rhythm, inspect_scene, rhythm::score_arc_match, Backend, EnergyBucket, RectBox,
+    ResolvedScene, SheetOptions,
 };
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -70,15 +71,14 @@ pub fn analyze_visual_rhythm(
     let (sheet_w, sheet_h, rgba) = decode_rgba(&tmp)?;
     let _ = std::fs::remove_file(&tmp);
 
-    let tile_w = (sheet_w as usize) / cols;
-    let tile_h = (sheet_h as usize) / rows;
+    let (gutter, tile_w, tile_h) = detect_sheet_grid(sheet_w as usize, sheet_h as usize, cols, rows);
     if tile_w < 8 || tile_h < 8 {
         return Err(anyhow!("visual sheet tiles too small ({tile_w}x{tile_h})"));
     }
 
     let mut raw_diffs = vec![0.0_f64; count];
     for i in 1..count {
-        let d = tile_diff(&rgba, sheet_w as usize, tile_w, tile_h, cols, i - 1, i);
+        let d = tile_diff(&rgba, sheet_w as usize, gutter, tile_w, tile_h, cols, i - 1, i);
         raw_diffs[i] = d;
     }
     if count > 1 {
@@ -110,7 +110,7 @@ pub fn analyze_visual_rhythm(
     let arc_declared = static_rhythm.arc_declared.clone();
     let visual_arc_match = arc_declared
         .as_deref()
-        .map(|arc| score_visual_arc(arc, &curve));
+        .map(|arc| score_arc_match(arc, &curve));
 
     let cw = scene.canvas.width.max(1) as f64;
     let ch = scene.canvas.height.max(1) as f64;
@@ -123,7 +123,7 @@ pub fn analyze_visual_rhythm(
     for (idx, &t) in times.iter().enumerate() {
         let insp = inspect_scene(scene, t, None);
         for n in &insp.nodes {
-            if n.kind != "text" || n.opacity < 0.45 {
+            if n.kind != "text" || !n.visible || n.opacity < 0.45 {
                 continue;
             }
             let Some(color_hex) = text_colors.get(&n.id) else {
@@ -132,17 +132,26 @@ pub fn analyze_visual_rhythm(
             let Some(fg_rgb) = kino_core::check::parse_hex_rgb(color_hex) else {
                 continue;
             };
+            let screen_box = project_box_through_camera(n.visual_box, scene, t);
+            if screen_box.right() <= 0.0
+                || screen_box.bottom() <= 0.0
+                || screen_box.x >= cw
+                || screen_box.y >= ch
+            {
+                continue;
+            }
             let bg_rgb = sample_box_border_rgb(
                 &rgba,
                 sheet_w as usize,
+                gutter,
                 tile_w,
                 tile_h,
                 cols,
                 idx,
-                n.visual_box.x / cw,
-                n.visual_box.y / ch,
-                n.visual_box.width / cw,
-                n.visual_box.height / ch,
+                (screen_box.x / cw).clamp(0.0, 1.0),
+                (screen_box.y / ch).clamp(0.0, 1.0),
+                (screen_box.width / cw).clamp(0.0, 1.0),
+                (screen_box.height / ch).clamp(0.0, 1.0),
             );
             let ratio = wcag_contrast(fg_rgb, bg_rgb);
             let bg_hex = format!(
@@ -186,19 +195,80 @@ pub fn analyze_visual_rhythm(
     })
 }
 
+fn detect_sheet_grid(sheet_w: usize, sheet_h: usize, cols: usize, rows: usize) -> (usize, usize, usize) {
+    let g = 8usize;
+    let pad_w = (cols + 1) * g;
+    let pad_h = (rows + 1) * g;
+    if sheet_w > pad_w
+        && sheet_h > pad_h
+        && (sheet_w - pad_w) % cols == 0
+        && (sheet_h - pad_h) % rows == 0
+    {
+        (g, (sheet_w - pad_w) / cols, (sheet_h - pad_h) / rows)
+    } else {
+        (0, sheet_w / cols.max(1), sheet_h / rows.max(1))
+    }
+}
+
+fn project_box_through_camera(rect: RectBox, scene: &ResolvedScene, t: f64) -> RectBox {
+    let Some(cam) = &scene.camera else {
+        return rect;
+    };
+    let cw = scene.canvas.width.max(1) as f64;
+    let ch = scene.canvas.height.max(1) as f64;
+    let cx = cw * 0.5;
+    let cy = ch * 0.5;
+    let [px, py] = cam.pan.as_ref().map(|a| a.eval(t)).unwrap_or([0.0, 0.0]);
+    let zoom = cam.zoom.as_ref().map(|a| a.eval(t)).unwrap_or(1.0);
+    let rot_rad = cam
+        .rotation
+        .as_ref()
+        .map(|a| -a.eval(t).to_radians())
+        .unwrap_or(0.0);
+    let (cos, sin) = (rot_rad.cos(), rot_rad.sin());
+    let corners = [
+        [rect.x, rect.y],
+        [rect.right(), rect.y],
+        [rect.right(), rect.bottom()],
+        [rect.x, rect.bottom()],
+    ];
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for [x, y] in corners {
+        let dx = (x - cx - px) * zoom;
+        let dy = (y - cy - py) * zoom;
+        let sx = dx * cos - dy * sin + cx;
+        let sy = dx * sin + dy * cos + cy;
+        min_x = min_x.min(sx);
+        min_y = min_y.min(sy);
+        max_x = max_x.max(sx);
+        max_y = max_y.max(sy);
+    }
+    RectBox {
+        x: min_x,
+        y: min_y,
+        width: (max_x - min_x).max(0.0),
+        height: (max_y - min_y).max(0.0),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn tile_diff(
     rgba: &[u8],
     sheet_w: usize,
+    gutter: usize,
     tile_w: usize,
     tile_h: usize,
     cols: usize,
     a: usize,
     b: usize,
 ) -> f64 {
-    let ax = (a % cols) * tile_w;
-    let ay = (a / cols) * tile_h;
-    let bx = (b % cols) * tile_w;
-    let by = (b / cols) * tile_h;
+    let ax = gutter + (a % cols) * (tile_w + gutter);
+    let ay = gutter + (a / cols) * (tile_h + gutter);
+    let bx = gutter + (b % cols) * (tile_w + gutter);
+    let by = gutter + (b / cols) * (tile_h + gutter);
     let badge_w = tile_w / 4;
     let badge_h = (tile_h as f64 * 0.16) as usize;
     let step = (tile_w / 64).max(1);
@@ -232,6 +302,7 @@ fn tile_diff(
 fn sample_box_border_rgb(
     rgba: &[u8],
     sheet_w: usize,
+    gutter: usize,
     tile_w: usize,
     tile_h: usize,
     cols: usize,
@@ -241,8 +312,10 @@ fn sample_box_border_rgb(
     nw: f64,
     nh: f64,
 ) -> [f64; 3] {
-    let ox = (tile_idx % cols) * tile_w;
-    let oy = (tile_idx / cols) * tile_h;
+    let ox = gutter + (tile_idx % cols) * (tile_w + gutter);
+    let oy = gutter + (tile_idx / cols) * (tile_h + gutter);
+    let badge_w = tile_w / 4;
+    let badge_h = (tile_h as f64 * 0.16) as usize;
     let x0 = ((nx * tile_w as f64).floor() as isize).clamp(0, tile_w as isize - 1);
     let y0 = ((ny * tile_h as f64).floor() as isize).clamp(0, tile_h as isize - 1);
     let x1 = (((nx + nw) * tile_w as f64).ceil() as isize).clamp(x0 + 1, tile_w as isize - 1);
@@ -260,6 +333,9 @@ fn sample_box_border_rgb(
     let mut n = 0usize;
 
     let mut sample_pt = |px: usize, py: usize| {
+        if px < badge_w && py < badge_h {
+            return;
+        }
         let idx = ((oy + py) * sheet_w + (ox + px)) * 4;
         r_sum += rgba[idx] as f64 / 255.0;
         g_sum += rgba[idx + 1] as f64 / 255.0;
@@ -277,7 +353,14 @@ fn sample_box_border_rgb(
     }
 
     if n == 0 {
-        return [0.0, 0.0, 0.0];
+        let px = rx1.min(tile_w - 1);
+        let py = ry1.min(tile_h - 1);
+        let idx = ((oy + py) * sheet_w + (ox + px)) * 4;
+        return [
+            rgba[idx] as f64 / 255.0,
+            rgba[idx + 1] as f64 / 255.0,
+            rgba[idx + 2] as f64 / 255.0,
+        ];
     }
     [r_sum / n as f64, g_sum / n as f64, b_sum / n as f64]
 }
@@ -315,44 +398,4 @@ fn wcag_contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
     let lb = rel_luma(b);
     let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
     (hi + 0.05) / (lo + 0.05)
-}
-
-fn score_visual_arc(arc: &str, curve: &[EnergyBucket]) -> f64 {
-    let n = curve.len();
-    if n == 0 {
-        return 0.0;
-    }
-    let nums: Vec<f64> = arc
-        .split(|c: char| !c.is_ascii_digit() && c != '.')
-        .filter(|s| !s.is_empty())
-        .filter_map(|s| s.parse::<f64>().ok())
-        .collect();
-    let target: Vec<f64> = if nums.len() >= 2 {
-        let scale = nums.iter().copied().fold(0.0_f64, f64::max).max(10.0);
-        let norm: Vec<f64> = nums.into_iter().map(|v| (v / scale).clamp(0.0, 1.0)).collect();
-        let m = norm.len();
-        (0..n)
-            .map(|i| {
-                let u = i as f64 / (n.saturating_sub(1).max(1) as f64);
-                let pos = u * (m - 1) as f64;
-                let lo = pos.floor() as usize;
-                let hi = (lo + 1).min(m - 1);
-                let frac = pos - lo as f64;
-                norm[lo] + (norm[hi] - norm[lo]) * frac
-            })
-            .collect()
-    } else {
-        (0..n)
-            .map(|i| {
-                let u = i as f64 / (n.saturating_sub(1).max(1) as f64);
-                (std::f64::consts::PI * u).sin()
-            })
-            .collect()
-    };
-    let diff_sum: f64 = curve
-        .iter()
-        .zip(target.iter())
-        .map(|(b, t)| (b.energy - t).abs())
-        .sum();
-    (1.0 - diff_sum / n as f64).clamp(0.0, 1.0)
 }

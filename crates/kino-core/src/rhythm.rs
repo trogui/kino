@@ -1,5 +1,6 @@
+use crate::check::{parse_hex_rgb, rel_luminance};
 use crate::curve::{Ease, ResolvedAnim};
-use crate::layout::{compute_layout, RectBox};
+use crate::layout::{compute_layout, LayoutMap, RectBox};
 use crate::scene::{FillSpec, ResolvedContent, ResolvedNode, ResolvedScene};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,6 +56,10 @@ pub struct RhythmReport {
 
 pub fn analyze_rhythm(scene: &ResolvedScene) -> RhythmReport {
     let layout = compute_layout(scene);
+    analyze_rhythm_with_layout(scene, &layout)
+}
+
+pub fn analyze_rhythm_with_layout(scene: &ResolvedScene, layout: &LayoutMap) -> RhythmReport {
     let duration = scene.canvas.duration.max(0.1);
     let fps = scene.canvas.fps.clamp(1.0, 120.0);
     let dt = 1.0 / fps;
@@ -109,8 +114,15 @@ pub fn analyze_rhythm(scene: &ResolvedScene) -> RhythmReport {
         }
     }
 
-    let mut prev_luma_flash: Vec<f64> = vec![0.0; leaves.len()];
-    let mut prev_flash_dir: Vec<i8> = vec![0; leaves.len()];
+    let bg_luma = scene
+        .canvas
+        .background
+        .as_ref()
+        .and_then(fill_rel_luma)
+        .unwrap_or(0.0);
+    let mut prev_screen_luma = bg_luma;
+    let mut anchor_luma = bg_luma;
+    let mut flash_dir: i8 = 0;
 
     for frame in 0..total_frames {
         let t = frame as f64 * dt;
@@ -133,7 +145,8 @@ pub fn analyze_rhythm(scene: &ResolvedScene) -> RhythmReport {
         }
 
         let mut e_frame = 0.0;
-        for (idx, (node, w)) in leaves.iter().enumerate() {
+        let mut screen_luma = bg_luma;
+        for (node, w) in &leaves {
             if *w <= 1e-6 {
                 continue;
             }
@@ -145,19 +158,12 @@ pub fn analyze_rhythm(scene: &ResolvedScene) -> RhythmReport {
                 0.0
             };
 
-            if *w >= 0.5 {
-                let luma = node_surface_luma(node) * alpha_now;
-                if frame > 0 {
-                    let dl = luma - prev_luma_flash[idx];
-                    if dl.abs() >= 0.25 {
-                        let dir = if dl > 0.0 { 1 } else { -1 };
-                        if prev_flash_dir[idx] != 0 && prev_flash_dir[idx] != dir {
-                            flash_events.push(t);
-                        }
-                        prev_flash_dir[idx] = dir;
-                    }
+            if *w >= 0.5 && alpha_now > 0.01 {
+                if let Some(surf_luma) = node_surface_rel_luma(node) {
+                    let cov = (*w * *w).clamp(0.0, 1.0);
+                    let eff_a = alpha_now * cov;
+                    screen_luma = screen_luma * (1.0 - eff_a) + surf_luma * eff_a;
                 }
-                prev_luma_flash[idx] = luma;
             }
 
             if !active_now && !active_prev {
@@ -170,6 +176,37 @@ pub fn analyze_rhythm(scene: &ResolvedScene) -> RhythmReport {
             let ne = node_frame_delta_energy(node, t_prev, t, dt, *w, alpha_now);
             e_frame += ne;
         }
+
+        if frame > 0 {
+            let step_dl = screen_luma - prev_screen_luma;
+            if step_dl.abs() > 1e-4 {
+                let cur_dir: i8 = if step_dl > 0.0 { 1 } else { -1 };
+                if flash_dir == 0 {
+                    if (screen_luma - anchor_luma).abs() >= 0.10
+                        && screen_luma.min(anchor_luma) < 0.80
+                    {
+                        flash_dir = cur_dir;
+                        anchor_luma = screen_luma;
+                    }
+                } else if cur_dir == flash_dir {
+                    anchor_luma = if cur_dir > 0 {
+                        anchor_luma.max(screen_luma)
+                    } else {
+                        anchor_luma.min(screen_luma)
+                    };
+                } else if (screen_luma - anchor_luma).abs() >= 0.10
+                    && screen_luma.min(anchor_luma) < 0.80
+                {
+                    flash_events.push(t);
+                    flash_dir = 0;
+                    anchor_luma = screen_luma;
+                }
+            }
+        } else {
+            anchor_luma = screen_luma;
+        }
+        prev_screen_luma = screen_luma;
+
         content_series[frame] += e_frame;
     }
 
@@ -453,10 +490,14 @@ pub fn analyze_rhythm(scene: &ResolvedScene) -> RhythmReport {
 
 pub fn sample_energy_bins(scene: &ResolvedScene, bins: usize) -> Vec<f64> {
     let report = analyze_rhythm(scene);
+    sample_energy_bins_from_report(&report, bins)
+}
+
+pub fn sample_energy_bins_from_report(report: &RhythmReport, bins: usize) -> Vec<f64> {
     if bins == report.energy_curve.len() {
-        return report.energy_curve.into_iter().map(|b| b.energy).collect();
+        return report.energy_curve.iter().map(|b| b.energy).collect();
     }
-    let src: Vec<f64> = report.energy_curve.into_iter().map(|b| b.energy).collect();
+    let src: Vec<f64> = report.energy_curve.iter().map(|b| b.energy).collect();
     if src.is_empty() || bins == 0 {
         return vec![0.0; bins];
     }
@@ -546,13 +587,15 @@ fn node_frame_delta_energy(
                 e += vis_w * (d * 0.008);
             }
         }
-        if let Some(a) = &tr.scale {
-            let s0 = a.eval(t0);
-            let s1 = a.eval(t1);
-            let d = (s1[0] - s0[0]).hypot(s1[1] - s0[1]);
-            e += vis_w * (d / dt) * 2.4;
-            if is_step_jump_vec2(a, t0, t1) && d > 0.02 {
-                e += vis_w * d * 1.5;
+        if !node.synthetic_scale {
+            if let Some(a) = &tr.scale {
+                let s0 = a.eval(t0);
+                let s1 = a.eval(t1);
+                let d = (s1[0] - s0[0]).hypot(s1[1] - s0[1]);
+                e += vis_w * (d / dt) * 2.4;
+                if is_step_jump_vec2(a, t0, t1) && d > 0.02 {
+                    e += vis_w * d * 1.5;
+                }
             }
         }
         if let Some(a) = &tr.rotation {
@@ -646,7 +689,15 @@ fn is_step_jump_vec2(anim: &ResolvedAnim<[f64; 2]>, t0: f64, t1: f64) -> bool {
     false
 }
 
-fn node_surface_luma(node: &ResolvedNode) -> f64 {
+fn fill_rel_luma(fill: &FillSpec) -> Option<f64> {
+    let hex = match fill {
+        FillSpec::Color(c) => c.as_str(),
+        FillSpec::Gradient(g) => g.stops.first()?.color.as_str(),
+    };
+    parse_hex_rgb(hex).map(rel_luminance)
+}
+
+fn node_surface_rel_luma(node: &ResolvedNode) -> Option<f64> {
     let color = match &node.content {
         ResolvedContent::Rect { fill, .. }
         | ResolvedContent::Ellipse { fill, .. }
@@ -659,13 +710,7 @@ fn node_surface_luma(node: &ResolvedNode) -> f64 {
         ResolvedContent::Path { fill, .. } => fill.as_deref(),
         _ => None,
     };
-    let Some(hex) = color else {
-        return 0.5;
-    };
-    let Some([r, g, b]) = crate::check::parse_hex_rgb(hex) else {
-        return 0.5;
-    };
-    0.2126 * r + 0.7152 * g + 0.0722 * b
+    color.and_then(parse_hex_rgb).map(rel_luminance)
 }
 
 fn detect_wcag_flashes(events: &[f64]) -> Vec<FlashViolation> {
@@ -714,7 +759,7 @@ fn parse_numeric_arc(arc: &str) -> Option<Vec<f64>> {
     Some(vals.into_iter().map(|v| (v / scale).clamp(0.0, 1.0)).collect())
 }
 
-fn score_arc_match(arc: &str, curve: &[EnergyBucket]) -> f64 {
+pub fn score_arc_match(arc: &str, curve: &[EnergyBucket]) -> f64 {
     if curve.is_empty() {
         return 0.0;
     }
@@ -782,6 +827,9 @@ fn collect_node_segments(
     raw_durs: &mut Vec<f64>,
     total: &mut usize,
 ) {
+    if node.hidden {
+        return;
+    }
     collect_f64_segments(
         &node.opacity,
         ease_counts,
@@ -794,8 +842,10 @@ fn collect_node_segments(
         if let Some(a) = &tr.translate {
             collect_vec2_segments(a, ease_counts, ease_families, dur_counts, raw_durs, total);
         }
-        if let Some(a) = &tr.scale {
-            collect_vec2_segments(a, ease_counts, ease_families, dur_counts, raw_durs, total);
+        if !node.synthetic_scale {
+            if let Some(a) = &tr.scale {
+                collect_vec2_segments(a, ease_counts, ease_families, dur_counts, raw_durs, total);
+            }
         }
         if let Some(a) = &tr.rotation {
             collect_f64_segments(a, ease_counts, ease_families, dur_counts, raw_durs, total);

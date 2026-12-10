@@ -15,6 +15,7 @@ pub fn compile_to_ultrafast(scene: &ResolvedScene) -> Value {
         layout: &layout,
         nodes: Map::new(),
         compiled_ids: BTreeMap::new(),
+        pending_inputs: Vec::new(),
         seq: 0,
     };
     compiler.compile()
@@ -25,6 +26,7 @@ struct Compiler<'a> {
     layout: &'a LayoutMap,
     nodes: Map<String, Value>,
     compiled_ids: BTreeMap<String, String>,
+    pending_inputs: Vec<(String, String, String)>,
     seq: usize,
 }
 
@@ -82,11 +84,110 @@ impl<'a> Compiler<'a> {
 
         let acc = if use_scene2d {
             let mut items = vec![json!({ "source": bg_id, "parallax": 0.0 })];
-            let mut last_ref = bg_id.clone();
+            let mut prior_layers = vec![bg_id.clone()];
             for node in &self.scene.nodes {
-                if let Some(mut layer) = self.compile_node(node, &last_ref) {
+                let has_glass = matches!(
+                    &node.content,
+                    ResolvedContent::Group { glass: Some(_), .. }
+                );
+                let uses_backdrop = matches!(
+                    &node.content,
+                    ResolvedContent::Gpu { inputs, .. } if inputs.values().any(|v| v == "$backdrop")
+                ) || matches!(
+                    &node.content,
+                    ResolvedContent::Gpu { op, inputs, .. }
+                        if inputs.is_empty() && matches!(op.as_str(), "glass_pane" | "film_look")
+                );
+                let backdrop_ref = if has_glass || uses_backdrop {
+                    if prior_layers.len() == 1 {
+                        prior_layers[0].clone()
+                    } else {
+                        let bid = self.fresh("backdrop");
+                        self.insert(
+                            bid,
+                            json!({
+                                "op": "over",
+                                "inputs": prior_layers,
+                                "params": { "space": "srgb" }
+                            }),
+                        )
+                    }
+                } else {
+                    prior_layers.last().cloned().unwrap_or_else(|| bg_id.clone())
+                };
+
+                let glass_cutout = if !node.hidden {
+                    if let ResolvedContent::Group {
+                        glass: Some(glass),
+                        radius,
+                        ..
+                    } = &node.content
+                    {
+                        let rect = self.node_rect(node);
+                        let gp = self.emit_glass_pane(node, rect, glass, *radius, &backdrop_ref);
+                        let matte_id = self.fresh(&format!("{}_glass_matte", node.id));
+                        let mut matte = self.insert(
+                            matte_id,
+                            json!({
+                                "op": "shape",
+                                "params": {
+                                    "kind": "rect",
+                                    "color": "#ffffff",
+                                    "center": rect.center(),
+                                    "size": [rect.width, rect.height],
+                                    "radius": radius.unwrap_or(24.0),
+                                }
+                            }),
+                        );
+                        if let Some(tr) = &node.transform {
+                            matte = self.apply_transform_node(matte, rect, tr, node.time_in, node.time_out, &format!("{}_gm", node.id));
+                        }
+                        let mask_id = self.fresh(&format!("{}_glass_cut", node.id));
+                        let mut cut = self.insert(
+                            mask_id,
+                            json!({
+                                "op": "mask",
+                                "inputs": { "source": gp, "matte": matte },
+                                "params": { "mode": "alpha" }
+                            }),
+                        );
+                        let needs_opacity = match &node.opacity {
+                            ResolvedAnim::Static(v) => (*v - 1.0).abs() > 1e-4,
+                            ResolvedAnim::Keys(_) => true,
+                        };
+                        if needs_opacity {
+                            let op_id = self.fresh(&format!("{}_glass_op", node.id));
+                            cut = self.insert(
+                                op_id,
+                                json!({
+                                    "op": "opacity",
+                                    "inputs": { "source": cut },
+                                    "params": { "opacity": anim_f64_to_uf(&node.opacity) }
+                                }),
+                            );
+                        }
+                        Some(cut)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                if let Some(mut layer) = self.compile_node(node, &backdrop_ref) {
                     if node.hidden {
                         continue;
+                    }
+                    if let Some(cut) = glass_cutout {
+                        let comb_id = self.fresh(&format!("{}_glass_comb", node.id));
+                        layer = self.insert(
+                            comb_id,
+                            json!({
+                                "op": "over",
+                                "inputs": { "fg": layer, "bg": cut },
+                                "params": { "space": "srgb" }
+                            }),
+                        );
                     }
                     let full_window =
                         node.time_in <= 1e-6 && node.time_out >= self.scene.canvas.duration - 1e-6;
@@ -109,7 +210,7 @@ impl<'a> Compiler<'a> {
                         item["mode"] = json!(blend_mode_str(node.blend));
                     }
                     items.push(item);
-                    last_ref = layer;
+                    prior_layers.push(layer);
                 }
             }
             let world_id = self.fresh("world");
@@ -187,6 +288,7 @@ impl<'a> Compiler<'a> {
                             cam.zoom.as_ref(),
                             [cx, cy],
                             self.scene.canvas.duration,
+                            self.scene.canvas.fps,
                         ),
                         None => json!([cx, cy]),
                     };
@@ -213,6 +315,19 @@ impl<'a> Compiler<'a> {
             }
             acc
         };
+
+        let pending = std::mem::take(&mut self.pending_inputs);
+        for (uf_id, port, kino_target) in pending {
+            if let Some(resolved_id) = self.compiled_ids.get(&kino_target).cloned() {
+                if let Some(node_obj) = self.nodes.get_mut(&uf_id).and_then(Value::as_object_mut) {
+                    if let Some(inputs_obj) =
+                        node_obj.get_mut("inputs").and_then(Value::as_object_mut)
+                    {
+                        inputs_obj.insert(port, Value::String(resolved_id));
+                    }
+                }
+            }
+        }
 
         for track in &self.scene.audio {
             let mut params = Map::new();
@@ -246,6 +361,109 @@ impl<'a> Compiler<'a> {
         })
     }
 
+    fn emit_glass_pane(
+        &mut self,
+        node: &ResolvedNode,
+        rect: RectBox,
+        glass: &kino_core::scene::GlassSpec,
+        radius: Option<f64>,
+        source: &str,
+    ) -> String {
+        let center = rect.center();
+        let gp_id = self.fresh(&format!("{}_glass", node.id));
+        let mut gp_params = Map::new();
+        let (x_val, y_val) = match node.transform.as_ref().and_then(|t| t.translate.as_ref()) {
+            Some(tr) => (
+                anim_vec2_axis_shifted_to_uf(tr, 0, center[0]),
+                anim_vec2_axis_shifted_to_uf(tr, 1, center[1]),
+            ),
+            None => (json!(center[0]), json!(center[1])),
+        };
+        let (w_val, h_val) = match node.transform.as_ref().and_then(|t| t.scale.as_ref()) {
+            Some(sc) => (
+                anim_vec2_axis_scaled_to_uf(sc, 0, rect.width),
+                anim_vec2_axis_scaled_to_uf(sc, 1, rect.height),
+            ),
+            None => (json!(rect.width), json!(rect.height)),
+        };
+        gp_params.insert("x".to_string(), x_val);
+        gp_params.insert("y".to_string(), y_val);
+        gp_params.insert("width".to_string(), w_val);
+        gp_params.insert("height".to_string(), h_val);
+        gp_params.insert("radius".to_string(), json!(radius.unwrap_or(24.0)));
+        gp_params.insert("frost".to_string(), json!(glass.frost));
+        gp_params.insert("bend".to_string(), json!(glass.bend));
+        gp_params.insert("bevel".to_string(), json!(glass.bevel));
+        gp_params.insert("lift".to_string(), json!(glass.lift));
+
+        let gp_node = json!({
+            "op": "glass_pane",
+            "inputs": { "source": source },
+            "params": Value::Object(gp_params)
+        });
+        self.insert(gp_id, gp_node)
+    }
+
+    fn apply_transform_node(
+        &mut self,
+        current: String,
+        rect: RectBox,
+        tr: &kino_core::scene::ResolvedTransform,
+        time_in: f64,
+        time_out: f64,
+        prefix: &str,
+    ) -> String {
+        if tr.has_perspective_3d() && rect.width > 0.5 && rect.height > 0.5 {
+            let corners_val = compile_25d_corners(
+                rect,
+                tr,
+                time_in,
+                time_out,
+                self.scene.canvas.fps,
+            );
+            let cp_id = self.fresh(&format!("{prefix}_cp"));
+            self.insert(
+                cp_id,
+                json!({
+                    "op": "corner_pin",
+                    "inputs": { "source": current },
+                    "params": {
+                        "source_rect": [rect.x, rect.y, rect.width, rect.height],
+                        "corners": corners_val,
+                    },
+                }),
+            )
+        } else {
+            let ax = rect.x + rect.width * tr.anchor[0];
+            let ay = rect.y + rect.height * tr.anchor[1];
+            let mut params = Map::new();
+            params.insert("anchor".to_string(), json!([ax, ay]));
+            let pos = match &tr.translate {
+                Some(anim) => anim_vec2_shifted_to_uf(anim, [ax, ay]),
+                None => json!([ax, ay]),
+            };
+            params.insert("position".to_string(), pos);
+            if let Some(scale) = &tr.scale {
+                params.insert("scale".to_string(), anim_vec2_to_uf(scale));
+            }
+            if let Some(rot) = &tr.rotation {
+                params.insert("rotation".to_string(), anim_f64_to_uf(rot));
+            }
+            if let Some(skew) = &tr.skew {
+                params.insert("skew".to_string(), anim_f64_to_uf(skew));
+            }
+            let xf_id = self.fresh(&format!("{prefix}_xf"));
+            self.insert(
+                xf_id,
+                json!({
+                    "op": "transform",
+                    "inputs": { "source": current },
+                    "params": Value::Object(params),
+                }),
+            )
+        }
+    }
+
     fn compile_and_composite_node(&mut self, node: &ResolvedNode, mut acc: String) -> String {
         if let ResolvedContent::Group {
             glass: Some(glass),
@@ -254,39 +472,7 @@ impl<'a> Compiler<'a> {
         } = &node.content
         {
             let rect = self.node_rect(node);
-            let center = rect.center();
-            let gp_id = self.fresh(&format!("{}_glass", node.id));
-            let mut gp_params = Map::new();
-            let (x_val, y_val) = match node.transform.as_ref().and_then(|t| t.translate.as_ref()) {
-                Some(tr) => (
-                    anim_vec2_axis_shifted_to_uf(tr, 0, center[0]),
-                    anim_vec2_axis_shifted_to_uf(tr, 1, center[1]),
-                ),
-                None => (json!(center[0]), json!(center[1])),
-            };
-            let (w_val, h_val) = match node.transform.as_ref().and_then(|t| t.scale.as_ref()) {
-                Some(sc) => (
-                    anim_vec2_axis_scaled_to_uf(sc, 0, rect.width),
-                    anim_vec2_axis_scaled_to_uf(sc, 1, rect.height),
-                ),
-                None => (json!(rect.width), json!(rect.height)),
-            };
-            gp_params.insert("x".to_string(), x_val);
-            gp_params.insert("y".to_string(), y_val);
-            gp_params.insert("width".to_string(), w_val);
-            gp_params.insert("height".to_string(), h_val);
-            gp_params.insert("radius".to_string(), json!(radius.unwrap_or(24.0)));
-            gp_params.insert("frost".to_string(), json!(glass.frost));
-            gp_params.insert("bend".to_string(), json!(glass.bend));
-            gp_params.insert("bevel".to_string(), json!(glass.bevel));
-            gp_params.insert("lift".to_string(), json!(glass.lift));
-
-            let gp_node = json!({
-                "op": "glass_pane",
-                "inputs": { "source": acc },
-                "params": Value::Object(gp_params)
-            });
-            let gp = self.insert(gp_id, gp_node);
+            let gp = self.emit_glass_pane(node, rect, glass, *radius, &acc);
             let needs_opacity = match &node.opacity {
                 ResolvedAnim::Static(v) => (*v - 1.0).abs() > 1e-4,
                 ResolvedAnim::Keys(_) => true,
@@ -363,18 +549,44 @@ impl<'a> Compiler<'a> {
                 }
 
                 if *clip && rect.width > 0.0 && rect.height > 0.0 {
-                    let clip_id = self.fresh(&format!("{}_clip", node.id));
-                    acc = self.insert(
-                        clip_id,
-                        json!({
-                            "op": "crop",
-                            "inputs": { "source": acc },
-                            "params": {
-                                "rect": [rect.x, rect.y, rect.width, rect.height],
-                                "softness": 1.0,
-                            }
-                        }),
-                    );
+                    if let Some(r) = radius.filter(|&r| r > 0.0) {
+                        let matte_id = self.fresh(&format!("{}_clip_matte", node.id));
+                        let matte = self.insert(
+                            matte_id,
+                            json!({
+                                "op": "shape",
+                                "params": {
+                                    "kind": "rect",
+                                    "color": "#ffffff",
+                                    "center": rect.center(),
+                                    "size": [rect.width, rect.height],
+                                    "radius": r,
+                                }
+                            }),
+                        );
+                        let clip_id = self.fresh(&format!("{}_clip", node.id));
+                        acc = self.insert(
+                            clip_id,
+                            json!({
+                                "op": "mask",
+                                "inputs": { "source": acc, "matte": matte },
+                                "params": { "mode": "alpha" }
+                            }),
+                        );
+                    } else {
+                        let clip_id = self.fresh(&format!("{}_clip", node.id));
+                        acc = self.insert(
+                            clip_id,
+                            json!({
+                                "op": "crop",
+                                "inputs": { "source": acc },
+                                "params": {
+                                    "rect": [rect.x, rect.y, rect.width, rect.height],
+                                    "softness": 1.0,
+                                }
+                            }),
+                        );
+                    }
                 }
                 acc
             }
@@ -667,11 +879,17 @@ impl<'a> Compiler<'a> {
                 if let Some(v) = radius {
                     params.insert("radius".to_string(), json!(v));
                 }
-                if node.box_spec.x.is_some() || node.box_spec.y.is_some() {
+                if node.box_spec.x.is_some()
+                    || node.box_spec.y.is_some()
+                    || rect.x.abs() > 0.5
+                    || rect.y.abs() > 0.5
+                {
                     params.insert("position".to_string(), json!([rect.x, rect.y]));
                 }
                 if let Some(w) = node.box_spec.width {
                     params.insert("width".to_string(), json!(w));
+                } else if rect.width > 0.5 {
+                    params.insert("width".to_string(), json!(rect.width));
                 }
                 self.insert(id, json!({ "op": "code", "params": Value::Object(params) }))
             }
@@ -692,6 +910,8 @@ impl<'a> Compiler<'a> {
                         } else if let Some(cid) = self.compiled_ids.get(target) {
                             cid.clone()
                         } else {
+                            self.pending_inputs
+                                .push((id.clone(), port.clone(), target.clone()));
                             target.clone()
                         };
                         mapped.insert(port.clone(), Value::String(resolved_target));
@@ -705,49 +925,7 @@ impl<'a> Compiler<'a> {
         };
 
         if let Some(tr) = &node.transform {
-            if tr.has_perspective_3d() && rect.width > 0.5 && rect.height > 0.5 {
-                let corners_val = compile_25d_corners(rect, tr, node.time_in, node.time_out);
-                let cp_id = self.fresh(&format!("{}_cp", node.id));
-                current = self.insert(
-                    cp_id,
-                    json!({
-                        "op": "corner_pin",
-                        "inputs": { "source": current },
-                        "params": {
-                            "source_rect": [rect.x, rect.y, rect.width, rect.height],
-                            "corners": corners_val,
-                        },
-                    }),
-                );
-            } else {
-                let ax = rect.x + rect.width * tr.anchor[0];
-                let ay = rect.y + rect.height * tr.anchor[1];
-                let mut params = Map::new();
-                params.insert("anchor".to_string(), json!([ax, ay]));
-                let pos = match &tr.translate {
-                    Some(anim) => anim_vec2_shifted_to_uf(anim, [ax, ay]),
-                    None => json!([ax, ay]),
-                };
-                params.insert("position".to_string(), pos);
-                if let Some(scale) = &tr.scale {
-                    params.insert("scale".to_string(), anim_vec2_to_uf(scale));
-                }
-                if let Some(rot) = &tr.rotation {
-                    params.insert("rotation".to_string(), anim_f64_to_uf(rot));
-                }
-                if let Some(skew) = &tr.skew {
-                    params.insert("skew".to_string(), anim_f64_to_uf(skew));
-                }
-                let xf_id = self.fresh(&format!("{}_xf", node.id));
-                current = self.insert(
-                    xf_id,
-                    json!({
-                        "op": "transform",
-                        "inputs": { "source": current },
-                        "params": Value::Object(params),
-                    }),
-                );
-            }
+            current = self.apply_transform_node(current, rect, tr, node.time_in, node.time_out, &node.id);
         }
 
         if let Some(mask) = &node.mask {
@@ -1445,6 +1623,7 @@ fn compile_25d_corners(
     tr: &kino_core::scene::ResolvedTransform,
     time_in: f64,
     time_out: f64,
+    fps: f64,
 ) -> Value {
     let mut key_times = Vec::new();
     collect_key_times_vec2(&tr.translate, &mut key_times);
@@ -1462,7 +1641,7 @@ fn compile_25d_corners(
     key_times.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
 
     let mut samples: Vec<f64> = Vec::new();
-    let step = 1.0 / 30.0;
+    let step = 1.0 / fps.clamp(1.0, 120.0);
     for pair in key_times.windows(2) {
         let t0 = pair[0].max(time_in - 0.05);
         let t1 = pair[1].min(time_out + 0.05);
@@ -1683,6 +1862,7 @@ fn anim_vec2_camera_pan_zoom_to_uf(
     zoom: Option<&ResolvedAnim<f64>>,
     center: [f64; 2],
     duration: f64,
+    fps: f64,
 ) -> Value {
     match zoom {
         None => match pan {
@@ -1716,7 +1896,7 @@ fn anim_vec2_camera_pan_zoom_to_uf(
             key_times.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
 
             let mut samples: Vec<f64> = Vec::new();
-            let step = 1.0 / 30.0;
+            let step = 1.0 / fps.clamp(1.0, 120.0);
             for pair in key_times.windows(2) {
                 let t0 = pair[0];
                 let t1 = pair[1];
@@ -1742,7 +1922,7 @@ fn anim_vec2_camera_pan_zoom_to_uf(
                 if diff > 0.25 && (t1 - t0) > step {
                     let is_hold_seg = (posm[0] - pos0[0]).abs() < 1e-4
                         && (posm[1] - pos0[1]).abs() < 1e-4
-                        && (pos1[0] - pos0[0]).abs() > 0.25;
+                        && ((pos1[0] - pos0[0]).abs() > 0.25 || (pos1[1] - pos0[1]).abs() > 0.25);
                     if is_hold_seg {
                         samples.push((t1 - 0.001).max(t0));
                     } else {
@@ -2107,5 +2287,92 @@ mod tests {
         let landed_y = py + z * (250.0 - 540.0);
         assert!((landed_x - 960.0).abs() < 1e-3, "landed_x={landed_x}");
         assert!((landed_y - 450.0).abs() < 1e-3, "landed_y={landed_y}");
+    }
+
+    #[test]
+    fn ui_states_radius_uses_rounded_mask_scene2d_keeps_glass_and_gpu_forward_refs_resolve() {
+        let raw = r##"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 4.0, "background": "#0B1219" },
+          "nodes": [
+            {
+              "id": "ui",
+              "type": "ui_states",
+              "depth": 1.0,
+              "box": { "x": 100, "y": 100, "width": 800, "height": 500 },
+              "radius": 24,
+              "states": [{ "at": 0.0, "src": "a.png" }]
+            },
+            {
+              "id": "panel",
+              "type": "group",
+              "depth": 1.1,
+              "box": { "x": 200, "y": 200, "width": 400, "height": 200 },
+              "glass": { "frost": 20 },
+              "layout": { "display": "flex", "direction": "column", "padding": 24 },
+              "children": [
+                { "id": "snippet", "type": "code", "code": "fn main() {}", "language": "rust" }
+              ]
+            },
+            {
+              "id": "consumer",
+              "type": "gpu",
+              "op": "shader",
+              "inputs": { "in0": "late_source" },
+              "params": { "code": "float4 shade(float2 pos, float2 px) { return input(0, px); }" }
+            },
+            {
+              "id": "late_source",
+              "type": "rect",
+              "hidden": true,
+              "box": { "x": 0, "y": 0, "width": 100, "height": 100 },
+              "fill": "#ffffff"
+            }
+          ]
+        }"##;
+        let resolved = resolve_scene(&parse_scene(raw).unwrap()).unwrap();
+        let uf = compile_to_ultrafast(&resolved);
+        let nodes = uf["nodes"].as_object().unwrap();
+
+        assert!(nodes.values().any(|n| n["op"] == "mask"), "expected rounded mask for UiStates");
+        assert!(!nodes.values().any(|n| n["op"] == "crop"), "UiStates with radius should not use square crop");
+        assert!(nodes.values().any(|n| n["op"] == "glass_pane"), "glass_pane must survive scene2d");
+
+        let code_node = nodes.values().find(|n| n["op"] == "code").unwrap();
+        let pos = code_node["params"]["position"].as_array().unwrap();
+        assert!((pos[0].as_f64().unwrap() - 224.0).abs() < 1.0, "got pos={pos:?}");
+        assert!((pos[1].as_f64().unwrap() - 224.0).abs() < 1.0, "got pos={pos:?}");
+
+        let shader_node = nodes.values().find(|n| n["op"] == "shader").unwrap();
+        let in0 = shader_node["inputs"]["in0"].as_str().unwrap();
+        assert!(in0.starts_with("late_source_"), "forward ref not resolved: {in0}");
+        assert!(nodes.contains_key(in0));
+    }
+
+    #[test]
+    fn vertical_camera_hold_pan_keeps_crisp_step() {
+        let raw = r##"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 4.0 },
+          "camera": {
+            "pan": [
+              { "t": 0.0, "v": [0.0, 0.0], "ease": "hold" },
+              { "t": 2.0, "v": [0.0, 200.0] }
+            ],
+            "zoom": [
+              { "t": 0.0, "v": 1.0, "ease": "hold" },
+              { "t": 2.0, "v": 2.0 }
+            ]
+          },
+          "nodes": []
+        }"##;
+        let resolved = resolve_scene(&parse_scene(raw).unwrap()).unwrap();
+        let uf = compile_to_ultrafast(&resolved);
+        let cam = uf["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|n| n["op"] == "transform")
+            .unwrap();
+        let keys = cam["params"]["position"]["keys"].as_array().unwrap();
+        assert!(keys.len() <= 5, "hold vertical pan should not expand to 30Hz ramp, got {} keys", keys.len());
     }
 }

@@ -263,6 +263,15 @@ pub fn thumb_render_size(canvas_w: u32, canvas_h: u32) -> String {
     format!("{w}x{h}")
 }
 
+pub fn default_preview_size(canvas_w: u32, canvas_h: u32) -> String {
+    let cw = canvas_w.max(1) as f64;
+    let ch = canvas_h.max(1) as f64;
+    let scale = (960.0 / cw.max(ch)).min(1.0);
+    let w = (((cw * scale) / 2.0).round() as u32 * 2).max(2);
+    let h = (((ch * scale) / 2.0).round() as u32 * 2).max(2);
+    format!("{w}x{h}")
+}
+
 fn parse_target_height(size: &str) -> Option<u32> {
     let size = size.trim().to_ascii_lowercase();
     let h = match size.split_once('x') {
@@ -514,5 +523,14 @@ mod tests {
         assert!(psnr_diff > 27.0 && psnr_diff < 29.0);
         assert!((mean_diff - 10.0).abs() < 1e-6);
         assert_eq!(max_diff, 10);
+    }
+
+    #[test]
+    fn default_preview_size_preserves_aspect_ratios() {
+        assert_eq!(default_preview_size(1920, 1080), "960x540");
+        assert_eq!(default_preview_size(1080, 1920), "540x960");
+        assert_eq!(default_preview_size(1080, 1080), "960x960");
+        assert_eq!(default_preview_size(1080, 1350), "768x960");
+        assert_eq!(default_preview_size(640, 360), "640x360");
     }
 }

@@ -1,6 +1,6 @@
 use crate::check::parse_hex_rgb;
-use crate::layout::{compute_layout, strip_text_markup, RectBox};
-use crate::rhythm::{analyze_rhythm, sample_energy_bins};
+use crate::layout::{compute_layout, strip_text_markup, LayoutMap, RectBox};
+use crate::rhythm::{analyze_rhythm_with_layout, sample_energy_bins_from_report, RhythmReport};
 use crate::scene::{FillSpec, ResolvedContent, ResolvedNode, ResolvedScene};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -82,8 +82,16 @@ pub fn oklab_distance(x: OklabColor, y: OklabColor) -> f64 {
 
 pub fn fingerprint_scene(scene: &ResolvedScene) -> SceneFingerprint {
     let layout = compute_layout(scene);
-    let rhythm = analyze_rhythm(scene);
-    let energy_32 = sample_energy_bins(scene, 32);
+    let rhythm = analyze_rhythm_with_layout(scene, &layout);
+    fingerprint_scene_with(scene, &layout, &rhythm)
+}
+
+pub fn fingerprint_scene_with(
+    scene: &ResolvedScene,
+    layout: &LayoutMap,
+    rhythm: &RhythmReport,
+) -> SceneFingerprint {
+    let energy_32 = sample_energy_bins_from_report(rhythm, 32);
 
     let bg_hex = scene
         .canvas
@@ -196,7 +204,7 @@ pub fn fingerprint_scene(scene: &ResolvedScene) -> SceneFingerprint {
         font_families,
         word_count,
         energy_32,
-        ease_families: rhythm.ease_families,
+        ease_families: rhythm.ease_families.clone(),
         dominant_duration_ms: rhythm.dominant_duration_ms,
         cut_count: rhythm.cut_count,
         camera_motion: round3(rhythm.camera_mean_energy + rhythm.camera_peak_energy * 0.25),
@@ -314,6 +322,9 @@ fn collect_fp_data(
     sum_wy: &mut f64,
     sum_w: &mut f64,
 ) {
+    if node.hidden {
+        return;
+    }
     if let Some(b) = boxes.get(&node.id) {
         if !matches!(node.content, ResolvedContent::Group { .. }) && b.width > 1.0 && b.height > 1.0
         {
