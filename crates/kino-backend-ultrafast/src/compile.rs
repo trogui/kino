@@ -1,3 +1,4 @@
+use kino_core::check::parse_hex_rgb;
 use kino_core::curve::{Ease, NamedEase, ResolvedAnim, ResolvedKeyframe};
 use kino_core::layout::{compute_layout, project_25d_corners, strip_text_markup, LayoutMap, RectBox};
 use kino_core::scene::{
@@ -5,6 +6,7 @@ use kino_core::scene::{
     ResolvedEffect, ResolvedNode, ResolvedScene, StrokeSpec, TextAlign,
 };
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 
 pub fn compile_to_ultrafast(scene: &ResolvedScene) -> Value {
     let layout = compute_layout(scene);
@@ -12,6 +14,7 @@ pub fn compile_to_ultrafast(scene: &ResolvedScene) -> Value {
         scene,
         layout: &layout,
         nodes: Map::new(),
+        compiled_ids: BTreeMap::new(),
         seq: 0,
     };
     compiler.compile()
@@ -21,6 +24,7 @@ struct Compiler<'a> {
     scene: &'a ResolvedScene,
     layout: &'a LayoutMap,
     nodes: Map<String, Value>,
+    compiled_ids: BTreeMap<String, String>,
     seq: usize,
 }
 
@@ -56,7 +60,7 @@ impl<'a> Compiler<'a> {
             height: self.scene.canvas.height as f64,
         };
 
-        let mut acc = match &self.scene.canvas.background {
+        let bg_id = match &self.scene.canvas.background {
             Some(FillSpec::Color(c)) => self.insert(
                 "bg".to_string(),
                 json!({ "op": "solid", "params": { "color": c } }),
@@ -68,41 +72,142 @@ impl<'a> Compiler<'a> {
             ),
         };
 
-        for node in &self.scene.nodes {
-            acc = self.compile_and_composite_node(node, acc);
-        }
+        let use_scene2d = self.scene.nodes.iter().any(|n| !n.hidden && n.depth.is_some())
+            || self
+                .scene
+                .camera
+                .as_ref()
+                .map(|c| c.uses_camera2d())
+                .unwrap_or(false);
 
-        if let Some(cam) = &self.scene.camera {
+        let acc = if use_scene2d {
+            let mut items = vec![json!({ "source": bg_id, "parallax": 0.0 })];
+            let mut last_ref = bg_id.clone();
+            for node in &self.scene.nodes {
+                if let Some(mut layer) = self.compile_node(node, &last_ref) {
+                    if node.hidden {
+                        continue;
+                    }
+                    let full_window =
+                        node.time_in <= 1e-6 && node.time_out >= self.scene.canvas.duration - 1e-6;
+                    if !full_window {
+                        let gid = self.fresh(&format!("{}_win", node.id));
+                        layer = self.insert(
+                            gid,
+                            json!({
+                                "op": "group",
+                                "inputs": { "source": layer },
+                                "timing": { "in": node.time_in, "out": node.time_out }
+                            }),
+                        );
+                    }
+                    let mut item = json!({
+                        "source": layer,
+                        "parallax": node.depth.unwrap_or(1.0),
+                    });
+                    if node.blend != BlendMode::Normal {
+                        item["mode"] = json!(blend_mode_str(node.blend));
+                    }
+                    items.push(item);
+                    last_ref = layer;
+                }
+            }
+            let world_id = self.fresh("world");
+            let world = self.insert(
+                world_id,
+                json!({
+                    "op": "scene2d",
+                    "items": items,
+                }),
+            );
             let cx = self.scene.canvas.width as f64 * 0.5;
             let cy = self.scene.canvas.height as f64 * 0.5;
-            if cam.pan.is_some() || cam.zoom.is_some() || cam.rotation.is_some() {
-                let mut params = Map::new();
-                params.insert("anchor".to_string(), json!([cx, cy]));
-                let pos = match &cam.pan {
-                    Some(p) => anim_vec2_camera_pan_to_uf(p, [cx, cy]),
-                    None => json!([cx, cy]),
-                };
-                params.insert("position".to_string(), pos);
+            let mut cam_params = Map::new();
+            if let Some(cam) = &self.scene.camera {
+                if let Some(p) = &cam.pan {
+                    cam_params.insert("look".to_string(), anim_vec2_shifted_to_uf(p, [cx, cy]));
+                }
                 if let Some(z) = &cam.zoom {
-                    params.insert("scale".to_string(), anim_f64_to_uf(z));
+                    cam_params.insert("zoom".to_string(), anim_f64_to_uf(z));
                 }
                 if let Some(r) = &cam.rotation {
-                    params.insert("rotation".to_string(), anim_f64_negated_to_uf(r));
+                    cam_params.insert("roll".to_string(), anim_f64_to_uf(r));
                 }
-                let cam_id = self.fresh("camera_xf");
-                acc = self.insert(
-                    cam_id,
-                    json!({
-                        "op": "transform",
-                        "inputs": { "source": acc },
-                        "params": Value::Object(params),
-                    }),
-                );
+                if let Some(d) = cam.drift {
+                    cam_params.insert("drift".to_string(), json!(d));
+                }
+                if let Some(s) = &cam.shake {
+                    cam_params.insert("shake".to_string(), anim_f64_to_uf(s));
+                }
+                if let Some(seed) = cam.seed {
+                    cam_params.insert("seed".to_string(), json!(seed));
+                }
+                if let Some(h) = &cam.haze {
+                    cam_params.insert("haze".to_string(), json!(h));
+                }
+                if let Some(ha) = cam.haze_amount {
+                    cam_params.insert("haze_amount".to_string(), json!(ha));
+                }
+                if let Some(f) = &cam.focus {
+                    cam_params.insert("focus".to_string(), anim_f64_to_uf(f));
+                }
+                if let Some(ap) = &cam.aperture {
+                    cam_params.insert("aperture".to_string(), anim_f64_to_uf(ap));
+                }
             }
-            for eff in &cam.effects {
-                acc = self.apply_effect(&acc, eff, "camera");
+            let cam_id = self.fresh("camera2d");
+            let mut out = self.insert(
+                cam_id,
+                json!({
+                    "op": "camera2d",
+                    "inputs": { "scene": world },
+                    "params": Value::Object(cam_params),
+                }),
+            );
+            if let Some(cam) = &self.scene.camera {
+                for eff in &cam.effects {
+                    out = self.apply_effect(&out, eff, "camera");
+                }
             }
-        }
+            out
+        } else {
+            let mut acc = bg_id;
+            for node in &self.scene.nodes {
+                acc = self.compile_and_composite_node(node, acc);
+            }
+            if let Some(cam) = &self.scene.camera {
+                let cx = self.scene.canvas.width as f64 * 0.5;
+                let cy = self.scene.canvas.height as f64 * 0.5;
+                if cam.pan.is_some() || cam.zoom.is_some() || cam.rotation.is_some() {
+                    let mut params = Map::new();
+                    params.insert("anchor".to_string(), json!([cx, cy]));
+                    let pos = match &cam.pan {
+                        Some(p) => anim_vec2_camera_pan_to_uf(p, [cx, cy]),
+                        None => json!([cx, cy]),
+                    };
+                    params.insert("position".to_string(), pos);
+                    if let Some(z) = &cam.zoom {
+                        params.insert("scale".to_string(), anim_f64_to_uf(z));
+                    }
+                    if let Some(r) = &cam.rotation {
+                        params.insert("rotation".to_string(), anim_f64_negated_to_uf(r));
+                    }
+                    let cam_id = self.fresh("camera_xf");
+                    acc = self.insert(
+                        cam_id,
+                        json!({
+                            "op": "transform",
+                            "inputs": { "source": acc },
+                            "params": Value::Object(params),
+                        }),
+                    );
+                }
+                for eff in &cam.effects {
+                    acc = self.apply_effect(&acc, eff, "camera");
+                }
+            }
+            acc
+        };
 
         for track in &self.scene.audio {
             let mut params = Map::new();
@@ -203,14 +308,16 @@ impl<'a> Compiler<'a> {
         }
 
         if let Some(layer) = self.compile_node(node, &acc) {
-            acc = self.composite_over(
-                &acc,
-                &layer,
-                node.blend,
-                node.time_in,
-                node.time_out,
-                &node.id,
-            );
+            if !node.hidden {
+                acc = self.composite_over(
+                    &acc,
+                    &layer,
+                    node.blend,
+                    node.time_in,
+                    node.time_out,
+                    &node.id,
+                );
+            }
         }
         acc
     }
@@ -472,7 +579,95 @@ impl<'a> Compiler<'a> {
                     }),
                 )
             }
-            ResolvedContent::Gpu { op, params } => {
+            ResolvedContent::Svg { src, .. } => {
+                let id = self.fresh(&node.id);
+                let mut params = Map::new();
+                params.insert("src".to_string(), json!(src));
+                params.insert("position".to_string(), json!([rect.x, rect.y]));
+                if rect.width > 0.5 && rect.height > 0.5 {
+                    params.insert("size".to_string(), json!([rect.width, rect.height]));
+                }
+                self.insert(id, json!({ "op": "svg", "params": Value::Object(params) }))
+            }
+            ResolvedContent::Code {
+                code,
+                language,
+                theme,
+                title,
+                window,
+                background,
+                line_numbers,
+                highlight,
+                highlight_at,
+                type_speed,
+                at,
+                caret,
+                font,
+                size,
+                line_height,
+                padding,
+                radius,
+            } => {
+                let id = self.fresh(&node.id);
+                let mut params = Map::new();
+                params.insert("code".to_string(), json!(code));
+                if let Some(v) = language {
+                    params.insert("language".to_string(), json!(v));
+                }
+                if let Some(v) = theme {
+                    params.insert("theme".to_string(), json!(v));
+                }
+                if let Some(v) = title {
+                    params.insert("title".to_string(), json!(v));
+                }
+                if let Some(v) = window {
+                    params.insert("window".to_string(), json!(v));
+                }
+                if let Some(v) = background {
+                    params.insert("background".to_string(), json!(v));
+                }
+                if let Some(v) = line_numbers {
+                    params.insert("line_numbers".to_string(), json!(v));
+                }
+                if let Some(v) = highlight {
+                    params.insert("highlight".to_string(), json!(v));
+                }
+                if let Some(v) = highlight_at {
+                    params.insert("highlight_at".to_string(), json!(v));
+                }
+                if let Some(v) = type_speed {
+                    params.insert("type_speed".to_string(), json!(v));
+                }
+                if let Some(v) = at {
+                    params.insert("at".to_string(), json!(v));
+                }
+                if let Some(v) = caret {
+                    params.insert("caret".to_string(), json!(v));
+                }
+                if let Some(v) = font {
+                    params.insert("font".to_string(), json!(v));
+                }
+                if let Some(v) = size {
+                    params.insert("size".to_string(), json!(v));
+                }
+                if let Some(v) = line_height {
+                    params.insert("line_height".to_string(), json!(v));
+                }
+                if let Some(v) = padding {
+                    params.insert("padding".to_string(), json!(v));
+                }
+                if let Some(v) = radius {
+                    params.insert("radius".to_string(), json!(v));
+                }
+                if node.box_spec.x.is_some() || node.box_spec.y.is_some() {
+                    params.insert("position".to_string(), json!([rect.x, rect.y]));
+                }
+                if let Some(w) = node.box_spec.width {
+                    params.insert("width".to_string(), json!(w));
+                }
+                self.insert(id, json!({ "op": "code", "params": Value::Object(params) }))
+            }
+            ResolvedContent::Gpu { op, params, inputs } => {
                 let id = self.fresh(&node.id);
                 let mut compiled_params = params.clone();
                 if matches!(op.as_str(), "shader" | "feedback") {
@@ -481,7 +676,20 @@ impl<'a> Compiler<'a> {
                     inject_slang_srgb_preamble(&mut compiled_params, "scene");
                 }
                 let mut node_obj = json!({ "op": op, "params": compiled_params });
-                if matches!(op.as_str(), "glass_pane" | "film_look") {
+                if !inputs.is_empty() {
+                    let mut mapped = Map::new();
+                    for (port, target) in inputs {
+                        let resolved_target = if target == "$backdrop" {
+                            backdrop_ref.to_string()
+                        } else if let Some(cid) = self.compiled_ids.get(target) {
+                            cid.clone()
+                        } else {
+                            target.clone()
+                        };
+                        mapped.insert(port.clone(), Value::String(resolved_target));
+                    }
+                    node_obj["inputs"] = Value::Object(mapped);
+                } else if matches!(op.as_str(), "glass_pane" | "film_look") {
                     node_obj["inputs"] = json!({ "source": backdrop_ref });
                 }
                 self.insert(id, node_obj)
@@ -574,6 +782,7 @@ impl<'a> Compiler<'a> {
             );
         }
 
+        self.compiled_ids.insert(node.id.clone(), current.clone());
         Some(current)
     }
 
@@ -676,6 +885,189 @@ impl<'a> Compiler<'a> {
                         "params": {
                             "intensity": intensity,
                             "radius": radius,
+                        }
+                    }),
+                )
+            }
+            ResolvedEffect::FilmLook {
+                halation,
+                grain,
+                grit,
+                aberration,
+                lift,
+                saturation,
+                softness,
+                vignette,
+            } => {
+                let id = self.fresh(&format!("{prefix}_film"));
+                let mut params = Map::new();
+                if let Some(v) = halation {
+                    params.insert("halation".to_string(), json!(v));
+                }
+                if let Some(v) = grain {
+                    params.insert("grain".to_string(), json!(v));
+                }
+                if let Some(v) = grit {
+                    params.insert("grit".to_string(), json!(v));
+                }
+                if let Some(v) = aberration {
+                    params.insert("aberration".to_string(), json!(v));
+                }
+                if let Some(v) = lift {
+                    params.insert("lift".to_string(), json!(v));
+                }
+                if let Some(v) = saturation {
+                    params.insert("saturation".to_string(), json!(v));
+                }
+                if let Some(v) = softness {
+                    params.insert("softness".to_string(), json!(v));
+                }
+                if let Some(v) = vignette {
+                    params.insert("vignette".to_string(), json!(v));
+                }
+                self.insert(
+                    id,
+                    json!({
+                        "op": "film_look",
+                        "inputs": { "source": source },
+                        "params": Value::Object(params),
+                    }),
+                )
+            }
+            ResolvedEffect::Adjust {
+                exposure,
+                contrast,
+                saturation,
+                hue,
+                brightness,
+                gamma,
+            } => {
+                let id = self.fresh(&format!("{prefix}_adjust"));
+                let mut params = Map::new();
+                if let Some(v) = exposure {
+                    params.insert("exposure".to_string(), anim_f64_to_uf(v));
+                }
+                if let Some(v) = contrast {
+                    params.insert("contrast".to_string(), anim_f64_to_uf(v));
+                }
+                if let Some(v) = saturation {
+                    params.insert("saturation".to_string(), anim_f64_to_uf(v));
+                }
+                if let Some(v) = hue {
+                    params.insert("hue".to_string(), anim_f64_to_uf(v));
+                }
+                if let Some(v) = brightness {
+                    params.insert("brightness".to_string(), anim_f64_to_uf(v));
+                }
+                if let Some(v) = gamma {
+                    params.insert("gamma".to_string(), anim_f64_to_uf(v));
+                }
+                self.insert(
+                    id,
+                    json!({
+                        "op": "adjust",
+                        "inputs": { "source": source },
+                        "params": Value::Object(params),
+                    }),
+                )
+            }
+            ResolvedEffect::Lut { src, amount, space } => {
+                let id = self.fresh(&format!("{prefix}_lut"));
+                let mut params = Map::new();
+                params.insert("src".to_string(), json!(src));
+                params.insert("amount".to_string(), json!(amount));
+                if let Some(s) = space {
+                    params.insert("space".to_string(), json!(s));
+                }
+                self.insert(
+                    id,
+                    json!({
+                        "op": "lut",
+                        "inputs": { "source": source },
+                        "params": Value::Object(params),
+                    }),
+                )
+            }
+            ResolvedEffect::Halftone {
+                cell,
+                angle,
+                color,
+                tone,
+            } => {
+                let id = self.fresh(&format!("{prefix}_halftone"));
+                let mut params = Map::new();
+                params.insert("cell".to_string(), json!(cell));
+                params.insert("angle".to_string(), json!(angle));
+                params.insert("tone".to_string(), json!(tone));
+                if let Some(rgb) = color.as_deref().and_then(parse_hex_rgb) {
+                    params.insert("r".to_string(), json!(rgb[0]));
+                    params.insert("g".to_string(), json!(rgb[1]));
+                    params.insert("b".to_string(), json!(rgb[2]));
+                }
+                self.insert(
+                    id,
+                    json!({
+                        "op": "halftone",
+                        "inputs": { "source": source },
+                        "params": Value::Object(params),
+                    }),
+                )
+            }
+            ResolvedEffect::Engrave {
+                spacing,
+                backdrop,
+                ink,
+                paper,
+            } => {
+                let id = self.fresh(&format!("{prefix}_engrave"));
+                let mut params = Map::new();
+                params.insert("spacing".to_string(), json!(spacing));
+                params.insert("backdrop".to_string(), json!(backdrop));
+                if let Some(rgb) = ink.as_deref().and_then(parse_hex_rgb) {
+                    params.insert("ink_r".to_string(), json!(rgb[0]));
+                    params.insert("ink_g".to_string(), json!(rgb[1]));
+                    params.insert("ink_b".to_string(), json!(rgb[2]));
+                }
+                if let Some(rgb) = paper.as_deref().and_then(parse_hex_rgb) {
+                    params.insert("paper_r".to_string(), json!(rgb[0]));
+                    params.insert("paper_g".to_string(), json!(rgb[1]));
+                    params.insert("paper_b".to_string(), json!(rgb[2]));
+                }
+                self.insert(
+                    id,
+                    json!({
+                        "op": "engrave",
+                        "inputs": { "source": source },
+                        "params": Value::Object(params),
+                    }),
+                )
+            }
+            ResolvedEffect::Crt { phosphor } => {
+                let id = self.fresh(&format!("{prefix}_crt"));
+                self.insert(
+                    id,
+                    json!({
+                        "op": "crt",
+                        "inputs": { "source": source },
+                        "params": { "phosphor": phosphor }
+                    }),
+                )
+            }
+            ResolvedEffect::Glitch {
+                amount,
+                roll,
+                tracking,
+            } => {
+                let id = self.fresh(&format!("{prefix}_glitch"));
+                self.insert(
+                    id,
+                    json!({
+                        "op": "glitch",
+                        "inputs": { "source": source },
+                        "params": {
+                            "amount": anim_f64_to_uf(amount),
+                            "roll": roll,
+                            "tracking": tracking,
                         }
                     }),
                 )
@@ -968,11 +1360,56 @@ impl<'a> Compiler<'a> {
     }
 }
 
+fn blend_mode_str(blend: BlendMode) -> &'static str {
+    match blend {
+        BlendMode::Normal => "normal",
+        BlendMode::Multiply => "multiply",
+        BlendMode::Screen => "screen",
+        BlendMode::Overlay => "overlay",
+        BlendMode::Darken => "darken",
+        BlendMode::Lighten => "lighten",
+        BlendMode::HardLight => "hard_light",
+        BlendMode::SoftLight => "soft_light",
+        BlendMode::Difference => "difference",
+        BlendMode::Add => "add",
+    }
+}
+
+fn expand_slang_srgb_hex(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    let bytes = code.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if code[i..].starts_with("srgb(\"#") || code[i..].starts_with("srgb('#") {
+            let quote = bytes[i + 5];
+            if let Some(rel_end) = code[i + 6..].find(quote as char) {
+                let hex = &code[i + 6..i + 6 + rel_end];
+                let after = i + 6 + rel_end + 1;
+                if after < bytes.len() && bytes[after] == b')' {
+                    if let Some([r, g, b]) = parse_hex_rgb(hex) {
+                        out.push_str(&format!("srgb({r:.6}, {g:.6}, {b:.6})"));
+                        i = after + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        let ch = code[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 fn inject_slang_srgb_preamble(params: &mut std::collections::BTreeMap<String, Value>, key: &str) {
-    let Some(code) = params.get(key).and_then(Value::as_str) else {
+    let Some(raw_code) = params.get(key).and_then(Value::as_str) else {
         return;
     };
+    let code = expand_slang_srgb_hex(raw_code);
     if code.contains("srgb_ch(") || code.contains("float3 srgb(") || code.contains("float3 srgb3(") {
+        if code != raw_code {
+            params.insert(key.to_string(), Value::String(code));
+        }
         return;
     }
     const PREAMBLE: &str = "float srgb_ch(float c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }\nfloat3 srgb3(float3 c) { float3 x = saturate(c); return float3(srgb_ch(x.x), srgb_ch(x.y), srgb_ch(x.z)); }\nfloat3 srgb(float r, float g, float b) { return srgb3(float3(r, g, b)); }\n";
@@ -1429,5 +1866,74 @@ mod tests {
         let keys = cp_node["params"]["corners"]["keys"].as_array().unwrap();
         assert!(keys.len() > 5);
         assert_eq!(keys[0]["v"].as_array().unwrap().len(), 8);
+    }
+
+    #[test]
+    fn expands_srgb_hex_in_slang_and_compiles_svg_code_gpu_inputs_and_scene2d() {
+        let raw = r##"{
+          "vars": { "fault": "#DC4A4A" },
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 4.0, "background": "#0B1219" },
+          "camera": {
+            "drift": 4.0,
+            "focus": 1.0,
+            "aperture": 6.0,
+            "effects": [
+              { "type": "film_look", "halation": 0.6, "grain": 0.04 }
+            ]
+          },
+          "nodes": [
+            {
+              "id": "src_logo",
+              "type": "svg",
+              "src": "logo.svg",
+              "hidden": true,
+              "box": { "x": 100, "y": 100, "width": 300, "height": 120 }
+            },
+            {
+              "id": "fx_shader",
+              "type": "gpu",
+              "op": "shader",
+              "depth": 0.4,
+              "inputs": { "in0": "src_logo" },
+              "params": {
+                "code": "float4 shade(float2 pos, float2 px) { return float4(srgb(\"{{fault}}\"), 1.0); }"
+              }
+            },
+            {
+              "id": "snippet",
+              "type": "code",
+              "depth": 1.2,
+              "code": "fn main() {}",
+              "language": "rust",
+              "theme": "ultrafast",
+              "box": { "x": 200, "y": 200, "width": 800, "height": 400 },
+              "effects": [
+                { "type": "halftone", "cell": 8.0, "color": "#5FBCD3" }
+              ]
+            }
+          ]
+        }"##;
+        let resolved = resolve_scene(&parse_scene(raw).unwrap()).unwrap();
+        let uf = compile_to_ultrafast(&resolved);
+        let nodes = uf["nodes"].as_object().unwrap();
+
+        let shader = nodes.values().find(|n| n["op"] == "shader").unwrap();
+        let code = shader["params"]["code"].as_str().unwrap();
+        assert!(code.contains("srgb(0.862745, 0.290196, 0.290196)"), "got: {code}");
+        assert!(shader["inputs"]["in0"].as_str().unwrap().starts_with("src_logo"));
+
+        let world = nodes.values().find(|n| n["op"] == "scene2d").unwrap();
+        let items = world["items"].as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[1]["parallax"], json!(0.4));
+        assert_eq!(items[2]["parallax"], json!(1.2));
+
+        let cam2d = nodes.values().find(|n| n["op"] == "camera2d").unwrap();
+        assert_eq!(cam2d["params"]["drift"], json!(4.0));
+        assert_eq!(cam2d["params"]["aperture"], json!(6.0));
+        assert!(nodes.values().any(|n| n["op"] == "film_look"));
+        assert!(nodes.values().any(|n| n["op"] == "code"));
+        assert!(nodes.values().any(|n| n["op"] == "svg"));
+        assert!(nodes.values().any(|n| n["op"] == "halftone"));
     }
 }

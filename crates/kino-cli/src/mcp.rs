@@ -1,4 +1,5 @@
-use crate::compare::{convert_to_greyscale_thumb, render_compare, thumb_render_size};
+use crate::compare::{convert_to_greyscale_thumb, render_compare, thumb_render_size, verify_loop};
+use crate::visual::analyze_visual_rhythm;
 use crate::{default_history_path, eval_cli_time as eval_time, load_scene, parent_dir};
 use anyhow::{anyhow, Result};
 use base64::Engine;
@@ -152,6 +153,7 @@ pub fn tool_definitions() -> Value {
                     "at": { "type": "string" },
                     "node": { "type": "string" },
                     "rhythm": { "type": "boolean" },
+                    "visual": { "type": "boolean" },
                     "diff_with": { "type": "string" }
                 }
             }
@@ -172,6 +174,7 @@ pub fn tool_definitions() -> Value {
                     "mute": { "type": "boolean" },
                     "thumb": { "type": "boolean" },
                     "distance": { "type": "boolean" },
+                    "loop": { "type": "boolean" },
                     "image": { "type": "boolean" }
                 }
             }
@@ -191,7 +194,9 @@ pub fn tool_definitions() -> Value {
                     "fps": { "type": "number" },
                     "crf": { "type": "integer" },
                     "bitrate": { "type": "string" },
-                    "max_bitrate": { "type": "string" }
+                    "max_bitrate": { "type": "string" },
+                    "workers": { "type": "string" },
+                    "keep_parts": { "type": "boolean" }
                 }
             }
         },
@@ -236,6 +241,11 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                 return json_result(serde_json::to_value(&report)?, started.elapsed().as_millis() as u64);
             }
 
+            if args.get("visual").and_then(Value::as_bool).unwrap_or(false) {
+                let report = analyze_visual_rhythm(&resolved, &parent_dir(path))?;
+                return json_result(serde_json::to_value(&report)?, started.elapsed().as_millis() as u64);
+            }
+
             if args.get("rhythm").and_then(Value::as_bool).unwrap_or(false) {
                 let report = analyze_rhythm(&resolved);
                 return json_result(serde_json::to_value(&report)?, started.elapsed().as_millis() as u64);
@@ -271,7 +281,15 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                 }
             }
 
-            let meta_text = if let Some(arr) = args.get("compare").and_then(Value::as_array) {
+            let meta_text = if args.get("loop").and_then(Value::as_bool).unwrap_or(false) {
+                let path = Path::new(req_str(args, "scene")?);
+                let size = args
+                    .get("size")
+                    .and_then(Value::as_str)
+                    .unwrap_or("960x540");
+                let res = verify_loop(path, size, Some(&out_path))?;
+                serde_json::to_string(&res)?
+            } else if let Some(arr) = args.get("compare").and_then(Value::as_array) {
                 let paths: Vec<PathBuf> = arr
                     .iter()
                     .filter_map(Value::as_str)
@@ -414,6 +432,14 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                         .get("max_bitrate")
                         .and_then(Value::as_str)
                         .map(str::to_string),
+                    workers: args
+                        .get("workers")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    keep_parts: args
+                        .get("keep_parts")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                     alpha: false,
                     base_dir,
                 },
@@ -527,7 +553,7 @@ mod tests {
         let list = tools.as_array().unwrap();
         assert!(list.len() <= 5);
         let bytes = serde_json::to_string(&tools).unwrap().len();
-        assert!(bytes <= 1500, "tools/list schema grew to {bytes} bytes");
+        assert!(bytes <= 1800, "tools/list schema grew to {bytes} bytes");
     }
 
     #[test]

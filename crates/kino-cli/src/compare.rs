@@ -275,7 +275,180 @@ fn parse_target_height(size: &str) -> Option<u32> {
     (16..=4320).contains(&h).then_some(h)
 }
 
-fn decode_rgba(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoopReport {
+    pub duration: f64,
+    pub first_t: f64,
+    pub last_t: f64,
+    pub psnr_db: f64,
+    pub mean_abs_diff: f64,
+    pub max_diff: u8,
+    pub seamless: bool,
+    pub elapsed_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+}
+
+pub fn verify_loop(
+    scene_path: &Path,
+    size: &str,
+    out_path: Option<&Path>,
+) -> Result<LoopReport> {
+    let target_h = parse_target_height(size).ok_or_else(|| {
+        anyhow!("invalid size `{size}`: use WIDTHxHEIGHT (`960x540`) or a height (`540`, `540p`)")
+    })?;
+    let started = Instant::now();
+    let scene = load_scene(scene_path)?;
+    let resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
+    let base_dir = parent_dir(scene_path);
+    let backend = UltrafastBackend::discover();
+
+    let cw = scene.canvas.width.max(1) as f64;
+    let ch = scene.canvas.height.max(1) as f64;
+    let scale = target_h as f64 / ch;
+    let out_w = (((cw * scale) / 2.0).round() as u32 * 2).max(2);
+    let out_h = ((target_h / 2) * 2).max(2);
+    let frame_size = format!("{out_w}x{out_h}");
+
+    let first_t = 0.0;
+    let last_t = (scene.canvas.duration - 1.0 / scene.canvas.fps.max(1.0)).max(0.0);
+
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp_a = std::env::temp_dir().join(format!("kino_loop_a_{}_{}.png", std::process::id(), stamp));
+    let tmp_b = std::env::temp_dir().join(format!("kino_loop_b_{}_{}.png", std::process::id(), stamp));
+
+    backend.render_frame(
+        &resolved,
+        &tmp_a,
+        &FrameOptions {
+            at: first_t,
+            size: Some(frame_size.clone()),
+            alpha: false,
+            base_dir: base_dir.clone(),
+        },
+    )?;
+    backend.render_frame(
+        &resolved,
+        &tmp_b,
+        &FrameOptions {
+            at: last_t,
+            size: Some(frame_size),
+            alpha: false,
+            base_dir,
+        },
+    )?;
+
+    let (wa, ha, rgba_a) = decode_rgba(&tmp_a)?;
+    let (wb, hb, rgba_b) = decode_rgba(&tmp_b)?;
+    let _ = std::fs::remove_file(&tmp_a);
+    let _ = std::fs::remove_file(&tmp_b);
+
+    let w = wa.min(wb);
+    let h = ha.min(hb);
+    let (psnr_db, mean_abs_diff, max_diff) = compute_loop_metrics(&rgba_a, &rgba_b, w, h, wa, wb);
+
+    let output = if let Some(out_p) = out_path {
+        let gap = 12u32;
+        let pad = 12u32;
+        let total_w = pad * 2 + w * 3 + gap * 2;
+        let total_h = pad * 2 + h;
+        let mut canvas = vec![0u8; (total_w as usize) * (total_h as usize) * 4];
+        for px in canvas.chunks_exact_mut(4) {
+            px[0] = 18;
+            px[1] = 19;
+            px[2] = 22;
+            px[3] = 255;
+        }
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let ia = (y * wa as usize + x) * 4;
+                let ib = (y * wb as usize + x) * 4;
+                let d0 = ((pad as usize + y) * total_w as usize + pad as usize + x) * 4;
+                let d1 = ((pad as usize + y) * total_w as usize + (pad + w + gap) as usize + x) * 4;
+                let d2 = ((pad as usize + y) * total_w as usize + (pad + (w + gap) * 2) as usize + x) * 4;
+                canvas[d0..d0 + 4].copy_from_slice(&rgba_a[ia..ia + 4]);
+                canvas[d1..d1 + 4].copy_from_slice(&rgba_b[ib..ib + 4]);
+                let dr = (rgba_a[ia] as i16 - rgba_b[ib] as i16).unsigned_abs().saturating_mul(4).min(255) as u8;
+                let dg = (rgba_a[ia + 1] as i16 - rgba_b[ib + 1] as i16).unsigned_abs().saturating_mul(4).min(255) as u8;
+                let db = (rgba_a[ia + 2] as i16 - rgba_b[ib + 2] as i16).unsigned_abs().saturating_mul(4).min(255) as u8;
+                canvas[d2] = dr;
+                canvas[d2 + 1] = dg;
+                canvas[d2 + 2] = db;
+                canvas[d2 + 3] = 255;
+            }
+        }
+        if let Some(parent) = out_p.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let file = File::create(out_p)?;
+        let mut encoder = png::Encoder::new(BufWriter::new(file), total_w, total_h);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(&canvas)?;
+        Some(out_p.display().to_string())
+    } else {
+        None
+    };
+
+    Ok(LoopReport {
+        duration: scene.canvas.duration,
+        first_t,
+        last_t: (last_t * 10000.0).round() / 10000.0,
+        psnr_db: (psnr_db * 100.0).round() / 100.0,
+        mean_abs_diff: (mean_abs_diff * 100.0).round() / 100.0,
+        max_diff,
+        seamless: psnr_db >= 32.0 || mean_abs_diff <= 3.0,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        output,
+    })
+}
+
+pub fn compute_loop_metrics(
+    rgba_a: &[u8],
+    rgba_b: &[u8],
+    w: u32,
+    h: u32,
+    stride_a: u32,
+    stride_b: u32,
+) -> (f64, f64, u8) {
+    let mut sq_sum = 0.0_f64;
+    let mut abs_sum = 0.0_f64;
+    let mut max_d = 0u8;
+    let mut count = 0usize;
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let ia = (y * stride_a as usize + x) * 4;
+            let ib = (y * stride_b as usize + x) * 4;
+            for c in 0..3 {
+                let d = (rgba_a[ia + c] as i16 - rgba_b[ib + c] as i16).unsigned_abs() as u8;
+                sq_sum += (d as f64) * (d as f64);
+                abs_sum += d as f64;
+                if d > max_d {
+                    max_d = d;
+                }
+                count += 1;
+            }
+        }
+    }
+    if count == 0 {
+        return (99.0, 0.0, 0);
+    }
+    let mse = sq_sum / count as f64;
+    let psnr = if mse <= 1e-12 {
+        99.0
+    } else {
+        10.0 * (255.0 * 255.0 / mse).log10()
+    };
+    (psnr, abs_sum / count as f64, max_d)
+}
+
+pub(crate) fn decode_rgba(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
     let file = File::open(path)?;
     let mut decoder = png::Decoder::new(file);
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
@@ -326,5 +499,20 @@ mod tests {
         let expected = (0.2126_f64 * 200.0 + 0.7152 * 100.0 + 0.0722 * 50.0).round() as u8;
         assert_eq!(grey[0], expected);
         assert_eq!(grey[grey.len() - 1], expected);
+    }
+
+    #[test]
+    fn loop_metrics_detect_identical_and_differing_frames() {
+        let a = vec![100u8; 16 * 16 * 4];
+        let (psnr_same, mean_same, max_same) = compute_loop_metrics(&a, &a, 16, 16, 16, 16);
+        assert_eq!(psnr_same, 99.0);
+        assert_eq!(mean_same, 0.0);
+        assert_eq!(max_same, 0);
+
+        let b = vec![110u8; 16 * 16 * 4];
+        let (psnr_diff, mean_diff, max_diff) = compute_loop_metrics(&a, &b, 16, 16, 16, 16);
+        assert!(psnr_diff > 27.0 && psnr_diff < 29.0);
+        assert!((mean_diff - 10.0).abs() < 1e-6);
+        assert_eq!(max_diff, 10);
     }
 }

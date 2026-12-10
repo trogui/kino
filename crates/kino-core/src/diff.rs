@@ -204,6 +204,8 @@ fn content_kind(c: &ResolvedContent) -> &'static str {
         ResolvedContent::Text { .. } => "text",
         ResolvedContent::Image { .. } => "image",
         ResolvedContent::Video { .. } => "video",
+        ResolvedContent::Svg { .. } => "svg",
+        ResolvedContent::Code { .. } => "code",
         ResolvedContent::Gpu { .. } => "gpu",
     }
 }

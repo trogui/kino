@@ -128,6 +128,8 @@ fn collect_inspected(
         ResolvedContent::Text { text, .. } => ("text", Some(strip_text_markup(text))),
         ResolvedContent::Image { .. } => ("image", None),
         ResolvedContent::Video { .. } => ("video", None),
+        ResolvedContent::Svg { .. } => ("svg", None),
+        ResolvedContent::Code { .. } => ("code", None),
         ResolvedContent::Gpu { .. } => ("gpu", None),
     };
 

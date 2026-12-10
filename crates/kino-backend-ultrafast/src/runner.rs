@@ -224,6 +224,12 @@ impl Backend for UltrafastBackend {
         if let Some(max_bitrate) = &opts.max_bitrate {
             cmd.arg("--max-bitrate").arg(max_bitrate);
         }
+        if let Some(workers) = &opts.workers {
+            cmd.arg("--workers").arg(workers);
+        }
+        if opts.keep_parts {
+            cmd.arg("--keep-parts");
+        }
         if opts.alpha {
             cmd.arg("--alpha");
         }

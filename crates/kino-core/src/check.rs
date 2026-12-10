@@ -277,6 +277,9 @@ fn lint_siblings(
 ) {
     let mut backdrops: Vec<(RectBox, f64, f64, SiblingBackdrop)> = Vec::new();
     for node in nodes {
+        if node.hidden {
+            continue;
+        }
         let mut effective_bg = inherited_bg;
         if let Some(r) = layout.boxes.get(&node.id).copied() {
             for (br, bt_in, bt_out, kind) in backdrops.iter().rev() {
@@ -904,8 +907,16 @@ fn lint_placeholders(node: &ResolvedNode, out: &mut Vec<Diagnostic>) {
                 }
             }
         }
-        ResolvedContent::Image { src, .. } | ResolvedContent::Video { src, .. } => {
+        ResolvedContent::Image { src, .. }
+        | ResolvedContent::Video { src, .. }
+        | ResolvedContent::Svg { src, .. } => {
             fields.push(("src", src));
+        }
+        ResolvedContent::Code { code, title, .. } => {
+            fields.push(("code", code));
+            if let Some(t) = title {
+                fields.push(("title", t));
+            }
         }
         ResolvedContent::Gpu { .. } => {}
     }

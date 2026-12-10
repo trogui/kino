@@ -33,7 +33,7 @@ Evaluate every piece against these 8 questions in order:
    - Does the energy shape match `ARC` (peak at 60–85%, pre-peak valley `<= 30%`, settling air `>= 0.5s`)?
    - Is there at least one deliberate hold `>= 0.8–1.0s` (`rest_ratio` 20–40%)?
    - Is there a clear energy peak (`>= 3×` median active energy) rather than a flat metronome?
-   - If `rhythm.shader_driven` is `true`, static keyframe energy misses in-shader motion — judge pacing from `sheet.png` and `opening.png` rather than flagging low keyframe energy.
+   - If `rhythm.shader_driven` is `true`, check `kino inspect --visual` pixel-diff energy and rendered text contrast alongside `sheet.png` and `opening.png` rather than penalizing low static keyframe energy.
 6. **Slop Audit (`slop.json` + visual inspection):** Cite every present slop ID from `skills/kino-craft/reference/slop-catalog.md` (`V1–V10`, `T1–T6`, `R1–R8`, `M0`, `N1–N6`, `X1`) **with the exact frame timestamp as evidence**. Watch aggressively for **second-wave skill slop (`V10`)**.
 7. **Sameness (`fingerprint.json` vs history):** Is this piece collapsing into the project's recent house style (`X1`)?
 8. **Ending & Loop Seam:** Does the piece resolve on the `ANCHOR` or a deliberate payoff — NOT a generic centered logo fade-to-black (`R8`)? If the brief specifies a looping display, verify that the closing frame bridges cleanly back into `t = 0s`.

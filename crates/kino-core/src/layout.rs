@@ -306,6 +306,8 @@ fn build_taffy_node(
         | ResolvedContent::Path { .. }
         | ResolvedContent::Image { .. }
         | ResolvedContent::Video { .. }
+        | ResolvedContent::Svg { .. }
+        | ResolvedContent::Code { .. }
         | ResolvedContent::Gpu { .. } => {
             style.size = Size {
                 width: explicit_w.map(|w| length(w as f32)).unwrap_or_else(auto),

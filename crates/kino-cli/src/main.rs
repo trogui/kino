@@ -1,9 +1,11 @@
 mod compare;
 mod mcp;
+mod visual;
 
 use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
-use compare::{convert_to_greyscale_thumb, render_compare, thumb_render_size};
+use compare::{convert_to_greyscale_thumb, render_compare, thumb_render_size, verify_loop};
+use visual::analyze_visual_rhythm;
 use kino_backend_ultrafast::{compile_to_ultrafast, UltrafastBackend};
 use kino_core::{
     analyze_rhythm, analyze_slop, append_history, check_scene_for_path, diff_scenes,
@@ -86,6 +88,17 @@ enum Commands {
         #[arg(long)]
         rhythm: bool,
         #[arg(long)]
+        visual: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    Loop {
+        scene: PathBuf,
+        #[arg(long, default_value = "960x540")]
+        size: String,
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
         json: bool,
     },
     Diff {
@@ -166,6 +179,10 @@ enum Commands {
         bitrate: Option<String>,
         #[arg(long)]
         max_bitrate: Option<String>,
+        #[arg(long)]
+        workers: Option<String>,
+        #[arg(long)]
+        keep_parts: bool,
         #[arg(long)]
         alpha: bool,
         #[arg(long)]
@@ -439,10 +456,55 @@ fn main() -> Result<()> {
             at,
             node,
             rhythm,
+            visual,
             json,
         } => {
             let scene = load_scene(&path)?;
             let resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
+
+            if visual {
+                let vrep = analyze_visual_rhythm(&resolved, &parent_dir(&path))?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&vrep)?);
+                } else {
+                    let sparkline: String = vrep
+                        .visual_energy_curve
+                        .iter()
+                        .map(|b| {
+                            let chars = [' ', '.', ':', '-', '=', '+', '*', '#'];
+                            let idx = ((b.energy * (chars.len() - 1) as f64).round() as usize)
+                                .min(chars.len() - 1);
+                            chars[idx]
+                        })
+                        .collect();
+                    println!(
+                        "visual rhythm ({:.1}s, {} tiles, {} ms)",
+                        vrep.duration, vrep.sampled_tiles, vrep.elapsed_ms
+                    );
+                    println!(
+                        "  pixels:    [{}]  peak_diff={:.3}  mean={:.2}  rest={:.0}%",
+                        sparkline,
+                        vrep.visual_peak_diff,
+                        vrep.visual_mean_energy,
+                        vrep.visual_rest_ratio * 100.0
+                    );
+                    if let (Some(arc), Some(score)) = (&vrep.arc_declared, vrep.visual_arc_match) {
+                        println!("  arc:       {arc} (visual_match={score:.2})");
+                    }
+                    println!(
+                        "  contrast:  {} text node(s) audited, {} below 3.0:1",
+                        vrep.contrast_checks.len(),
+                        vrep.low_contrast_count
+                    );
+                    for c in vrep.contrast_checks.iter().filter(|c| !c.pass) {
+                        println!(
+                            "    [warn] {} @{:.2}s: {} on {} ({:.2}:1)",
+                            c.node_id, c.time, c.text_color, c.sampled_bg, c.contrast_ratio
+                        );
+                    }
+                }
+                return Ok(());
+            }
 
             if rhythm {
                 let rep = analyze_rhythm(&resolved);
@@ -540,6 +602,26 @@ fn main() -> Result<()> {
                     for ov in &report.text_overlaps {
                         println!("  {} <-> {}", ov.a, ov.b);
                     }
+                }
+            }
+        }
+        Commands::Loop {
+            scene: path,
+            size,
+            out,
+            json,
+        } => {
+            let rep = verify_loop(&path, &size, out.as_deref())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+            } else {
+                let status = if rep.seamless { "SEAMLESS" } else { "SEAM DETECTED" };
+                println!(
+                    "loop [{status}] t=0.00s vs t={:.3}s  PSNR={:.2} dB  mean_diff={:.2}  max_diff={} ({} ms)",
+                    rep.last_t, rep.psnr_db, rep.mean_abs_diff, rep.max_diff, rep.elapsed_ms
+                );
+                if let Some(o) = &rep.output {
+                    println!("  diff -> {o}");
                 }
             }
         }
@@ -722,6 +804,8 @@ fn main() -> Result<()> {
             crf,
             bitrate,
             max_bitrate,
+            workers,
+            keep_parts,
             alpha,
             no_history,
             history,
@@ -741,6 +825,8 @@ fn main() -> Result<()> {
                     crf,
                     bitrate,
                     max_bitrate,
+                    workers,
+                    keep_parts,
                     alpha,
                     base_dir: parent_dir(&path),
                 },

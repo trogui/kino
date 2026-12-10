@@ -108,6 +108,31 @@ fn resolve_camera(cam: &CameraSpec, markers: &MarkerTable) -> Result<ResolvedCam
             })?),
             None => None,
         },
+        drift: cam.drift,
+        shake: match &cam.shake {
+            Some(a) => Some(a.resolve(markers, 0.0).map_err(|err| ExpandError::Time {
+                pointer: "/camera/shake".to_string(),
+                err,
+            })?),
+            None => None,
+        },
+        seed: cam.seed,
+        haze: cam.haze.clone(),
+        haze_amount: cam.haze_amount,
+        focus: match &cam.focus {
+            Some(a) => Some(a.resolve(markers, 0.0).map_err(|err| ExpandError::Time {
+                pointer: "/camera/focus".to_string(),
+                err,
+            })?),
+            None => None,
+        },
+        aperture: match &cam.aperture {
+            Some(a) => Some(a.resolve(markers, 0.0).map_err(|err| ExpandError::Time {
+                pointer: "/camera/aperture".to_string(),
+                err,
+            })?),
+            None => None,
+        },
         effects,
     })
 }
@@ -387,6 +412,8 @@ impl<'a> ExpandCtx<'a> {
             NodeContent::Text { .. } => "text",
             NodeContent::Image { .. } => "image",
             NodeContent::Video { .. } => "video",
+            NodeContent::Svg { .. } => "svg",
+            NodeContent::Code { .. } => "code",
             NodeContent::Qr { .. } => "qr",
             NodeContent::Gpu { .. } => "gpu",
             NodeContent::Use { .. } | NodeContent::Repeat { .. } => unreachable!(),
@@ -586,6 +613,67 @@ impl<'a> ExpandCtx<'a> {
                 speed: *speed,
                 loop_video: *loop_video,
             },
+            NodeContent::Svg { src, fit } => ResolvedContent::Svg {
+                src: src.clone(),
+                fit: *fit,
+            },
+            NodeContent::Code {
+                code,
+                language,
+                theme,
+                title,
+                window,
+                background,
+                line_numbers,
+                highlight,
+                highlight_at,
+                type_speed,
+                at,
+                caret,
+                font,
+                size,
+                line_height,
+                padding,
+                radius,
+            } => {
+                let res_hl = match highlight_at {
+                    Some(ts) => Some(local.eval_shifted(ts, time_offset).map_err(|err| {
+                        ExpandError::Time {
+                            pointer: format!("{pointer}/highlight_at"),
+                            err,
+                        }
+                    })?),
+                    None => None,
+                };
+                let res_at = match at {
+                    Some(ts) => Some(local.eval_shifted(ts, time_offset).map_err(|err| {
+                        ExpandError::Time {
+                            pointer: format!("{pointer}/at"),
+                            err,
+                        }
+                    })?),
+                    None => None,
+                };
+                ResolvedContent::Code {
+                    code: code.clone(),
+                    language: language.clone(),
+                    theme: theme.clone(),
+                    title: title.clone(),
+                    window: *window,
+                    background: *background,
+                    line_numbers: *line_numbers,
+                    highlight: highlight.clone(),
+                    highlight_at: res_hl,
+                    type_speed: *type_speed,
+                    at: res_at,
+                    caret: *caret,
+                    font: font.clone(),
+                    size: *size,
+                    line_height: *line_height,
+                    padding: *padding,
+                    radius: *radius,
+                }
+            }
             NodeContent::Qr {
                 value,
                 fg,
@@ -621,6 +709,8 @@ impl<'a> ExpandCtx<'a> {
                         transform: None,
                         blend: crate::scene::BlendMode::Normal,
                         mask: None,
+                        depth: None,
+                        hidden: false,
                         effects: Vec::new(),
                         content: ResolvedContent::Rect {
                             fill: Some(crate::scene::FillSpec::Color(bg_color.clone())),
@@ -645,6 +735,8 @@ impl<'a> ExpandCtx<'a> {
                         transform: None,
                         blend: crate::scene::BlendMode::Normal,
                         mask: None,
+                        depth: None,
+                        hidden: false,
                         effects: Vec::new(),
                         content: ResolvedContent::Path {
                             d,
@@ -677,11 +769,12 @@ impl<'a> ExpandCtx<'a> {
                     }
                 }
             }
-            NodeContent::Gpu { op, params } => {
+            NodeContent::Gpu { op, params, inputs } => {
                 self.requires_gpu = true;
                 ResolvedContent::Gpu {
                     op: op.clone(),
                     params: params.clone(),
+                    inputs: inputs.clone(),
                 }
             }
             NodeContent::Use { .. } | NodeContent::Repeat { .. } => unreachable!(),
@@ -697,6 +790,8 @@ impl<'a> ExpandCtx<'a> {
             transform,
             blend: node.blend.unwrap_or_default(),
             mask,
+            depth: node.depth,
+            hidden: node.hidden,
             effects,
             content,
         });
@@ -843,6 +938,101 @@ fn resolve_effect(
             intensity: *intensity,
             radius: *radius,
         }),
+        EffectSpec::FilmLook {
+            halation,
+            grain,
+            grit,
+            aberration,
+            lift,
+            saturation,
+            softness,
+            vignette,
+        } => Ok(ResolvedEffect::FilmLook {
+            halation: *halation,
+            grain: *grain,
+            grit: *grit,
+            aberration: *aberration,
+            lift: *lift,
+            saturation: *saturation,
+            softness: *softness,
+            vignette: vignette.clone(),
+        }),
+        EffectSpec::Adjust {
+            exposure,
+            contrast,
+            saturation,
+            hue,
+            brightness,
+            gamma,
+        } => Ok(ResolvedEffect::Adjust {
+            exposure: resolve_opt_f64(exposure, markers, time_offset, &format!("{pointer}/exposure"))?,
+            contrast: resolve_opt_f64(contrast, markers, time_offset, &format!("{pointer}/contrast"))?,
+            saturation: resolve_opt_f64(saturation, markers, time_offset, &format!("{pointer}/saturation"))?,
+            hue: resolve_opt_f64(hue, markers, time_offset, &format!("{pointer}/hue"))?,
+            brightness: resolve_opt_f64(brightness, markers, time_offset, &format!("{pointer}/brightness"))?,
+            gamma: resolve_opt_f64(gamma, markers, time_offset, &format!("{pointer}/gamma"))?,
+        }),
+        EffectSpec::Lut { src, amount, space } => Ok(ResolvedEffect::Lut {
+            src: src.clone(),
+            amount: *amount,
+            space: space.clone(),
+        }),
+        EffectSpec::Halftone {
+            cell,
+            angle,
+            color,
+            tone,
+        } => Ok(ResolvedEffect::Halftone {
+            cell: *cell,
+            angle: *angle,
+            color: color.clone(),
+            tone: *tone,
+        }),
+        EffectSpec::Engrave {
+            spacing,
+            backdrop,
+            ink,
+            paper,
+        } => Ok(ResolvedEffect::Engrave {
+            spacing: *spacing,
+            backdrop: *backdrop,
+            ink: ink.clone(),
+            paper: paper.clone(),
+        }),
+        EffectSpec::Crt { phosphor } => Ok(ResolvedEffect::Crt {
+            phosphor: *phosphor,
+        }),
+        EffectSpec::Glitch {
+            amount,
+            roll,
+            tracking,
+        } => Ok(ResolvedEffect::Glitch {
+            amount: amount.resolve(markers, time_offset).map_err(|err| {
+                ExpandError::Time {
+                    pointer: format!("{pointer}/amount"),
+                    err,
+                }
+            })?,
+            roll: *roll,
+            tracking: *tracking,
+        }),
+    }
+}
+
+fn resolve_opt_f64(
+    a: &Option<crate::curve::Anim<f64>>,
+    markers: &MarkerTable,
+    time_offset: f64,
+    pointer: &str,
+) -> Result<Option<ResolvedAnim<f64>>, ExpandError> {
+    match a {
+        Some(v) => Ok(Some(v.resolve(markers, time_offset).map_err(|err| {
+            ExpandError::Time {
+                pointer: pointer.to_string(),
+                err,
+            }
+        })?)),
+        None => Ok(None),
     }
 }
 

@@ -44,6 +44,8 @@ pub struct RenderOptions {
     pub crf: Option<u8>,
     pub bitrate: Option<String>,
     pub max_bitrate: Option<String>,
+    pub workers: Option<String>,
+    pub keep_parts: bool,
     pub alpha: bool,
     pub base_dir: PathBuf,
 }

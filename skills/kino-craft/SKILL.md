@@ -49,9 +49,10 @@ A scene is a compact program, not a 600-line node dump:
 - **`markers` for every structural beat:** `"anchor": "@setup + 1.4s"`; never scatter raw timestamps across 20 nodes.
 - **`defs` + `repeat` + `@in`/`@out`:** if you are about to paste a 4th similar node, factor a `def` with keyframes relative to `@in`/`@out` so `stagger` shifts them cleanly.
 - **`scale: [sx, sy]`** with `anchor` for bar growth, wipes, and area-preserving squash (`sx * sy = 1`), instead of animating layout `box` dimensions.
-- **2.5D perspective transforms:** use `transform.rotate_x`, `rotate_y`, `z`, and `perspective` (default `1200`) on any node or `group` — compiled natively to GPU `corner_pin` with animated perspective foreshortening.
-- **Native vector QR codes:** use `{"type": "qr", "value": "{{url}}", "fg": "#0B1219", "bg": "#FFFFFF", "ecc": "M"}` — expands directly to a crisp run-length-merged vector path driven by `vars`, with zero external scripts.
-- **`kino sheet` top-left overlay & MCP previews:** sheet timestamps paint over the top-left corner of each cell — always verify hero legibility with one clean `kino frame --at @anchor`. Via MCP `kino_preview`, pass comma-separated `at: "0s,0.5s,1.0s"` + `cols: 3` for custom beat sheets, `out` to save to disk, and `image: false` to omit base64 payloads when only saving files.
+- **2.5D perspective & real parallax:** use `transform.rotate_x`, `rotate_y`, `z`, and `perspective` (default `1200`) on any node or `group` (`corner_pin`), or assign `depth` (`0` fixed, `<1` far, `1` subject, `>1` near) + `camera.{drift,shake,haze,focus,aperture}` for automatic `scene2d`/`camera2d` parallax and optical rack focus.
+- **Native vector QR, SVG & Code:** use `{"type": "qr", "value": "{{url}}", "fg": "#0B1219", "bg": "#FFFFFF"}`, `{"type": "svg", "src": "logo.svg"}` (never paste 500-line brand SVG paths by hand), and `{"type": "code", "code": "...", "language": "rust"}` for syntax-highlighted typing panels.
+- **Composable GPU graphs:** wire any node into a `type: "gpu"` op via `inputs: { "in0": "<node_id>" }` (or `"$backdrop"`), and mark offscreen texture/3D helper nodes (`mesh`, `light`, `camera`, `render3d`) with `"hidden": true` for `pin3d` callouts or extruded `raymarch` logos.
+- **`kino sheet` top-left overlay & MCP previews:** sheet timestamps paint over the top-left corner of each cell — always verify hero legibility with one clean `kino frame --at @anchor`. Via MCP `kino_preview`, pass comma-separated `at: "0s,0.5s,1.0s"` + `cols: 3` for beat sheets, `loop: true` for PSNR loop seam checks, `out` to save to disk, and `image: false` to omit base64 payloads.
 
 ## Reference Index (Load Only When Needed)
 
