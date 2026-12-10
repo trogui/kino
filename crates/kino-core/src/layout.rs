@@ -347,6 +347,7 @@ fn build_taffy_node(
         | ResolvedContent::Image { .. }
         | ResolvedContent::Video { .. }
         | ResolvedContent::Svg { .. }
+        | ResolvedContent::Lottie { .. }
         | ResolvedContent::Code { .. }
         | ResolvedContent::Captions { .. }
         | ResolvedContent::Gpu { .. } => {

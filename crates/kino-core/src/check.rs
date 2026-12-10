@@ -678,15 +678,21 @@ fn lint_node(
 
     match &node.content {
         ResolvedContent::Path {
+            morph,
+            dash_offset,
             trim_start,
             trim_end,
             ..
         } => {
-            if let Some(a) = trim_start {
-                lint_anim_f64(a, &format!("{}/trim_start", node.pointer), &node.id, out);
-            }
-            if let Some(a) = trim_end {
-                lint_anim_f64(a, &format!("{}/trim_end", node.pointer), &node.id, out);
+            for (name, a) in [
+                ("morph", morph),
+                ("dash_offset", dash_offset),
+                ("trim_start", trim_start),
+                ("trim_end", trim_end),
+            ] {
+                if let Some(a) = a {
+                    lint_anim_f64(a, &format!("{}/{name}", node.pointer), &node.id, out);
+                }
             }
         }
         ResolvedContent::Text {
@@ -695,6 +701,9 @@ fn lint_node(
             color,
             weight,
             tracking,
+            dash_offset,
+            axes,
+            em_draw,
             glyphs,
             reveal,
             path_offset,
@@ -706,6 +715,8 @@ fn lint_node(
             for (name, a) in [
                 ("weight", weight),
                 ("tracking", tracking),
+                ("dash_offset", dash_offset),
+                ("em_draw", em_draw),
                 ("reveal", reveal),
                 ("path_offset", path_offset),
                 ("number", number),
@@ -715,9 +726,15 @@ fn lint_node(
                     lint_anim_f64(a, &format!("{}/{name}", node.pointer), &node.id, out);
                 }
             }
+            for (tag, a) in axes {
+                lint_anim_f64(a, &format!("{}/axes/{tag}", node.pointer), &node.id, out);
+            }
             if let Some(g) = glyphs {
                 if let Some(a) = &g.offset {
                     lint_anim_vec2(a, &format!("{}/glyphs/offset", node.pointer), &node.id, out);
+                }
+                if let Some(a) = &g.scale {
+                    lint_anim_vec2(a, &format!("{}/glyphs/scale", node.pointer), &node.id, out);
                 }
                 if let Some(a) = &g.opacity {
                     lint_anim_f64(a, &format!("{}/glyphs/opacity", node.pointer), &node.id, out);
@@ -863,18 +880,23 @@ fn lint_node(
                 }
             }
         }
-        ResolvedContent::Svg { src, .. } => {
+        ResolvedContent::Svg { src, .. } | ResolvedContent::Lottie { src, .. } => {
+            let label = if matches!(node.content, ResolvedContent::Lottie { .. }) {
+                "lottie"
+            } else {
+                "svg"
+            };
             if let Some(dir) = base_dir {
-                let svg_path = resolve_asset_path(dir, src);
-                if !has_placeholder(src) && !svg_path.is_file() {
+                let asset_path = resolve_asset_path(dir, src);
+                if !has_placeholder(src) && !asset_path.is_file() {
                     out.push(Diagnostic {
                         severity: Severity::Error,
                         code: "missing_asset".to_string(),
-                        message: format!("svg `{}` file not found: `{}`", node.id, svg_path.display()),
+                        message: format!("{label} `{}` file not found: `{}`", node.id, asset_path.display()),
                         json_pointer: format!("{}/src", node.pointer),
                         node_id: Some(node.id.clone()),
                         time: Some(node.time_in),
-                        fix_hint: Some("Check the SVG path relative to the scene file.".to_string()),
+                        fix_hint: Some(format!("Check the {label} path relative to the scene file.")),
                     });
                 }
             }
@@ -1087,6 +1109,44 @@ fn lint_effects_anims(
             ResolvedEffect::Glitch { amount, .. } => {
                 lint_anim_f64(amount, &format!("{eptr}/amount"), node_id, out);
             }
+            ResolvedEffect::StrokeOutline { width, .. } => {
+                lint_anim_f64(width, &format!("{eptr}/width"), node_id, out);
+            }
+            ResolvedEffect::Repeater {
+                dx,
+                dy,
+                rotate,
+                scale,
+                ..
+            } => {
+                lint_anim_f64(dx, &format!("{eptr}/dx"), node_id, out);
+                lint_anim_f64(dy, &format!("{eptr}/dy"), node_id, out);
+                lint_anim_f64(rotate, &format!("{eptr}/rotate"), node_id, out);
+                lint_anim_f64(scale, &format!("{eptr}/scale"), node_id, out);
+            }
+            ResolvedEffect::Invert { amount } => {
+                lint_anim_f64(amount, &format!("{eptr}/amount"), node_id, out);
+            }
+            ResolvedEffect::Threshold { level, .. } => {
+                lint_anim_f64(level, &format!("{eptr}/level"), node_id, out);
+            }
+            ResolvedEffect::Wave {
+                amplitude,
+                wavelength,
+                phase,
+                ..
+            } => {
+                lint_anim_f64(amplitude, &format!("{eptr}/amplitude"), node_id, out);
+                lint_anim_f64(wavelength, &format!("{eptr}/wavelength"), node_id, out);
+                lint_anim_f64(phase, &format!("{eptr}/phase"), node_id, out);
+            }
+            ResolvedEffect::Twirl { angle, .. } => {
+                lint_anim_f64(angle, &format!("{eptr}/angle"), node_id, out);
+            }
+            ResolvedEffect::LensFlare { x, y, .. } => {
+                lint_anim_f64(x, &format!("{eptr}/x"), node_id, out);
+                lint_anim_f64(y, &format!("{eptr}/y"), node_id, out);
+            }
             ResolvedEffect::Adjust {
                 exposure,
                 contrast,
@@ -1163,6 +1223,18 @@ fn lint_audio(
             time: Some(track.time_in),
             fix_hint: Some("Define the key in top-level `vars` or fix the placeholder name.".to_string()),
         });
+    } else if let Some(ref params) = track.sfx_params {
+        if let Err(err) = crate::sfx::validate_sfx_params(params) {
+            out.push(Diagnostic {
+                severity: Severity::Error,
+                code: "unknown_sfx".to_string(),
+                message: format!("audio track `{}` has invalid SFX spec: {err}", track.id),
+                json_pointer: format!("{pointer}/sfx"),
+                node_id: Some(track.id.clone()),
+                time: Some(track.time_in),
+                fix_hint: Some("Use `kino sfx --list` or `kino schema sfx` to see presets, sculpting params, and synth waves.".to_string()),
+            });
+        }
     } else if track.src.starts_with("sfx:") {
         if !crate::sfx::is_valid_sfx(&track.src) {
             out.push(Diagnostic {
@@ -1172,7 +1244,7 @@ fn lint_audio(
                 json_pointer: format!("{pointer}/sfx"),
                 node_id: Some(track.id.clone()),
                 time: Some(track.time_in),
-                fix_hint: Some("Use `kino sfx --list` to see built-in presets (e.g. click, key_tap, whoosh, sub_hit, pop, chime).".to_string()),
+                fix_hint: Some("Use `kino sfx --list` or `kino schema sfx` to see built-in presets.".to_string()),
             });
         }
     } else if let Some(dir) = base_dir {
@@ -1286,20 +1358,29 @@ fn lint_keyframe_windows(node: &ResolvedNode, out: &mut Vec<Diagnostic>) {
             spans.push(("time".to_string(), key_span(a)));
         }
         ResolvedContent::Path {
+            morph,
+            dash_offset,
             trim_start,
             trim_end,
             ..
         } => {
-            if let Some(a) = trim_start {
-                spans.push(("trim_start".to_string(), key_span(a)));
-            }
-            if let Some(a) = trim_end {
-                spans.push(("trim_end".to_string(), key_span(a)));
+            for (name, a) in [
+                ("morph", morph),
+                ("dash_offset", dash_offset),
+                ("trim_start", trim_start),
+                ("trim_end", trim_end),
+            ] {
+                if let Some(a) = a {
+                    spans.push((name.to_string(), key_span(a)));
+                }
             }
         }
         ResolvedContent::Text {
             weight,
             tracking,
+            dash_offset,
+            axes,
+            em_draw,
             glyphs,
             reveal,
             path_offset,
@@ -1310,6 +1391,8 @@ fn lint_keyframe_windows(node: &ResolvedNode, out: &mut Vec<Diagnostic>) {
             for (name, a) in [
                 ("weight", weight),
                 ("tracking", tracking),
+                ("dash_offset", dash_offset),
+                ("em_draw", em_draw),
                 ("reveal", reveal),
                 ("path_offset", path_offset),
                 ("number", number),
@@ -1319,9 +1402,15 @@ fn lint_keyframe_windows(node: &ResolvedNode, out: &mut Vec<Diagnostic>) {
                     spans.push((name.to_string(), key_span(a)));
                 }
             }
+            for (tag, a) in axes {
+                spans.push((format!("axes/{tag}"), key_span(a)));
+            }
             if let Some(g) = glyphs {
                 if let Some(a) = &g.offset {
                     spans.push(("glyphs/offset".to_string(), key_span(a)));
+                }
+                if let Some(a) = &g.scale {
+                    spans.push(("glyphs/scale".to_string(), key_span(a)));
                 }
                 if let Some(a) = &g.opacity {
                     spans.push(("glyphs/opacity".to_string(), key_span(a)));
@@ -1393,22 +1482,38 @@ fn lint_placeholders(node: &ResolvedNode, out: &mut Vec<Diagnostic>) {
             }
         }
         ResolvedContent::Path {
-            d, fill, stroke, ..
+            d,
+            to,
+            fill,
+            stroke,
+            texture_color,
+            ..
         } => {
             fields.push(("d", d));
+            if let Some(t) = to {
+                fields.push(("to", t));
+            }
             if let Some(f) = fill {
-                fields.push(("fill", f));
+                for c in fill_strings(f) {
+                    fields.push(("fill", c));
+                }
             }
             if let Some(c) = stroke_of(stroke) {
                 owned.push(("stroke", c));
+            }
+            if let Some(tc) = texture_color {
+                fields.push(("texture_color", tc));
             }
         }
         ResolvedContent::Text {
             text,
             font,
             color,
+            stroke,
             em_color,
             em_font,
+            em_highlight,
+            em_underline_color,
             on_path,
             prefix,
             suffix,
@@ -1416,10 +1521,15 @@ fn lint_placeholders(node: &ResolvedNode, out: &mut Vec<Diagnostic>) {
         } => {
             fields.push(("text", text));
             fields.push(("color", color));
+            if let Some(c) = stroke_of(stroke) {
+                owned.push(("stroke", c));
+            }
             for (name, v) in [
                 ("font", font),
                 ("em_color", em_color),
                 ("em_font", em_font),
+                ("em_highlight", em_highlight),
+                ("em_underline_color", em_underline_color),
                 ("on_path", on_path),
                 ("prefix", prefix),
                 ("suffix", suffix),
@@ -1431,7 +1541,8 @@ fn lint_placeholders(node: &ResolvedNode, out: &mut Vec<Diagnostic>) {
         }
         ResolvedContent::Image { src, .. }
         | ResolvedContent::Video { src, .. }
-        | ResolvedContent::Svg { src, .. } => {
+        | ResolvedContent::Svg { src, .. }
+        | ResolvedContent::Lottie { src, .. } => {
             fields.push(("src", src));
         }
         ResolvedContent::Code {
@@ -1502,6 +1613,15 @@ fn lint_placeholders(node: &ResolvedNode, out: &mut Vec<Diagnostic>) {
                     fields.push(("effects", c));
                 }
             }
+            ResolvedEffect::StrokeOutline { color, .. } => fields.push(("effects", color)),
+            ResolvedEffect::Tint { dark, light } => {
+                fields.push(("effects", dark));
+                fields.push(("effects", light));
+            }
+            ResolvedEffect::ChromaKey { color, .. } => fields.push(("effects", color)),
+            ResolvedEffect::DotMatrix { color: Some(c), .. }
+            | ResolvedEffect::LightLeak { color: Some(c), .. }
+            | ResolvedEffect::LensFlare { color: Some(c), .. } => fields.push(("effects", c)),
             _ => {}
         }
     }

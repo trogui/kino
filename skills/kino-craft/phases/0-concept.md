@@ -8,9 +8,9 @@ Never jump from a user brief to a lens or to JSON. The subject's physical world 
 2. **Extract the TENSION (`before -> after`):** Identify the single perceptual or emotional shift the viewer must feel (not a list of features).
    - Weak: *"Explain our fast database with 3 metrics."*
    - Strong: *"Bottlenecked waiting -> instantaneous arrival."*
-3. **Mine the subject's world (10 concrete anchors):** List 10 nouns, verbs, materials, tools, textures, or sounds native to the **subject itself**, never to the generic software/marketing category.
-   - For a bakery tool: *ferment, crust, flour dust, oven window, score blade, steam* — not *app, dashboard, sparkles, rocket*.
-   - For a space probe: *parabolic dish, telemetry carrier, inverse-square decay, copper foil, gold record groove* — not *neon grid, sci-fi HUD*.
+3. **Mine the subject's world (10 concrete anchors, including acoustics):** List 10 nouns, verbs, materials, tools, textures, **and physical sounds** native to the **subject itself**, never to the generic software/marketing category. Ask explicitly: *"What does this subject actually sound like — what collides, slides, resonates, cracks, or hums in its world?"*
+   - For a bakery tool: *ferment, crust, flour dust, oven window, score blade, steam; sounds: crust crackle, wooden peel thud, oven hum, knife slice, steam hiss* — not *app, dashboard, sparkles, rocket, generic riser + boom + chime*.
+   - For a space probe: *parabolic dish, telemetry carrier, inverse-square decay, copper foil, gold record groove; sounds: relay click, radio static burst, carrier ping, vacuum air bed* — not *neon grid, sci-fi HUD*.
 4. **Verbalized Sampling (5 candidates + estimated typicality):** Propose 5 distinct visual ideas and estimate the probability (`0.0–1.0`) that a typical AI agent would propose each one for this brief.
 5. **Kill the mode:**
    - Delete the **top 2 highest-probability** ideas immediately.

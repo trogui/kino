@@ -218,6 +218,7 @@ fn collect_inspected<'a>(
         ResolvedContent::Image { .. } => ("image", None),
         ResolvedContent::Video { .. } => ("video", None),
         ResolvedContent::Svg { .. } => ("svg", None),
+        ResolvedContent::Lottie { .. } => ("lottie", None),
         ResolvedContent::Code { .. } => ("code", None),
         ResolvedContent::Captions { .. } => ("captions", None),
         ResolvedContent::Gpu { .. } => ("gpu", None),

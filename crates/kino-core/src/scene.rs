@@ -1,4 +1,5 @@
 use crate::curve::{Anim, Ease, ResolvedAnim};
+use crate::sfx::{SfxParams, SfxSpec, SynthSpec};
 use crate::time::TimeSpec;
 use crate::validate::{index_json_lines, validate_scene_value, SceneParseError, UnknownField};
 use anyhow::Context;
@@ -30,6 +31,8 @@ pub struct TreatmentMeta {
     pub brief: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lens: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
 }
@@ -143,7 +146,11 @@ pub struct ShotTransition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sfx: Option<String>,
+    pub sfx: Option<SfxSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sfx_volume: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sfx_offset: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -527,7 +534,7 @@ pub struct PointerClick {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sfx: Option<String>,
+    pub sfx: Option<SfxSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -585,11 +592,13 @@ pub struct AudioTrack {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub src: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sfx: Option<String>,
+    pub sfx: Option<SfxSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bus: Option<String>,
     #[serde(rename = "in", default, skip_serializing_if = "Option::is_none")]
     pub time_in: Option<TimeSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_at: Option<TimeSpec>,
     #[serde(rename = "out", default, skip_serializing_if = "Option::is_none")]
     pub time_out: Option<TimeSpec>,
     #[serde(default)]
@@ -604,6 +613,44 @@ pub struct AudioTrack {
     pub fade_out: f64,
     #[serde(default = "default_rate")]
     pub rate: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chord: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strum: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freq: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brightness: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damping: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pan: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pan_to: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive: Option<f64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reverse: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vary: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bpm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synth: Option<SynthSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<SfxParams>,
 }
 
 fn default_rate() -> f64 {
@@ -628,6 +675,10 @@ pub struct GradientSpec {
     pub center: Option<[f64; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radius: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -815,10 +866,19 @@ pub enum BlendMode {
     Overlay,
     Darken,
     Lighten,
+    ColorDodge,
+    ColorBurn,
     HardLight,
     SoftLight,
     Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
     Add,
+    Subtract,
+    Divide,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -951,6 +1011,165 @@ pub enum EffectSpec {
         #[serde(default = "default_glitch_tracking")]
         tracking: f64,
     },
+    StrokeOutline {
+        #[serde(default = "default_text_color")]
+        color: String,
+        #[serde(default = "default_outline_width")]
+        width: Anim<f64>,
+    },
+    Repeater {
+        #[serde(default = "default_repeater_count")]
+        count: u32,
+        #[serde(default)]
+        dx: Anim<f64>,
+        #[serde(default)]
+        dy: Anim<f64>,
+        #[serde(default)]
+        rotate: Anim<f64>,
+        #[serde(default = "default_anim_one")]
+        scale: Anim<f64>,
+        #[serde(default)]
+        cx: f64,
+        #[serde(default)]
+        cy: f64,
+        #[serde(default = "default_one")]
+        fade: f64,
+    },
+    Tint {
+        #[serde(default = "default_shadow_color")]
+        dark: String,
+        #[serde(default = "default_text_color")]
+        light: String,
+    },
+    Invert {
+        #[serde(default = "default_anim_one")]
+        amount: Anim<f64>,
+    },
+    Threshold {
+        #[serde(default = "default_threshold_level")]
+        level: Anim<f64>,
+        #[serde(default = "default_threshold_softness")]
+        softness: f64,
+    },
+    Levels {
+        #[serde(default)]
+        in_black: f64,
+        #[serde(default = "default_one")]
+        in_white: f64,
+        #[serde(default = "default_one")]
+        gamma: f64,
+        #[serde(default)]
+        out_black: f64,
+        #[serde(default = "default_one")]
+        out_white: f64,
+    },
+    Wave {
+        #[serde(default = "default_wave_amp")]
+        amplitude: Anim<f64>,
+        #[serde(default = "default_wave_len")]
+        wavelength: Anim<f64>,
+        #[serde(default)]
+        phase: Anim<f64>,
+        #[serde(default)]
+        direction: f64,
+    },
+    Twirl {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<[f64; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f64>,
+        #[serde(default = "default_twirl_angle")]
+        angle: Anim<f64>,
+    },
+    ChromaKey {
+        #[serde(default = "default_chroma_color")]
+        color: String,
+        #[serde(default = "default_chroma_tolerance")]
+        tolerance: f64,
+        #[serde(default = "default_chroma_softness")]
+        softness: f64,
+        #[serde(default = "default_chroma_spill")]
+        spill: f64,
+    },
+    DotMatrix {
+        #[serde(default = "default_dot_cell")]
+        cell: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+    },
+    LightLeak {
+        #[serde(default = "default_leak_intensity")]
+        intensity: f64,
+        #[serde(default = "default_one")]
+        speed: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+    },
+    LensFlare {
+        #[serde(default = "default_flare_x")]
+        x: Anim<f64>,
+        #[serde(default = "default_flare_y")]
+        y: Anim<f64>,
+        #[serde(default = "default_one")]
+        intensity: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+    },
+    Grade {
+        #[serde(default)]
+        look: u32,
+        #[serde(default = "default_one")]
+        amount: f64,
+    },
+}
+
+fn default_anim_one() -> Anim<f64> {
+    Anim::Static(1.0)
+}
+fn default_outline_width() -> Anim<f64> {
+    Anim::Static(4.0)
+}
+fn default_repeater_count() -> u32 {
+    6
+}
+fn default_threshold_level() -> Anim<f64> {
+    Anim::Static(0.5)
+}
+fn default_threshold_softness() -> f64 {
+    0.01
+}
+fn default_wave_amp() -> Anim<f64> {
+    Anim::Static(10.0)
+}
+fn default_wave_len() -> Anim<f64> {
+    Anim::Static(100.0)
+}
+fn default_twirl_angle() -> Anim<f64> {
+    Anim::Static(90.0)
+}
+fn default_chroma_color() -> String {
+    "#00B040".to_string()
+}
+fn default_chroma_tolerance() -> f64 {
+    0.12
+}
+fn default_chroma_softness() -> f64 {
+    0.08
+}
+fn default_chroma_spill() -> f64 {
+    0.8
+}
+fn default_dot_cell() -> f64 {
+    11.0
+}
+fn default_leak_intensity() -> f64 {
+    0.6
+}
+fn default_flare_x() -> Anim<f64> {
+    Anim::Static(1400.0)
+}
+fn default_flare_y() -> Anim<f64> {
+    Anim::Static(300.0)
 }
 
 fn default_one() -> f64 {
@@ -1041,6 +1260,8 @@ pub struct GlyphAnimSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<Anim<[f64; 2]>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<Anim<ScaleValue>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opacity: Option<Anim<f64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation: Option<Anim<f64>>,
@@ -1108,11 +1329,32 @@ pub enum NodeContent {
         stroke: Option<StrokeSpec>,
     },
     Path {
+        #[serde(default)]
         d: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        fill: Option<String>,
+        to: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        morph: Option<Anim<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sides: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inner_radius: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        points: Option<Vec<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<FillSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill_rule: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stroke: Option<StrokeSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dash: Option<Vec<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dash_offset: Option<Anim<f64>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         trim_start: Option<Anim<f64>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1121,6 +1363,22 @@ pub enum NodeContent {
         cap: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         join: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rough: Option<[f64; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        boil: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feather: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture_amount: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture_scale: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture_angle: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture_color: Option<String>,
     },
     Text {
         #[serde(default)]
@@ -1131,8 +1389,16 @@ pub enum NodeContent {
         size: f64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         weight: Option<Anim<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        style: Option<String>,
         #[serde(default = "default_text_color")]
         color: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stroke: Option<StrokeSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dash: Option<Vec<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dash_offset: Option<Anim<f64>>,
         #[serde(default)]
         align: TextAlign,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1140,13 +1406,41 @@ pub enum NodeContent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tracking: Option<Anim<f64>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        features: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        variations: Option<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        axes: BTreeMap<String, Anim<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        markup: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         em_color: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         em_font: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        em_weight: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        em_style: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        em_size: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        em_highlight: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        em_underline: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        em_underline_color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        em_rise: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        em_draw: Option<Anim<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         glyphs: Option<GlyphAnimSpec>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reveal: Option<Anim<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reveal_softness: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reveal_offset: Option<[f64; 2]>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         on_path: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1156,11 +1450,15 @@ pub enum NodeContent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decimals: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        thousands: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         prefix: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         suffix: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scramble: Option<Anim<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scramble_chars: Option<String>,
         #[serde(default)]
         skim: bool,
     },
@@ -1202,9 +1500,17 @@ pub enum NodeContent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         events: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        click_sfx: Option<String>,
+        click_sfx: Option<SfxSpec>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        key_sfx: Option<String>,
+        key_sfx: Option<SfxSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        click_ring_color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        click_ring_radius: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        click_ring_duration: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shadow: Option<bool>,
         #[serde(default = "default_true")]
         constant_screen_size: bool,
     },
@@ -1252,6 +1558,11 @@ pub enum NodeContent {
         src: String,
         #[serde(default)]
         fit: ImageFit,
+    },
+    Lottie {
+        src: String,
+        #[serde(rename = "loop", default = "default_true")]
+        loop_anim: bool,
     },
     Code {
         code: String,
@@ -1343,6 +1654,8 @@ pub enum NodeContent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        title_font: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         chrome: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bar_height: Option<f64>,
@@ -1350,6 +1663,10 @@ pub enum NodeContent {
         bar_color: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title_color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        separator_color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dot_colors: Option<[String; 3]>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         border_color: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1465,6 +1782,8 @@ pub struct ResolvedAudioTrack {
     pub id: String,
     pub src: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sfx_params: Option<SfxParams>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bus: Option<String>,
     pub time_in: f64,
     pub duration: Option<f64>,
@@ -1573,6 +1892,74 @@ pub enum ResolvedEffect {
         roll: f64,
         tracking: f64,
     },
+    StrokeOutline {
+        color: String,
+        width: ResolvedAnim<f64>,
+    },
+    Repeater {
+        count: u32,
+        dx: ResolvedAnim<f64>,
+        dy: ResolvedAnim<f64>,
+        rotate: ResolvedAnim<f64>,
+        scale: ResolvedAnim<f64>,
+        cx: f64,
+        cy: f64,
+        fade: f64,
+    },
+    Tint {
+        dark: String,
+        light: String,
+    },
+    Invert {
+        amount: ResolvedAnim<f64>,
+    },
+    Threshold {
+        level: ResolvedAnim<f64>,
+        softness: f64,
+    },
+    Levels {
+        in_black: f64,
+        in_white: f64,
+        gamma: f64,
+        out_black: f64,
+        out_white: f64,
+    },
+    Wave {
+        amplitude: ResolvedAnim<f64>,
+        wavelength: ResolvedAnim<f64>,
+        phase: ResolvedAnim<f64>,
+        direction: f64,
+    },
+    Twirl {
+        center: Option<[f64; 2]>,
+        radius: Option<f64>,
+        angle: ResolvedAnim<f64>,
+    },
+    ChromaKey {
+        color: String,
+        tolerance: f64,
+        softness: f64,
+        spill: f64,
+    },
+    DotMatrix {
+        cell: f64,
+        color: Option<String>,
+    },
+    LightLeak {
+        intensity: f64,
+        speed: f64,
+        color: Option<String>,
+    },
+    LensFlare {
+        x: ResolvedAnim<f64>,
+        y: ResolvedAnim<f64>,
+        intensity: f64,
+        color: Option<String>,
+    },
+    Grade {
+        look: u32,
+        amount: f64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1580,6 +1967,8 @@ pub struct ResolvedGlyphAnim {
     pub stagger: f64,
     pub order: String,
     pub offset: Option<ResolvedAnim<[f64; 2]>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<ResolvedAnim<[f64; 2]>>,
     pub opacity: Option<ResolvedAnim<f64>>,
     pub rotation: Option<ResolvedAnim<f64>>,
 }
@@ -1635,33 +2024,109 @@ pub enum ResolvedContent {
     },
     Path {
         d: String,
-        fill: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        morph: Option<ResolvedAnim<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sides: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inner_radius: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        points: Option<Vec<f64>>,
+        fill: Option<FillSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill_rule: Option<String>,
         stroke: Option<StrokeSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dash: Option<Vec<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dash_offset: Option<ResolvedAnim<f64>>,
         trim_start: Option<ResolvedAnim<f64>>,
         trim_end: Option<ResolvedAnim<f64>>,
         cap: Option<String>,
         join: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rough: Option<[f64; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        boil: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feather: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture_amount: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture_scale: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture_angle: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture_color: Option<String>,
     },
     Text {
         text: String,
         font: Option<String>,
         size: f64,
         weight: Option<ResolvedAnim<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        style: Option<String>,
         color: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stroke: Option<StrokeSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dash: Option<Vec<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dash_offset: Option<ResolvedAnim<f64>>,
         align: TextAlign,
         line_height: f64,
         tracking: Option<ResolvedAnim<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        features: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        variations: Option<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        axes: BTreeMap<String, ResolvedAnim<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        markup: Option<bool>,
         em_color: Option<String>,
         em_font: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        em_weight: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        em_style: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        em_size: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        em_highlight: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        em_underline: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        em_underline_color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        em_rise: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        em_draw: Option<ResolvedAnim<f64>>,
         glyphs: Option<ResolvedGlyphAnim>,
         reveal: Option<ResolvedAnim<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reveal_softness: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reveal_offset: Option<[f64; 2]>,
         on_path: Option<String>,
         path_offset: Option<ResolvedAnim<f64>>,
         number: Option<ResolvedAnim<f64>>,
         decimals: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thousands: Option<String>,
         prefix: Option<String>,
         suffix: Option<String>,
         scramble: Option<ResolvedAnim<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scramble_chars: Option<String>,
         skim: bool,
     },
     Image {
@@ -1680,6 +2145,10 @@ pub enum ResolvedContent {
     Svg {
         src: String,
         fit: ImageFit,
+    },
+    Lottie {
+        src: String,
+        loop_anim: bool,
     },
     Code {
         code: String,

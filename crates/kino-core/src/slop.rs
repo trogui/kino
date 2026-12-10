@@ -391,6 +391,50 @@ pub fn analyze_slop_with(
         }
     }
 
+    let sfx_tracks: Vec<&crate::scene::ResolvedAudioTrack> = scene
+        .audio
+        .iter()
+        .filter(|a| a.sfx_params.is_some() || a.src.starts_with("sfx:"))
+        .collect();
+    if sfx_tracks.len() >= 3 {
+        let mut presets: HashSet<&str> = HashSet::new();
+        let mut sculpted = false;
+        for tr in &sfx_tracks {
+            if let Some(p) = &tr.sfx_params {
+                if let Some(name) = p.preset.as_deref() {
+                    presets.insert(name);
+                }
+                if p.pitch.is_some()
+                    || p.note.is_some()
+                    || !p.chord.is_empty()
+                    || p.freq.is_some()
+                    || p.material.is_some()
+                    || p.space.is_some()
+                    || p.pan.is_some()
+                    || p.pan_to.is_some()
+                    || p.synth.is_some()
+                    || !p.layers.is_empty()
+                {
+                    sculpted = true;
+                }
+            } else if let Some(name) = tr.src.strip_prefix("sfx:") {
+                presets.insert(name);
+            }
+        }
+        let has_riser = presets.contains("riser");
+        let has_boom = presets.contains("sub_hit") || presets.contains("boom");
+        let has_chime = presets.contains("chime");
+        if has_riser && has_boom && has_chime && !sculpted {
+            push_info(
+                &mut findings,
+                "S3",
+                "Default sound-kit cliché: unvaried `riser` + `sub_hit`/`boom` + `chime` with zero material, pitch, or synth sculpting.",
+                "/audio",
+                "Match the subject's physical material world (wood, glass, paper, metal, water, stone), tune `note`/`chord`/`pitch`, or shape `brightness`/`space`/`pan`.",
+            );
+        }
+    }
+
     let count = findings.len();
     SlopReport { count, findings }
 }

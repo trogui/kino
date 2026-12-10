@@ -41,7 +41,14 @@ pub use scene::{
     ResolvedCues, ResolvedNode, ResolvedScene, ResolvedShot, Scene, SceneMeta, ShotSpec,
     ShotTransition, SparkMeta, TransitionKind, TreatmentMeta,
 };
-pub use sfx::{canonical_sfx_name, is_valid_sfx, materialize_sfx_wav, synthesize_sfx_wav, SFX_PRESETS};
+pub use sfx::{
+    canonical_sfx_name, is_atmosphere_preset, is_valid_material, is_valid_sfx,
+    materialize_sfx_params_wav, materialize_sfx_wav, parse_note_hz, sfx_catalog_by_category,
+    sfx_catalog_info, sfx_params_duration_and_peak, sfx_params_slug, sfx_peak_seconds,
+    sfx_seconds, synthesize_sfx_params_wav, synthesize_sfx_wav, validate_sfx_params,
+    SfxCategoryInfo, SfxParams, SfxPresetInfo, SfxSpec, SynthSpec, SFX_MATERIALS, SFX_PRESETS,
+    SYNTH_FILTERS, SYNTH_WAVES,
+};
 pub use slop::{analyze_slop, SlopReport};
 pub use spark::{
     catalog as spark_catalog, generate_spark, generate_spark_with_options, SparkConstraint,
@@ -575,9 +582,9 @@ mod tests {
     }
 
     #[test]
-    fn spark_v2_has_36_hex_free_constraints_and_respects_budget_and_history() {
+    fn spark_v2_has_42_hex_free_constraints_and_respects_budget_and_history() {
         let cat = spark_catalog();
-        assert_eq!(cat.len(), 36);
+        assert_eq!(cat.len(), 42);
         for c in &cat {
             let combined = format!("{} {}", c.title, c.rule);
             assert!(
@@ -591,7 +598,8 @@ mod tests {
         for c in &cat {
             axes.insert(c.axis.as_str());
         }
-        assert_eq!(axes.len(), 6);
+        assert_eq!(axes.len(), 7);
+        assert!(axes.contains("sound"));
 
         let a = generate_spark_with_options(&SparkOptions {
             seed: 42,
@@ -1546,5 +1554,388 @@ mod tests {
         let s2 = &resolved.shots[1];
         let t2 = s2.nodes.iter().find(|n| n.id == "t2").unwrap();
         assert!((t2.time_out - 3.0).abs() < 1e-6, "got {}", t2.time_out);
+    }
+
+    fn wav_stereo_samples(wav: &[u8]) -> (u16, u32, Vec<f32>, Vec<f32>) {
+        assert!(wav.len() > 44);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        let channels = u16::from_le_bytes([wav[22], wav[23]]);
+        let sample_rate = u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]);
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        let data = &wav[44..];
+        if channels == 2 {
+            for frame in data.chunks_exact(4) {
+                let l = i16::from_le_bytes([frame[0], frame[1]]) as f32 / 32768.0;
+                let r = i16::from_le_bytes([frame[2], frame[3]]) as f32 / 32768.0;
+                left.push(l);
+                right.push(r);
+            }
+        }
+        (channels, sample_rate, left, right)
+    }
+
+    fn rms(samples: &[f32]) -> f32 {
+        if samples.is_empty() {
+            return 0.0;
+        }
+        let sum: f32 = samples.iter().map(|s| s * s).sum();
+        (sum / samples.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn sfx_engine_all_56_presets_are_distinct_stereo_and_sculptable() {
+        let info = sfx_catalog_info();
+        assert_eq!(info.len(), 56);
+        let categories: std::collections::HashSet<&str> =
+            info.iter().map(|i| i.category).collect();
+        assert_eq!(categories.len(), 6);
+
+        for entry in &info {
+            assert!(entry.duration_s > 0.0, "zero duration for {}", entry.name);
+            assert!(
+                entry.peak_s >= 0.0 && entry.peak_s <= entry.duration_s + 1e-3,
+                "invalid peak for {}: {} vs {}",
+                entry.name,
+                entry.peak_s,
+                entry.duration_s
+            );
+            let wav = synthesize_sfx_wav(entry.name).expect(entry.name);
+            let (ch, sr, l, r) = wav_stereo_samples(&wav);
+            assert_eq!(ch, 2, "expected stereo for {}", entry.name);
+            assert_eq!(sr, 48_000);
+            assert!(
+                rms(&l) > 1e-4 || rms(&r) > 1e-4,
+                "silent preset {}",
+                entry.name
+            );
+        }
+
+        let boom = synthesize_sfx_wav("boom").unwrap();
+        let sub_hit = synthesize_sfx_wav("sub_hit").unwrap();
+        assert_ne!(boom, sub_hit);
+
+        let left_wav = synthesize_sfx_params_wav(&SfxParams {
+            preset: Some("wood_tap".to_string()),
+            pan: Some(-1.0),
+            seed: Some(7),
+            ..Default::default()
+        })
+        .unwrap();
+        let (_, _, ll, lr) = wav_stereo_samples(&left_wav);
+        assert!(rms(&ll) > rms(&lr) * 3.0);
+
+        let right_wav = synthesize_sfx_params_wav(&SfxParams {
+            preset: Some("wood_tap".to_string()),
+            pan: Some(1.0),
+            seed: Some(7),
+            ..Default::default()
+        })
+        .unwrap();
+        let (_, _, rl, rr) = wav_stereo_samples(&right_wav);
+        assert!(rms(&rr) > rms(&rl) * 3.0);
+
+        let sweep_wav = synthesize_sfx_params_wav(&SfxParams {
+            preset: Some("whoosh_soft".to_string()),
+            pan: Some(-1.0),
+            pan_to: Some(1.0),
+            duration: Some(0.6),
+            seed: Some(11),
+            ..Default::default()
+        })
+        .unwrap();
+        let (_, _, sl, sr_s) = wav_stereo_samples(&sweep_wav);
+        let mid = sl.len() / 2;
+        assert!(rms(&sl[..mid]) > rms(&sr_s[..mid]));
+        assert!(rms(&sr_s[mid..]) > rms(&sl[mid..]));
+
+        let dry = synthesize_sfx_params_wav(&SfxParams {
+            preset: Some("wood_tap".to_string()),
+            seed: Some(3),
+            ..Default::default()
+        })
+        .unwrap();
+        let wet = synthesize_sfx_params_wav(&SfxParams {
+            preset: Some("wood_tap".to_string()),
+            space: Some(0.75),
+            seed: Some(3),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(wet.len() > dry.len());
+
+        let glass = synthesize_sfx_params_wav(&SfxParams {
+            preset: Some("wood_tap".to_string()),
+            material: Some("glass".to_string()),
+            seed: Some(3),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_ne!(dry, glass);
+
+        let chord_wav = synthesize_sfx_params_wav(&SfxParams {
+            preset: Some("pluck".to_string()),
+            chord: vec!["C4".to_string(), "E4".to_string(), "G4".to_string()],
+            strum: Some(0.05),
+            space: Some(0.3),
+            seed: Some(5),
+            ..Default::default()
+        })
+        .unwrap();
+        let (_, _, cl, cr) = wav_stereo_samples(&chord_wav);
+        assert!(rms(&cl) > 1e-3 && rms(&cr) > 1e-3);
+
+        let fm_wav = synthesize_sfx_params_wav(&SfxParams {
+            synth: Some(SynthSpec {
+                wave: "fm".to_string(),
+                note: Some("D4".to_string()),
+                note_to: Some("A4".to_string()),
+                mod_ratio: Some(2.5),
+                mod_index: Some(4.0),
+                filter: Some("lowpass".to_string()),
+                cutoff: Some(3200.0),
+                cutoff_to: Some(900.0),
+                q: Some(1.6),
+                attack: Some(0.01),
+                decay: Some(0.18),
+                sustain: Some(0.25),
+                release: Some(0.22),
+                duration: Some(0.45),
+                ..Default::default()
+            }),
+            space: Some(0.25),
+            ..Default::default()
+        })
+        .unwrap();
+        let (_, _, fl, fr) = wav_stereo_samples(&fm_wav);
+        assert!(rms(&fl) > 1e-3 && rms(&fr) > 1e-3);
+
+        let layered = synthesize_sfx_params_wav(&SfxParams {
+            layers: vec![
+                SfxParams {
+                    preset: Some("wood_tap".to_string()),
+                    delay: Some(0.0),
+                    pan: Some(-0.2),
+                    ..Default::default()
+                },
+                SfxParams {
+                    preset: Some("sub_hit".to_string()),
+                    delay: Some(0.015),
+                    gain: Some(0.6),
+                    brightness: Some(0.15),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+        let (_, _, lyl, lyr) = wav_stereo_samples(&layered);
+        assert!(rms(&lyl) > 1e-3 && rms(&lyr) > 1e-3);
+    }
+
+    #[test]
+    fn audio_peak_at_atmosphere_auto_duration_auto_vary_and_s3_slop() {
+        let raw = r##"{
+          "canvas": { "width": 1280, "height": 720, "fps": 60, "duration": 5.0 },
+          "markers": { "climax": 2.5 },
+          "nodes": [
+            { "id": "t", "type": "text", "text": "Craft", "size": 72, "box": { "x": 120, "y": 240 } }
+          ],
+          "audio": [
+            { "id": "bed", "sfx": "ocean", "in": 0.4, "out": 4.4, "gain_db": -16, "bus": "sfx" },
+            { "id": "swell", "sfx": "reverse_swell", "peak_at": "@climax", "duration": 1.2, "bus": "sfx" },
+            { "id": "tap1", "sfx": "wood_tap", "in": 0.8, "bus": "sfx" },
+            { "id": "tap2", "sfx": "wood_tap", "in": 1.2, "bus": "sfx" },
+            { "id": "tap_locked1", "sfx": "ceramic_tap", "in": 1.6, "vary": 0.0, "bus": "sfx" },
+            { "id": "tap_locked2", "sfx": "ceramic_tap", "in": 1.9, "vary": 0.0, "bus": "sfx" }
+          ]
+        }"##;
+        let scene = parse_scene(raw).unwrap();
+        let resolved = resolve_scene(&scene).unwrap();
+        let check = check_scene(&scene);
+        assert!(check.ok, "unexpected errors: {:?}", check.diagnostics);
+
+        let bed = resolved.audio.iter().find(|a| a.id == "bed").unwrap();
+        let bed_dur = bed.sfx_params.as_ref().unwrap().duration.unwrap();
+        assert!((bed_dur - 4.0).abs() < 1e-3, "got {bed_dur}");
+
+        let swell = resolved.audio.iter().find(|a| a.id == "swell").unwrap();
+        let (_, peak_s) = sfx_params_duration_and_peak(swell.sfx_params.as_ref().unwrap());
+        assert!(
+            (swell.time_in + peak_s - 2.5).abs() < 0.02,
+            "expected peak at 2.5, got {}",
+            swell.time_in + peak_s
+        );
+
+        let tap1 = resolved.audio.iter().find(|a| a.id == "tap1").unwrap();
+        let tap2 = resolved.audio.iter().find(|a| a.id == "tap2").unwrap();
+        assert_ne!(
+            sfx_params_slug(tap1.sfx_params.as_ref().unwrap()),
+            sfx_params_slug(tap2.sfx_params.as_ref().unwrap())
+        );
+
+        let lock1 = resolved.audio.iter().find(|a| a.id == "tap_locked1").unwrap();
+        let lock2 = resolved.audio.iter().find(|a| a.id == "tap_locked2").unwrap();
+        assert_eq!(
+            sfx_params_slug(lock1.sfx_params.as_ref().unwrap()),
+            sfx_params_slug(lock2.sfx_params.as_ref().unwrap())
+        );
+
+        let clean_slop = analyze_slop(&resolved);
+        assert!(
+            !clean_slop.findings.iter().any(|s| s.code == "S3"),
+            "material foley should not trigger S3: {:?}",
+            clean_slop.findings
+        );
+
+        let cliche_raw = r##"{
+          "canvas": { "width": 1280, "height": 720, "fps": 60, "duration": 4.0 },
+          "nodes": [
+            { "id": "t", "type": "text", "text": "Launch", "size": 72, "box": { "x": 120, "y": 240 } }
+          ],
+          "audio": [
+            { "id": "a1", "sfx": "riser", "in": 0.5, "bus": "sfx" },
+            { "id": "a2", "sfx": "boom", "in": 1.6, "bus": "sfx" },
+            { "id": "a3", "sfx": "chime", "in": 2.4, "bus": "sfx" }
+          ]
+        }"##;
+        let cliche_resolved = resolve_scene(&parse_scene(cliche_raw).unwrap()).unwrap();
+        let cliche_slop = analyze_slop(&cliche_resolved);
+        assert!(
+            cliche_slop.findings.iter().any(|s| s.code == "S3"),
+            "default riser+boom+chime kit must trigger S3"
+        );
+    }
+
+    #[test]
+    fn unlocked_visual_freedom_parses_validates_and_resolves_cleanly() {
+        let raw = r##"{
+          "meta": {
+            "treatment": {
+              "subject": "Studio kinetic craft",
+              "tension": "Static -> alive",
+              "verb": "Star morphs to ribbon",
+              "arc": "2 | 9 | 2",
+              "staging": "clean negative space",
+              "material": "warm paper + ink",
+              "sound": "wood taps over quiet room tone",
+              "risk": "textured morphing star over italic outline type"
+            }
+          },
+          "canvas": { "width": 1280, "height": 720, "fps": 60, "duration": 3.0, "background": "#F4F0E8" },
+          "markers": { "mid": 1.5 },
+          "nodes": [
+            {
+              "id": "star_morph",
+              "type": "path",
+              "kind": "star",
+              "sides": 5,
+              "radius": 110,
+              "inner_radius": 52,
+              "to": "M 0 -100 C 80 -100 100 -40 100 0 C 100 80 40 100 0 100 C -80 100 -100 40 -100 0 C -100 -80 -40 -100 0 -100 Z",
+              "morph": [{ "t": 0.0, "v": 0.0 }, { "t": 1.5, "v": 1.0, "ease": "snappy" }],
+              "fill": {
+                "kind": "linear",
+                "angle": 45,
+                "space": "linear",
+                "steps": 6,
+                "stops": [{ "at": 0.0, "color": "#1F3A52" }, { "at": 1.0, "color": "#C9522B" }]
+              },
+              "stroke": { "color": "#141414", "width": 4 },
+              "dash": [14, 8],
+              "dash_offset": [{ "t": 0.0, "v": 0.0 }, { "t": 2.0, "v": 60.0 }],
+              "rough": [2.0, 12.0],
+              "boil": 6,
+              "texture": "hatch",
+              "texture_amount": 0.4,
+              "texture_scale": 8,
+              "blend": "color_dodge",
+              "box": { "x": 140, "y": 120, "width": 260, "height": 260 },
+              "effects": [
+                { "type": "stroke_outline", "width": 3, "color": "#141414" },
+                { "type": "repeater", "count": 3, "dx": 28, "dy": 10, "fade": 0.8 },
+                { "type": "tint", "dark": "#141414", "light": "#C9522B" },
+                { "type": "levels", "gamma": 1.05 },
+                { "type": "wave", "amplitude": 4, "wavelength": 90 },
+                { "type": "twirl", "angle": 30, "radius": 180 },
+                { "type": "dot_matrix", "cell": 8 },
+                { "type": "light_leak", "intensity": 0.2, "speed": 1.2 },
+                { "type": "lens_flare", "x": 0.3, "y": 0.3, "intensity": 0.2 },
+                { "type": "grade", "look": 1, "amount": 0.5 },
+                { "type": "chroma_key", "color": "#00FF00", "tolerance": 0.2 },
+                { "type": "invert", "amount": 0.0 },
+                { "type": "threshold", "level": 0.5, "softness": 0.1 }
+              ]
+            },
+            {
+              "id": "headline",
+              "type": "text",
+              "text": "Kinetic *Freedom*",
+              "font": "ultrafast:display",
+              "style": "italic",
+              "size": 76,
+              "color": "#141414",
+              "stroke": { "color": "#C9522B", "width": 2.0 },
+              "features": "liga,kern",
+              "axes": { "wght": [{ "t": 0.0, "v": 400.0 }, { "t": 1.5, "v": 800.0 }] },
+              "em_draw": [{ "t": 0.5, "v": 0.0 }, { "t": 1.4, "v": 1.0 }],
+              "em_underline": 4.0,
+              "em_underline_color": "#C9522B",
+              "glyphs": { "scale": 0.7, "offset": [0, 16], "stagger": 0.03 },
+              "blend": "luminosity",
+              "box": { "x": 460, "y": 160, "width": 700, "height": 140 }
+            },
+            {
+              "id": "frame",
+              "type": "window_frame",
+              "chrome": "macos_mono",
+              "title": "studio.kino",
+              "title_font": "ultrafast:mono",
+              "separator_color": "#D4CFC4",
+              "dot_colors": ["#444444", "#777777", "#AAAAAA"],
+              "box": { "x": 460, "y": 330, "width": 520, "height": 300 },
+              "children": [
+                {
+                  "id": "anim_badge",
+                  "type": "lottie",
+                  "src": "assets/badge.json",
+                  "loop": true,
+                  "box": { "x": 20, "y": 20, "width": 120, "height": 120 }
+                }
+              ]
+            },
+            {
+              "id": "cursor",
+              "type": "pointer",
+              "style": "hand",
+              "size": 30,
+              "fill": "#141414",
+              "stroke": "#F4F0E8",
+              "shadow": false,
+              "click_ring_color": "#C9522B",
+              "click_ring_radius": 38,
+              "click_sfx": { "preset": "wood_tap", "pitch": 3.0, "space": 0.2 },
+              "position": [{ "t": 0.0, "v": [520.0, 420.0] }, { "t": 1.0, "v": [640.0, 480.0] }],
+              "clicks": [{ "t": 1.0 }]
+            }
+          ]
+        }"##;
+        let scene = parse_scene(raw).unwrap();
+        assert!(
+            scene.unknown_fields.is_empty(),
+            "unexpected unknown fields: {:?}",
+            scene.unknown_fields
+        );
+        let resolved = resolve_scene(&scene).unwrap();
+        assert_eq!(
+            resolved
+                .meta
+                .as_ref()
+                .and_then(|m| m.treatment.as_ref())
+                .and_then(|t| t.sound.as_deref()),
+            Some("wood taps over quiet room tone")
+        );
+        assert!(resolved.audio.iter().any(|a| a.sfx_params.is_some()));
     }
 }

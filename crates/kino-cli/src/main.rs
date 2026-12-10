@@ -50,8 +50,10 @@ enum Commands {
     Schema {
         topic: Option<String>,
     },
-    #[command(about = "List bundled fonts and advance metrics")]
+    #[command(about = "List bundled fonts (and optional --system installed fonts)")]
     Fonts {
+        #[arg(long)]
+        system: bool,
         #[arg(long)]
         json: bool,
     },
@@ -151,12 +153,46 @@ enum Commands {
     Beats {
         audio: PathBuf,
     },
-    #[command(about = "List or export built-in procedural SFX WAV presets")]
+    #[command(about = "List, sculpt, or synthesize procedural stereo SFX WAVs")]
     Sfx {
         #[arg(long)]
         list: bool,
         #[arg(long)]
         preset: Option<String>,
+        #[arg(long)]
+        spec: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        pitch: Option<f64>,
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long, value_delimiter = ',')]
+        chord: Vec<String>,
+        #[arg(long)]
+        strum: Option<f64>,
+        #[arg(long)]
+        freq: Option<f64>,
+        #[arg(long)]
+        duration: Option<f64>,
+        #[arg(long)]
+        brightness: Option<f64>,
+        #[arg(long)]
+        damping: Option<f64>,
+        #[arg(long)]
+        material: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        pan: Option<f64>,
+        #[arg(long, allow_hyphen_values = true)]
+        pan_to: Option<f64>,
+        #[arg(long)]
+        space: Option<f64>,
+        #[arg(long)]
+        drive: Option<f64>,
+        #[arg(long)]
+        reverse: bool,
+        #[arg(long)]
+        seed: Option<u64>,
+        #[arg(long)]
+        bpm: Option<f64>,
         #[arg(short, long)]
         out: Option<PathBuf>,
         #[arg(long)]
@@ -618,10 +654,25 @@ fn main() -> Result<()> {
             let schema = scene_schema_topic(topic.as_deref())?;
             println!("{}", serde_json::to_string_pretty(&schema)?);
         }
-        Commands::Fonts { json } => {
+        Commands::Fonts { system, json } => {
             let fonts = mcp::font_catalog();
+            let sys_fonts = if system {
+                mcp::discover_system_fonts()
+            } else {
+                Vec::new()
+            };
             if json {
-                println!("{}", serde_json::to_string_pretty(&fonts)?);
+                if system {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "bundled": fonts,
+                            "system": sys_fonts,
+                        }))?
+                    );
+                } else {
+                    println!("{}", serde_json::to_string_pretty(&fonts)?);
+                }
             } else {
                 for f in &fonts {
                     println!(
@@ -629,7 +680,13 @@ fn main() -> Result<()> {
                         f.id, f.family, f.class, f.weights, f.use_for
                     );
                 }
-                println!("\nitalic: wrap words in *stars* (em_style is italic); set em_font for a second face");
+                if system {
+                    println!("\ninstalled system fonts ({}):", sys_fonts.len());
+                    for sf in &sys_fonts {
+                        println!("  {sf}");
+                    }
+                }
+                println!("\ntip: any installed font family name or .ttf/.otf/.ttc path works in `font`; run `kino fonts --system` to list local files");
             }
         }
         Commands::Spark {
@@ -1027,21 +1084,130 @@ fn main() -> Result<()> {
         Commands::Sfx {
             list,
             preset,
+            spec,
+            pitch,
+            note,
+            chord,
+            strum,
+            freq,
+            duration,
+            brightness,
+            damping,
+            material,
+            pan,
+            pan_to,
+            space,
+            drive,
+            reverse,
+            seed,
+            bpm,
             out,
             json,
         } => {
-            if list || preset.is_none() {
+            if list || (preset.is_none() && spec.is_none()) {
+                let info = kino_core::sfx_catalog_info();
                 if json {
-                    println!("{}", serde_json::to_string_pretty(&kino_core::SFX_PRESETS)?);
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "presets": info,
+                            "materials": kino_core::SFX_MATERIALS,
+                            "synth_waves": kino_core::SYNTH_WAVES,
+                        }))?
+                    );
                 } else {
-                    for name in kino_core::SFX_PRESETS {
-                        println!("{name}");
+                    let mut cur_cat = "";
+                    for item in &info {
+                        if item.category != cur_cat {
+                            if !cur_cat.is_empty() {
+                                println!();
+                            }
+                            cur_cat = item.category;
+                            println!("[{cur_cat}]");
+                        }
+                        let tag = if item.pitched {
+                            " [pitched]"
+                        } else if item.atmosphere {
+                            " [bed]"
+                        } else {
+                            ""
+                        };
+                        println!(
+                            "  {:<16} dur={:.3}s  peak={:.3}s{tag}",
+                            item.name, item.duration_s, item.peak_s
+                        );
                     }
+                    println!(
+                        "\nsculpt: --pitch <st> --note <C4> --chord <C4,E4,G4> --duration <s> --brightness <0..1> --damping <0..1> --material <{}> --pan <-1..1> --pan-to <-1..1> --space <0..1> --drive <0..1> --reverse --seed <n>",
+                        kino_core::SFX_MATERIALS.join("|")
+                    );
                 }
-            } else if let Some(p) = preset {
-                let bytes = kino_core::synthesize_sfx_wav(&p)
-                    .ok_or_else(|| anyhow!("unknown SFX preset `{p}`. Run `kino sfx --list`."))?;
-                let target = out.unwrap_or_else(|| PathBuf::from(format!("{p}.wav")));
+            } else {
+                let mut params: kino_core::SfxParams = if let Some(ref raw_spec) = spec {
+                    serde_json::from_str(raw_spec)
+                        .with_context(|| "failed to parse --spec JSON as SfxParams")?
+                } else {
+                    kino_core::SfxParams::default()
+                };
+                if let Some(p) = preset {
+                    params.preset = Some(p);
+                }
+                if pitch.is_some() {
+                    params.pitch = pitch;
+                }
+                if note.is_some() {
+                    params.note = note;
+                }
+                if !chord.is_empty() {
+                    params.chord = chord;
+                }
+                if strum.is_some() {
+                    params.strum = strum;
+                }
+                if freq.is_some() {
+                    params.freq = freq;
+                }
+                if duration.is_some() {
+                    params.duration = duration;
+                }
+                if brightness.is_some() {
+                    params.brightness = brightness;
+                }
+                if damping.is_some() {
+                    params.damping = damping;
+                }
+                if material.is_some() {
+                    params.material = material;
+                }
+                if pan.is_some() {
+                    params.pan = pan;
+                }
+                if pan_to.is_some() {
+                    params.pan_to = pan_to;
+                }
+                if space.is_some() {
+                    params.space = space;
+                }
+                if drive.is_some() {
+                    params.drive = drive;
+                }
+                if reverse {
+                    params.reverse = true;
+                }
+                if seed.is_some() {
+                    params.seed = seed;
+                }
+                if bpm.is_some() {
+                    params.bpm = bpm;
+                }
+                let bytes = kino_core::synthesize_sfx_params_wav(&params)?;
+                let (dur_s, peak_s) = kino_core::sfx_params_duration_and_peak(&params);
+                let label = params
+                    .preset
+                    .clone()
+                    .or_else(|| params.synth.as_ref().map(|s| format!("synth_{}", s.wave)))
+                    .unwrap_or_else(|| "layered".to_string());
+                let target = out.unwrap_or_else(|| PathBuf::from(format!("{label}.wav")));
                 if let Some(parent) = target.parent() {
                     if !parent.as_os_str().is_empty() {
                         std::fs::create_dir_all(parent)?;
@@ -1052,13 +1218,19 @@ fn main() -> Result<()> {
                     println!(
                         "{}",
                         serde_json::to_string_pretty(&serde_json::json!({
-                            "preset": p,
+                            "label": label,
+                            "duration_s": dur_s,
+                            "peak_s": peak_s,
                             "out": target.display().to_string(),
                             "bytes": bytes.len(),
                         }))?
                     );
                 } else {
-                    println!("sfx `{p}` -> {} ({} bytes)", target.display(), bytes.len());
+                    println!(
+                        "sfx `{label}` (dur={dur_s:.3}s, peak={peak_s:.3}s) -> {} ({} bytes)",
+                        target.display(),
+                        bytes.len()
+                    );
                 }
             }
         }

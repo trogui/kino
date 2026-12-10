@@ -144,7 +144,11 @@ impl<'a> Compiler<'a> {
 
         let sfx_dir = std::env::temp_dir().join("kino_sfx");
         for track in &self.scene.audio {
-            let src_path = if track.src.starts_with("sfx:") {
+            let src_path = if let Some(ref params) = track.sfx_params {
+                kino_core::materialize_sfx_params_wav(params, &sfx_dir)
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|_| track.src.clone())
+            } else if track.src.starts_with("sfx:") {
                 kino_core::materialize_sfx_wav(&track.src, &sfx_dir)
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|_| track.src.clone())
@@ -747,32 +751,72 @@ impl<'a> Compiler<'a> {
             }
             ResolvedContent::Path {
                 d,
+                to,
+                morph,
+                kind,
+                sides,
+                radius,
+                inner_radius,
+                points,
                 fill,
+                fill_rule,
                 stroke,
+                dash,
+                dash_offset,
                 trim_start,
                 trim_end,
                 cap,
                 join,
+                rough,
+                boil,
+                feather,
+                texture,
+                texture_amount,
+                texture_scale,
+                texture_angle,
+                texture_color,
             } => {
                 let mut params = Map::new();
-                params.insert("d".to_string(), json!(d));
-                params.insert("position".to_string(), json!([rect.x, rect.y]));
-                match (fill, stroke) {
-                    (Some(f), Some(s)) => {
-                        params.insert("color".to_string(), json!(f));
-                        params.insert("stroke".to_string(), json!(s.width));
-                        params.insert("stroke_color".to_string(), json!(s.color));
+                if !d.is_empty() {
+                    params.insert("d".to_string(), json!(d));
+                }
+                if let Some(t) = to {
+                    params.insert("to".to_string(), json!(t));
+                }
+                if let Some(m) = morph {
+                    params.insert("morph".to_string(), anim_f64_to_uf(m));
+                }
+                if let Some(k) = kind {
+                    params.insert("kind".to_string(), json!(k));
+                    if rect.width > 0.5 && rect.height > 0.5 {
+                        params.insert("center".to_string(), json!(rect.center()));
+                        if radius.is_none() && matches!(k.as_str(), "star" | "polygon" | "circle") {
+                            params.insert("radius".to_string(), json!(rect.width.min(rect.height) * 0.5));
+                        }
                     }
-                    (Some(f), None) => {
-                        params.insert("color".to_string(), json!(f));
-                    }
-                    (None, Some(s)) => {
-                        params.insert("color".to_string(), json!(s.color));
-                        params.insert("stroke".to_string(), json!(s.width));
-                    }
-                    (None, None) => {
-                        params.insert("color".to_string(), json!("#ffffff"));
-                    }
+                } else {
+                    params.insert("position".to_string(), json!([rect.x, rect.y]));
+                }
+                if let Some(s) = sides {
+                    params.insert("sides".to_string(), json!(s));
+                }
+                if let Some(r) = radius {
+                    params.insert("radius".to_string(), json!(r));
+                }
+                if let Some(ir) = inner_radius {
+                    params.insert("inner_radius".to_string(), json!(ir));
+                }
+                if let Some(pts) = points {
+                    params.insert("points".to_string(), json!(pts));
+                }
+                if let Some(fr) = fill_rule {
+                    params.insert("fill_rule".to_string(), json!(fr));
+                }
+                if let Some(da) = dash {
+                    params.insert("dash".to_string(), json!(da));
+                }
+                if let Some(doff) = dash_offset {
+                    params.insert("dash_offset".to_string(), anim_f64_to_uf(doff));
                 }
                 if let Some(ts) = trim_start {
                     params.insert("trim_start".to_string(), anim_f64_to_uf(ts));
@@ -786,29 +830,144 @@ impl<'a> Compiler<'a> {
                 if let Some(j) = join {
                     params.insert("join".to_string(), json!(j));
                 }
-                let id = self.fresh(&node.id);
-                self.insert(id, json!({ "op": "path", "params": Value::Object(params) }))
+                if let Some(r) = rough {
+                    params.insert("rough".to_string(), json!(r));
+                }
+                if let Some(b) = boil {
+                    params.insert("boil".to_string(), json!(b));
+                }
+                if let Some(f) = feather {
+                    params.insert("feather".to_string(), json!(f));
+                }
+                if let Some(tex) = texture {
+                    params.insert("texture".to_string(), json!(tex));
+                }
+                if let Some(ta) = texture_amount {
+                    params.insert("texture_amount".to_string(), json!(ta));
+                }
+                if let Some(ts) = texture_scale {
+                    params.insert("texture_scale".to_string(), json!(ts));
+                }
+                if let Some(tang) = texture_angle {
+                    params.insert("texture_angle".to_string(), json!(tang));
+                }
+                if let Some(tc) = texture_color {
+                    params.insert("texture_color".to_string(), json!(tc));
+                }
+
+                match fill {
+                    Some(FillSpec::Gradient(g)) => {
+                        let grad_rect = if rect.width > 0.5 && rect.height > 0.5 {
+                            rect
+                        } else {
+                            RectBox {
+                                x: 0.0,
+                                y: 0.0,
+                                width: self.scene.canvas.width as f64,
+                                height: self.scene.canvas.height as f64,
+                            }
+                        };
+                        let grad = self.emit_gradient(&format!("{}_grad", node.id), g, grad_rect);
+                        let mut matte_params = params.clone();
+                        matte_params.insert("color".to_string(), json!("#ffffff"));
+                        let matte_id = self.fresh(&format!("{}_matte", node.id));
+                        let matte = self.insert(
+                            matte_id,
+                            json!({ "op": "path", "params": Value::Object(matte_params) }),
+                        );
+                        let mask_id = self.fresh(&format!("{}_fill", node.id));
+                        let mut layer = self.insert(
+                            mask_id,
+                            json!({
+                                "op": "mask",
+                                "inputs": { "source": grad, "matte": matte },
+                                "params": { "mode": "alpha" }
+                            }),
+                        );
+                        if let Some(s) = stroke {
+                            let mut st_params = params;
+                            st_params.insert("color".to_string(), json!(s.color));
+                            st_params.insert("stroke".to_string(), json!(s.width));
+                            let st_id = self.fresh(&format!("{}_stroke", node.id));
+                            let st_node = self.insert(
+                                st_id,
+                                json!({ "op": "path", "params": Value::Object(st_params) }),
+                            );
+                            let over_id = self.fresh(&format!("{}_stroked", node.id));
+                            layer = self.insert(
+                                over_id,
+                                json!({
+                                    "op": "over",
+                                    "inputs": { "fg": st_node, "bg": layer },
+                                    "params": { "space": "srgb" }
+                                }),
+                            );
+                        }
+                        layer
+                    }
+                    Some(FillSpec::Color(f)) => {
+                        if let Some(s) = stroke {
+                            params.insert("color".to_string(), json!(f));
+                            params.insert("stroke".to_string(), json!(s.width));
+                            params.insert("stroke_color".to_string(), json!(s.color));
+                        } else {
+                            params.insert("color".to_string(), json!(f));
+                        }
+                        let id = self.fresh(&node.id);
+                        self.insert(id, json!({ "op": "path", "params": Value::Object(params) }))
+                    }
+                    None => {
+                        if let Some(s) = stroke {
+                            params.insert("color".to_string(), json!(s.color));
+                            params.insert("stroke".to_string(), json!(s.width));
+                        } else {
+                            params.insert("color".to_string(), json!("#ffffff"));
+                        }
+                        let id = self.fresh(&node.id);
+                        self.insert(id, json!({ "op": "path", "params": Value::Object(params) }))
+                    }
+                }
             }
             ResolvedContent::Text {
                 text,
                 font,
                 size,
                 weight,
+                style,
                 color,
+                stroke,
+                dash,
+                dash_offset,
                 align,
                 line_height,
                 tracking,
+                features,
+                variations,
+                axes,
+                markup,
                 em_color,
                 em_font,
+                em_weight,
+                em_style,
+                em_size,
+                em_highlight,
+                em_underline,
+                em_underline_color,
+                em_rise,
+                em_draw,
                 glyphs,
                 reveal,
+                reveal_softness,
+                reveal_offset,
                 on_path,
                 path_offset,
                 number,
                 decimals,
+                thousands,
                 prefix,
                 suffix,
                 scramble,
+                scramble_chars,
                 skim,
             } => {
                 let mut params = Map::new();
@@ -824,6 +983,9 @@ impl<'a> Compiler<'a> {
                 params.insert("line_height".to_string(), json!(line_height));
                 params.insert("valign".to_string(), json!("top"));
                 params.insert("skim".to_string(), json!(skim));
+                if let Some(st) = style {
+                    params.insert("style".to_string(), json!(st));
+                }
 
                 let (align_str, px) = match align {
                     TextAlign::Left => ("left", rect.x),
@@ -846,17 +1008,56 @@ impl<'a> Compiler<'a> {
                 if let Some(tr) = tracking {
                     params.insert("tracking".to_string(), anim_f64_to_uf(tr));
                 }
+                if let Some(feat) = features {
+                    params.insert("features".to_string(), json!(feat));
+                }
+                if let Some(var) = variations {
+                    params.insert("variations".to_string(), json!(var));
+                }
+                for (tag, anim) in axes {
+                    params.insert(format!("axis_{tag}"), anim_f64_to_uf(anim));
+                }
+                if let Some(m) = markup {
+                    params.insert("markup".to_string(), json!(m));
+                }
                 if let Some(ec) = em_color {
                     params.insert("em_color".to_string(), json!(ec));
                 }
                 if let Some(ef) = em_font {
                     params.insert("em_font".to_string(), json!(ef));
                 }
+                if let Some(ew) = em_weight {
+                    params.insert("em_weight".to_string(), json!(ew));
+                }
+                if let Some(es) = em_style {
+                    params.insert("em_style".to_string(), json!(es));
+                }
+                if let Some(esz) = em_size {
+                    params.insert("em_size".to_string(), json!(esz));
+                }
+                if let Some(eh) = em_highlight {
+                    params.insert("em_highlight".to_string(), json!(eh));
+                }
+                if let Some(eu) = em_underline {
+                    params.insert("em_underline".to_string(), json!(eu));
+                }
+                if let Some(euc) = em_underline_color {
+                    params.insert("em_underline_color".to_string(), json!(euc));
+                }
+                if let Some(er) = em_rise {
+                    params.insert("em_rise".to_string(), json!(er));
+                }
+                if let Some(ed) = em_draw {
+                    params.insert("em_draw".to_string(), anim_f64_to_uf(ed));
+                }
                 if let Some(g) = glyphs {
                     params.insert("stagger".to_string(), json!(g.stagger));
                     params.insert("stagger_order".to_string(), json!(g.order));
                     if let Some(off) = &g.offset {
                         params.insert("glyph_offset".to_string(), anim_vec2_to_uf(off));
+                    }
+                    if let Some(sc) = &g.scale {
+                        params.insert("glyph_scale".to_string(), anim_vec2_to_uf(sc));
                     }
                     if let Some(op) = &g.opacity {
                         params.insert("glyph_opacity".to_string(), anim_f64_to_uf(op));
@@ -869,6 +1070,12 @@ impl<'a> Compiler<'a> {
                     let glyph_count = strip_text_markup(text).chars().count().max(1) as f64;
                     params.insert("reveal".to_string(), anim_reveal_to_uf(rev, glyph_count));
                 }
+                if let Some(rs) = reveal_softness {
+                    params.insert("reveal_softness".to_string(), json!(rs));
+                }
+                if let Some(ro) = reveal_offset {
+                    params.insert("reveal_offset".to_string(), json!(ro));
+                }
                 if let Some(p) = on_path {
                     params.insert("on_path".to_string(), json!(p));
                 }
@@ -880,6 +1087,9 @@ impl<'a> Compiler<'a> {
                     if let Some(dec) = decimals {
                         params.insert("decimals".to_string(), json!(dec));
                     }
+                    if let Some(th) = thousands {
+                        params.insert("thousands".to_string(), json!(th));
+                    }
                     if let Some(pre) = prefix {
                         params.insert("prefix".to_string(), json!(pre));
                     }
@@ -890,9 +1100,49 @@ impl<'a> Compiler<'a> {
                 if let Some(sc) = scramble {
                     params.insert("scramble".to_string(), anim_f64_to_uf(sc));
                 }
+                if let Some(sch) = scramble_chars {
+                    params.insert("scramble_chars".to_string(), json!(sch));
+                }
+                if let Some(da) = dash {
+                    params.insert("dash".to_string(), json!(da));
+                }
+                if let Some(doff) = dash_offset {
+                    params.insert("dash_offset".to_string(), anim_f64_to_uf(doff));
+                }
 
-                let id = self.fresh(&node.id);
-                self.insert(id, json!({ "op": "text", "params": Value::Object(params) }))
+                if let Some(st) = stroke {
+                    let transparent_fill = is_transparent_hex(color);
+                    if transparent_fill {
+                        params.insert("color".to_string(), json!(st.color));
+                        params.insert("stroke".to_string(), json!(st.width));
+                        let id = self.fresh(&node.id);
+                        self.insert(id, json!({ "op": "text", "params": Value::Object(params) }))
+                    } else {
+                        let mut stroke_params = params.clone();
+                        stroke_params.insert("color".to_string(), json!(st.color));
+                        stroke_params.insert("stroke".to_string(), json!(st.width));
+                        let fill_id = self.fresh(&node.id);
+                        let fill_node =
+                            self.insert(fill_id, json!({ "op": "text", "params": Value::Object(params) }));
+                        let st_id = self.fresh(&format!("{}_stroke", node.id));
+                        let st_node = self.insert(
+                            st_id,
+                            json!({ "op": "text", "params": Value::Object(stroke_params) }),
+                        );
+                        let over_id = self.fresh(&format!("{}_stroked", node.id));
+                        self.insert(
+                            over_id,
+                            json!({
+                                "op": "over",
+                                "inputs": { "fg": st_node, "bg": fill_node },
+                                "params": { "space": "srgb" }
+                            }),
+                        )
+                    }
+                } else {
+                    let id = self.fresh(&node.id);
+                    self.insert(id, json!({ "op": "text", "params": Value::Object(params) }))
+                }
             }
             ResolvedContent::Image { src, fit } => {
                 let fit_str = match fit {
@@ -955,6 +1205,17 @@ impl<'a> Compiler<'a> {
                     params.insert("size".to_string(), json!([rect.width, rect.height]));
                 }
                 self.insert(id, json!({ "op": "svg", "params": Value::Object(params) }))
+            }
+            ResolvedContent::Lottie { src, loop_anim } => {
+                let id = self.fresh(&node.id);
+                let mut params = Map::new();
+                params.insert("src".to_string(), json!(src));
+                params.insert("loop".to_string(), json!(loop_anim));
+                params.insert("position".to_string(), json!([rect.x, rect.y]));
+                if rect.width > 0.5 && rect.height > 0.5 {
+                    params.insert("size".to_string(), json!([rect.width, rect.height]));
+                }
+                self.insert(id, json!({ "op": "lottie", "params": Value::Object(params) }))
             }
             ResolvedContent::Code {
                 code,
@@ -1502,6 +1763,257 @@ impl<'a> Compiler<'a> {
                     }),
                 )
             }
+            ResolvedEffect::StrokeOutline { color, width } => {
+                let id = self.fresh(&format!("{prefix}_outline"));
+                self.insert(
+                    id,
+                    json!({
+                        "op": "stroke_outline",
+                        "inputs": { "source": source },
+                        "params": {
+                            "color": color,
+                            "width": anim_f64_to_uf(width),
+                        }
+                    }),
+                )
+            }
+            ResolvedEffect::Repeater {
+                count,
+                dx,
+                dy,
+                rotate,
+                scale,
+                cx,
+                cy,
+                fade,
+            } => {
+                let id = self.fresh(&format!("{prefix}_repeater"));
+                self.insert(
+                    id,
+                    json!({
+                        "op": "repeater",
+                        "inputs": { "source": source },
+                        "params": {
+                            "count": *count as f64,
+                            "dx": anim_f64_to_uf(dx),
+                            "dy": anim_f64_to_uf(dy),
+                            "rotate": anim_f64_to_uf(rotate),
+                            "scale": anim_f64_to_uf(scale),
+                            "cx": cx,
+                            "cy": cy,
+                            "fade": fade,
+                        }
+                    }),
+                )
+            }
+            ResolvedEffect::Tint { dark, light } => {
+                let id = self.fresh(&format!("{prefix}_tint"));
+                self.insert(
+                    id,
+                    json!({
+                        "op": "tint",
+                        "inputs": { "source": source },
+                        "params": { "dark": dark, "light": light }
+                    }),
+                )
+            }
+            ResolvedEffect::Invert { amount } => {
+                let id = self.fresh(&format!("{prefix}_invert"));
+                self.insert(
+                    id,
+                    json!({
+                        "op": "invert",
+                        "inputs": { "source": source },
+                        "params": { "amount": anim_f64_to_uf(amount) }
+                    }),
+                )
+            }
+            ResolvedEffect::Threshold { level, softness } => {
+                let id = self.fresh(&format!("{prefix}_threshold"));
+                self.insert(
+                    id,
+                    json!({
+                        "op": "threshold",
+                        "inputs": { "source": source },
+                        "params": {
+                            "level": anim_f64_to_uf(level),
+                            "softness": softness,
+                        }
+                    }),
+                )
+            }
+            ResolvedEffect::Levels {
+                in_black,
+                in_white,
+                gamma,
+                out_black,
+                out_white,
+            } => {
+                let id = self.fresh(&format!("{prefix}_levels"));
+                self.insert(
+                    id,
+                    json!({
+                        "op": "levels",
+                        "inputs": { "source": source },
+                        "params": {
+                            "in_black": in_black,
+                            "in_white": in_white,
+                            "gamma": gamma,
+                            "out_black": out_black,
+                            "out_white": out_white,
+                        }
+                    }),
+                )
+            }
+            ResolvedEffect::Wave {
+                amplitude,
+                wavelength,
+                phase,
+                direction,
+            } => {
+                let id = self.fresh(&format!("{prefix}_wave"));
+                self.insert(
+                    id,
+                    json!({
+                        "op": "wave",
+                        "inputs": { "source": source },
+                        "params": {
+                            "amplitude": anim_f64_to_uf(amplitude),
+                            "wavelength": anim_f64_to_uf(wavelength),
+                            "phase": anim_f64_to_uf(phase),
+                            "direction": direction,
+                        }
+                    }),
+                )
+            }
+            ResolvedEffect::Twirl {
+                center,
+                radius,
+                angle,
+            } => {
+                let id = self.fresh(&format!("{prefix}_twirl"));
+                let mut params = Map::new();
+                if let Some(c) = center {
+                    params.insert("center".to_string(), json!(c));
+                }
+                if let Some(r) = radius {
+                    params.insert("radius".to_string(), json!(r));
+                }
+                params.insert("angle".to_string(), anim_f64_to_uf(angle));
+                self.insert(
+                    id,
+                    json!({
+                        "op": "twirl",
+                        "inputs": { "source": source },
+                        "params": Value::Object(params),
+                    }),
+                )
+            }
+            ResolvedEffect::ChromaKey {
+                color,
+                tolerance,
+                softness,
+                spill,
+            } => {
+                let id = self.fresh(&format!("{prefix}_chromakey"));
+                let mut params = Map::new();
+                if let Some(rgb) = parse_hex_rgb(color) {
+                    params.insert("r".to_string(), json!(rgb[0]));
+                    params.insert("g".to_string(), json!(rgb[1]));
+                    params.insert("b".to_string(), json!(rgb[2]));
+                }
+                params.insert("tolerance".to_string(), json!(tolerance));
+                params.insert("softness".to_string(), json!(softness));
+                params.insert("spill".to_string(), json!(spill));
+                self.insert(
+                    id,
+                    json!({
+                        "op": "chroma_key",
+                        "inputs": { "source": source },
+                        "params": Value::Object(params),
+                    }),
+                )
+            }
+            ResolvedEffect::DotMatrix { cell, color } => {
+                let id = self.fresh(&format!("{prefix}_dotmatrix"));
+                let mut params = Map::new();
+                params.insert("cell".to_string(), json!(cell));
+                if let Some(rgb) = color.as_deref().and_then(parse_hex_rgb) {
+                    params.insert("r".to_string(), json!(rgb[0]));
+                    params.insert("g".to_string(), json!(rgb[1]));
+                    params.insert("b".to_string(), json!(rgb[2]));
+                }
+                self.insert(
+                    id,
+                    json!({
+                        "op": "dot_matrix",
+                        "inputs": { "source": source },
+                        "params": Value::Object(params),
+                    }),
+                )
+            }
+            ResolvedEffect::LightLeak {
+                intensity,
+                speed,
+                color,
+            } => {
+                let id = self.fresh(&format!("{prefix}_lightleak"));
+                let mut params = Map::new();
+                params.insert("intensity".to_string(), json!(intensity));
+                params.insert("speed".to_string(), json!(speed));
+                if let Some(rgb) = color.as_deref().and_then(parse_hex_rgb) {
+                    params.insert("r".to_string(), json!(rgb[0]));
+                    params.insert("g".to_string(), json!(rgb[1]));
+                    params.insert("b".to_string(), json!(rgb[2]));
+                }
+                self.insert(
+                    id,
+                    json!({
+                        "op": "light_leak",
+                        "inputs": { "source": source },
+                        "params": Value::Object(params),
+                    }),
+                )
+            }
+            ResolvedEffect::LensFlare {
+                x,
+                y,
+                intensity,
+                color,
+            } => {
+                let id = self.fresh(&format!("{prefix}_flare"));
+                let mut params = Map::new();
+                params.insert("x".to_string(), anim_f64_to_uf(x));
+                params.insert("y".to_string(), anim_f64_to_uf(y));
+                params.insert("intensity".to_string(), json!(intensity));
+                if let Some(rgb) = color.as_deref().and_then(parse_hex_rgb) {
+                    params.insert("r".to_string(), json!(rgb[0]));
+                    params.insert("g".to_string(), json!(rgb[1]));
+                    params.insert("b".to_string(), json!(rgb[2]));
+                }
+                self.insert(
+                    id,
+                    json!({
+                        "op": "lens_flare",
+                        "inputs": { "source": source },
+                        "params": Value::Object(params),
+                    }),
+                )
+            }
+            ResolvedEffect::Grade { look, amount } => {
+                let id = self.fresh(&format!("{prefix}_grade"));
+                self.insert(
+                    id,
+                    json!({
+                        "op": "grade",
+                        "inputs": { "source": source },
+                        "params": {
+                            "look": *look as f64,
+                            "amount": amount,
+                        }
+                    }),
+                )
+            }
         }
     }
 
@@ -1696,7 +2208,13 @@ impl<'a> Compiler<'a> {
             GradientKind::Conic => "conic",
         };
         params.insert("kind".to_string(), json!(kind_str));
-        params.insert("space".to_string(), json!("srgb"));
+        params.insert(
+            "space".to_string(),
+            json!(g.space.as_deref().unwrap_or("srgb")),
+        );
+        if let Some(steps) = g.steps {
+            params.insert("steps".to_string(), json!(steps));
+        }
 
         let stops_str = g
             .stops
@@ -1757,18 +2275,7 @@ impl<'a> Compiler<'a> {
                 "params": { "space": "srgb" }
             }),
             other => {
-                let mode = match other {
-                    BlendMode::Normal => "normal",
-                    BlendMode::Multiply => "multiply",
-                    BlendMode::Screen => "screen",
-                    BlendMode::Overlay => "overlay",
-                    BlendMode::Darken => "darken",
-                    BlendMode::Lighten => "lighten",
-                    BlendMode::HardLight => "hard_light",
-                    BlendMode::SoftLight => "soft_light",
-                    BlendMode::Difference => "difference",
-                    BlendMode::Add => "add",
-                };
+                let mode = blend_mode_str(other);
                 json!({
                     "op": "blend",
                     "inputs": { "fg": fg, "bg": bg },
@@ -1814,11 +2321,33 @@ fn blend_mode_str(blend: BlendMode) -> &'static str {
         BlendMode::Overlay => "overlay",
         BlendMode::Darken => "darken",
         BlendMode::Lighten => "lighten",
+        BlendMode::ColorDodge => "color_dodge",
+        BlendMode::ColorBurn => "color_burn",
         BlendMode::HardLight => "hard_light",
         BlendMode::SoftLight => "soft_light",
         BlendMode::Difference => "difference",
+        BlendMode::Exclusion => "exclusion",
+        BlendMode::Hue => "hue",
+        BlendMode::Saturation => "saturation",
+        BlendMode::Color => "color",
+        BlendMode::Luminosity => "luminosity",
         BlendMode::Add => "add",
+        BlendMode::Subtract => "subtract",
+        BlendMode::Divide => "divide",
     }
+}
+
+fn is_transparent_hex(color: &str) -> bool {
+    let trimmed = color.trim();
+    if trimmed.eq_ignore_ascii_case("transparent") || trimmed.eq_ignore_ascii_case("none") {
+        return true;
+    }
+    if let Some(hex) = trimmed.strip_prefix('#') {
+        if hex.len() == 8 && hex[6..8].eq_ignore_ascii_case("00") {
+            return true;
+        }
+    }
+    false
 }
 
 fn expand_slang_srgb_hex(code: &str) -> String {
@@ -2754,5 +3283,136 @@ mod tests {
         let keys = op["params"]["opacity"]["keys"].as_array().unwrap();
         assert!(keys[0].get("ease").is_some());
         assert!(keys.last().unwrap().get("ease").is_none());
+    }
+
+    #[test]
+    fn compiles_sculpted_sfx_and_unlocked_path_text_effects_lottie_blends() {
+        let raw = r##"{
+          "canvas": { "width": 1280, "height": 720, "fps": 60, "duration": 2.5, "background": "#F4F0E8" },
+          "nodes": [
+            {
+              "id": "p",
+              "type": "path",
+              "kind": "polygon",
+              "sides": 6,
+              "radius": 90,
+              "to": "M 0 -90 L 90 90 L -90 90 Z",
+              "morph": [{ "t": 0.0, "v": 0.0 }, { "t": 1.0, "v": 1.0 }],
+              "fill": {
+                "kind": "linear",
+                "space": "linear",
+                "steps": 5,
+                "stops": [{ "at": 0.0, "color": "#112233" }, { "at": 1.0, "color": "#CC4422" }]
+              },
+              "dash": [10, 6],
+              "rough": [2.0, 12.0],
+              "texture": "hatch",
+              "blend": "color_dodge",
+              "box": { "x": 120, "y": 120, "width": 220, "height": 220 },
+              "effects": [
+                { "type": "stroke_outline", "width": 3, "color": "#111111" },
+                { "type": "repeater", "count": 3, "dx": 20 },
+                { "type": "tint", "dark": "#111111", "light": "#CC4422" },
+                { "type": "levels", "gamma": 1.1 },
+                { "type": "wave", "amplitude": 5, "wavelength": 90 },
+                { "type": "twirl", "angle": 30 },
+                { "type": "dot_matrix", "cell": 8 },
+                { "type": "light_leak", "intensity": 0.25 },
+                { "type": "lens_flare", "x": 0.4, "y": 0.4, "intensity": 0.2 },
+                { "type": "grade", "look": 1, "amount": 0.6 },
+                { "type": "chroma_key", "color": "#00FF00" },
+                { "type": "invert", "amount": 0.1 },
+                { "type": "threshold", "level": 0.5 }
+              ]
+            },
+            {
+              "id": "t",
+              "type": "text",
+              "text": "Hello *World*",
+              "font": "ultrafast:display",
+              "style": "italic",
+              "size": 72,
+              "color": "#111111",
+              "stroke": { "color": "#CC4422", "width": 2.0 },
+              "axes": { "wght": [{ "t": 0.0, "v": 400.0 }, { "t": 1.0, "v": 700.0 }] },
+              "em_draw": [{ "t": 0.2, "v": 0.0 }, { "t": 1.0, "v": 1.0 }],
+              "blend": "luminosity",
+              "box": { "x": 400, "y": 160, "width": 600, "height": 120 }
+            },
+            {
+              "id": "l",
+              "type": "lottie",
+              "src": "icon.json",
+              "loop": true,
+              "box": { "x": 420, "y": 360, "width": 140, "height": 140 }
+            }
+          ],
+          "audio": [
+            { "id": "w1", "sfx": "wood_tap", "in": 0.2, "pan": -0.5, "pitch": -2.0, "bus": "sfx" },
+            { "id": "w2", "sfx": "wood_tap", "in": 0.6, "pan": 0.5, "pitch": 4.0, "bus": "sfx" },
+            {
+              "id": "custom",
+              "in": 1.0,
+              "bus": "sfx",
+              "synth": { "wave": "pluck", "note": "A3", "duration": 0.5 }
+            }
+          ]
+        }"##;
+        let resolved = resolve_scene(&parse_scene(raw).unwrap()).unwrap();
+        let uf = compile_to_ultrafast(&resolved);
+        let nodes = uf["nodes"].as_object().unwrap();
+
+        let ops: std::collections::HashSet<&str> = nodes
+            .values()
+            .filter_map(|n| n["op"].as_str())
+            .collect();
+        for expected in [
+            "path",
+            "gradient",
+            "text",
+            "lottie",
+            "blend",
+            "stroke_outline",
+            "repeater",
+            "tint",
+            "levels",
+            "wave",
+            "twirl",
+            "dot_matrix",
+            "light_leak",
+            "lens_flare",
+            "grade",
+            "chroma_key",
+            "invert",
+            "threshold",
+            "audio",
+        ] {
+            assert!(ops.contains(expected), "missing compiled op `{expected}` in {ops:?}");
+        }
+
+        let path_node = nodes.values().find(|n| n["op"] == "path").unwrap();
+        assert_eq!(path_node["params"]["kind"].as_str(), Some("polygon"));
+        assert_eq!(path_node["params"]["texture"].as_str(), Some("hatch"));
+        assert_eq!(path_node["params"]["dash"], json!([10.0, 6.0]));
+        assert!(path_node["params"].get("to").is_some());
+        assert!(path_node["params"].get("morph").is_some());
+
+        let blends: Vec<&str> = nodes
+            .values()
+            .filter(|n| n["op"] == "blend")
+            .filter_map(|n| n["params"]["mode"].as_str())
+            .collect();
+        assert!(blends.contains(&"color_dodge"));
+        assert!(blends.contains(&"luminosity"));
+
+        let audio_srcs: std::collections::HashSet<&str> = nodes
+            .values()
+            .filter(|n| n["op"] == "audio")
+            .filter_map(|n| n["params"]["src"].as_str())
+            .collect();
+        assert_eq!(audio_srcs.len(), 3);
+        for src in audio_srcs {
+            assert!(std::path::Path::new(src).is_file(), "missing wav {src}");
+        }
     }
 }

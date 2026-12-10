@@ -728,7 +728,19 @@ fn node_frame_delta_energy(
     }
 
     match &node.content {
-        ResolvedContent::Path { trim_start, trim_end, .. } => {
+        ResolvedContent::Path {
+            morph,
+            dash_offset,
+            trim_start,
+            trim_end,
+            ..
+        } => {
+            if let Some(a) = morph {
+                e += vis_w * ((a.eval(t1) - a.eval(t0)).abs() / dt) * 1.8;
+            }
+            if let Some(a) = dash_offset {
+                e += vis_w * ((a.eval(t1) - a.eval(t0)).abs() / dt) * 0.015;
+            }
             if let Some(a) = trim_start {
                 e += vis_w * ((a.eval(t1) - a.eval(t0)).abs() / dt) * 1.6;
             }
@@ -738,6 +750,8 @@ fn node_frame_delta_energy(
         }
         ResolvedContent::Text {
             weight,
+            axes,
+            em_draw,
             path_offset,
             number,
             scramble,
@@ -747,6 +761,12 @@ fn node_frame_delta_energy(
         } => {
             if let Some(a) = weight {
                 e += vis_w * ((a.eval(t1) - a.eval(t0)).abs() / dt) * 0.004;
+            }
+            for a in axes.values() {
+                e += vis_w * ((a.eval(t1) - a.eval(t0)).abs() / dt) * 0.006;
+            }
+            if let Some(a) = em_draw {
+                e += vis_w * ((a.eval(t1) - a.eval(t0)).abs() / dt) * 1.4;
             }
             if let Some(a) = path_offset {
                 e += vis_w * ((a.eval(t1) - a.eval(t0)).abs() / dt) * 0.01;
@@ -765,6 +785,11 @@ fn node_frame_delta_energy(
                     let p0 = off.eval(t0);
                     let p1 = off.eval(t1);
                     e += vis_w * ((p1[0] - p0[0]).hypot(p1[1] - p0[1]) / dt) * 0.012;
+                }
+                if let Some(sc) = &g.scale {
+                    let s0 = sc.eval(t0);
+                    let s1 = sc.eval(t1);
+                    e += vis_w * ((s1[0] - s0[0]).hypot(s1[1] - s0[1]) / dt) * 2.0;
                 }
             }
         }
@@ -808,13 +833,13 @@ fn node_surface_rel_luma(node: &ResolvedNode) -> Option<f64> {
     let color = match &node.content {
         ResolvedContent::Rect { fill, .. }
         | ResolvedContent::Ellipse { fill, .. }
-        | ResolvedContent::Group { fill, .. } => match fill {
+        | ResolvedContent::Group { fill, .. }
+        | ResolvedContent::Path { fill, .. } => match fill {
             Some(FillSpec::Color(c)) => Some(c.as_str()),
             Some(FillSpec::Gradient(g)) => g.stops.first().map(|s| s.color.as_str()),
             None => None,
         },
         ResolvedContent::Text { color, .. } => Some(color.as_str()),
-        ResolvedContent::Path { fill, .. } => fill.as_deref(),
         _ => None,
     };
     color.and_then(parse_hex_rgb).map(rel_luminance)
@@ -986,17 +1011,25 @@ fn collect_node_segments(
                 collect_node_segments(c, ease_counts, ease_families, dur_counts, raw_durs, total);
             }
         }
-        ResolvedContent::Path { trim_start, trim_end, .. } => {
-            if let Some(a) = trim_start {
-                collect_f64_segments(a, ease_counts, ease_families, dur_counts, raw_durs, total);
-            }
-            if let Some(a) = trim_end {
-                collect_f64_segments(a, ease_counts, ease_families, dur_counts, raw_durs, total);
+        ResolvedContent::Path {
+            morph,
+            dash_offset,
+            trim_start,
+            trim_end,
+            ..
+        } => {
+            for opt in [morph, dash_offset, trim_start, trim_end] {
+                if let Some(a) = opt {
+                    collect_f64_segments(a, ease_counts, ease_families, dur_counts, raw_durs, total);
+                }
             }
         }
         ResolvedContent::Text {
             weight,
             tracking,
+            dash_offset,
+            axes,
+            em_draw,
             reveal,
             path_offset,
             number,
@@ -1004,7 +1037,16 @@ fn collect_node_segments(
             glyphs,
             ..
         } => {
-            for opt in [weight, tracking, reveal, path_offset, number, scramble] {
+            for opt in [
+                weight,
+                tracking,
+                dash_offset,
+                em_draw,
+                reveal,
+                path_offset,
+                number,
+                scramble,
+            ] {
                 if let Some(a) = opt {
                     collect_f64_segments(
                         a,
@@ -1016,8 +1058,21 @@ fn collect_node_segments(
                     );
                 }
             }
+            for a in axes.values() {
+                collect_f64_segments(a, ease_counts, ease_families, dur_counts, raw_durs, total);
+            }
             if let Some(g) = glyphs {
                 if let Some(a) = &g.offset {
+                    collect_vec2_segments(
+                        a,
+                        ease_counts,
+                        ease_families,
+                        dur_counts,
+                        raw_durs,
+                        total,
+                    );
+                }
+                if let Some(a) = &g.scale {
                     collect_vec2_segments(
                         a,
                         ease_counts,

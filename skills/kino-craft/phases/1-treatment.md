@@ -29,6 +29,8 @@ ARC       <energy 0-9 per beat with holds marked "|", e.g. "1 1 0 | 0 | 9 | 2 1"
 CUT       <at least 2 things from the brief deliberately NOT shown or said>
 MATERIAL  <color/texture/type derivation rule from the subject (NO literal hexes yet),
            typographic voice, max total word count, OKLCH 70/25/5 polarity rule>
+SOUND     <subject-native acoustic world: primary material/foley family, atmosphere bed
+           (or explicit dry silence), harmonic root if tonal, stereo width, and where silence drops>
 SPARK     <drawn IDs from `kino spark` + 1-line interpretation of each>
 RISK      <the ONE bold choice that gives the piece authorship; kino-critic CANNOT remove it>
 ```
@@ -38,6 +40,7 @@ RISK      <the ONE bold choice that gives the piece authorship; kino-critic CANN
 - **`ARC` is a contract:** Peak energy belongs between **60% and 85%** of duration; include at least one stillness hold (`|`, ≥0.8–1.0s) and a pre-peak valley (`0–2`) before the climax hit (`8–9`). End with ≥0.5s settling air.
 - **`CUT` forces restraint:** Good motion design is defined by what it refuses to explain on screen.
 - **`MATERIAL` derives color, never copies defaults:** Name the physical referent and luminance polarity (*"wet slate + bleached limestone + 1 sodium-vapor signal"*), then translate into OKLCH tokens inside `vars` during Phase 2.
+- **`SOUND` derives acoustics from Phase 0:** Ground audio in the subject's physical materials, spaces, or bespoke synthesis (store in `meta.treatment.sound`). Never fall back to unvaried `riser + boom + chime` autopilot (`S3`). If the piece is intentionally silent, state `"silent"` explicitly.
 - **`RISK` must be specific and falsifiable:** *"Bold typography"* is not a risk. *"Headline bleeds 18% off bottom-right at 16:1 scale ratio over 50% empty field"* is a risk.
 - **Persist in scene:** Store this treatment under `meta.treatment` and drawn IDs under `meta.spark` in the scene JSON so `kino inspect --rhythm` and `kino-critic` can verify against it.
 

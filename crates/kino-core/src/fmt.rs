@@ -107,8 +107,47 @@ pub fn scene_schema_topic(topic: Option<&str>) -> Result<Value> {
     }
     if lower == "sfx" {
         return Ok(json!({
-            "presets": crate::sfx::SFX_PRESETS,
-            "usage": "Use `\"sfx\": \"whoosh_fast\"` in audio tracks, shot transitions, or pointer `click_sfx`/`key_sfx`."
+            "categories": crate::sfx::sfx_catalog_by_category(),
+            "presets": crate::sfx::sfx_catalog_info(),
+            "aliases": {
+                "click": "click_soft",
+                "whoosh": "whoosh_soft",
+                "key": "key_tap",
+                "whip": "whoosh_fast",
+                "impact": "sub_hit"
+            },
+            "materials": crate::sfx::SFX_MATERIALS,
+            "sculpt_params": {
+                "pitch": "semitones (-36..36), shifts synthesis frequencies directly",
+                "note": "musical note e.g. 'D4', 'F#3', 'Bb5'",
+                "chord": "array of notes e.g. ['D3','A3','F#4'] with optional 'strum' (seconds)",
+                "freq": "fundamental frequency in Hz",
+                "duration": "length in seconds (0.008..60); atmosphere beds auto-size to out - in",
+                "brightness": "0..1 spectral tilt (0.1 dark/warm, 0.5 neutral, 0.9 crisp/airy)",
+                "damping": "0..1 resonance decay (0.1 long ring, 0.9 dry/dead)",
+                "material": "wood|glass|metal|paper|stone|water|air|tape|digital body resonator",
+                "pan": "stereo position -1 (left) to +1 (right); add 'pan_to' for stereo sweep",
+                "space": "0..1 stereo room/hall reverb",
+                "drive": "0..1 warm saturation/grit",
+                "reverse": "bool, plays synthesized waveform backwards",
+                "seed": "deterministic variation seed",
+                "vary": "0..1 micro-variation; repeated unseeded foley hits auto-vary subtly",
+                "bpm": "tempo for rhythmic beds like pulse_bed",
+                "peak_at": "on AudioTrack: align sound peak_s directly onto a marker (e.g. '@climax')"
+            },
+            "synth": {
+                "waves": crate::sfx::SYNTH_WAVES,
+                "filters": crate::sfx::SYNTH_FILTERS,
+                "fields": ["wave", "freq", "freq_to", "note", "note_to", "mod_ratio", "mod_index", "modes", "filter", "cutoff", "cutoff_to", "q", "attack", "decay", "sustain", "release", "detune", "duration"],
+                "layers": "array of nested SFX/synth specs with optional 'delay' (s) and 'gain'"
+            },
+            "examples": [
+                { "sfx": "wood_tap", "pitch": -3, "brightness": 0.4, "pan": -0.35, "space": 0.2, "in": "@hit" },
+                { "sfx": "reverse_swell", "duration": 0.9, "peak_at": "@climax", "pan": -0.6, "pan_to": 0.6 },
+                { "sfx": "pluck", "chord": ["D3", "A3", "F#4"], "strum": 0.045, "space": 0.35, "in": "@reveal" },
+                { "sfx": "ocean", "in": 0.0, "out": 8.0, "volume": 0.35 },
+                { "synth": { "wave": "fm", "note": "A4", "mod_ratio": 2.756, "mod_index": 3.5, "duration": 0.7 }, "space": 0.3, "in": "@ping" }
+            ]
         }));
     }
 
@@ -135,7 +174,8 @@ pub fn scene_schema_topic(topic: Option<&str>) -> Result<Value> {
             "top_level_fields": top_fields,
             "node_types": node_names,
             "effects": effect_names,
-            "sfx_presets": crate::sfx::SFX_PRESETS,
+            "sfx_categories": crate::sfx::sfx_catalog_by_category(),
+            "sfx_note": "Run `kino schema sfx` for durations, peak times, sculpting params (pitch/note/chord/duration/brightness/material/pan/space/peak_at), and bespoke `synth`/`layers`.",
         }));
     }
 
@@ -188,6 +228,9 @@ pub fn scene_schema_topic(topic: Option<&str>) -> Result<Value> {
             defs,
             &[
                 "AudioTrack",
+                "SfxSpec",
+                "SfxParams",
+                "SynthSpec",
                 "AudioMixSpec",
                 "AudioBusSpec",
                 "AudioDuckSpec",
@@ -196,8 +239,8 @@ pub fn scene_schema_topic(topic: Option<&str>) -> Result<Value> {
         );
         return Ok(json!({
             "topic": "audio",
-            "notes": "Bus configs sit directly under `mix` by bus name (not `mix.buses`). Example: `\"mix\": { \"loudness\": -14, \"true_peak\": -1.6, \"music\": { \"gain_db\": -2, \"duck\": { \"under\": \"sfx\", \"by\": 3.5, \"attack\": 0.03, \"release\": 0.25 } }, \"sfx\": { \"gain_db\": 0 } }`.",
-            "sfx_presets": crate::sfx::SFX_PRESETS,
+            "notes": "Bus configs sit directly under `mix` by bus name (not `mix.buses`). Use `sfx` (preset string or sculpted object), `synth`, or `layers` on audio tracks, shot transitions, and pointers. Use `peak_at: \"@marker\"` to align swells/risers/whooshes by peak time; atmosphere beds auto-size to `out - in`. Run `kino schema sfx` for full preset catalog with durations and peak times.",
+            "sfx_categories": crate::sfx::sfx_catalog_by_category(),
             "definitions": picked,
         }));
     }
@@ -286,11 +329,23 @@ pub fn scene_schema_topic(topic: Option<&str>) -> Result<Value> {
                 extra.insert(name, def.clone());
             }
         }
-        return Ok(json!({
+        let mut res = json!({
             "topic": format!("node:{node_key}"),
             "schema": variant_schema,
             "definitions": extra,
-        }));
+        });
+        if node_key == "gpu" {
+            res["gpu_ops"] = json!({
+                "generators": ["shader", "feedback", "noise", "checker", "marble", "starfield", "gradient", "solid"],
+                "particles_and_sim": ["particles", "swarm", "fluid", "instances"],
+                "three_d": ["raymarch", "mesh", "light", "camera", "render3d", "pin3d"],
+                "nature": ["sky", "clouds", "stars", "fire", "smoke", "rain", "snowfall", "water"],
+                "illustrated": ["toon", "relight", "light_pool", "cast_shadow", "moon", "milky_way", "aurora", "torch", "embers", "ripples", "splashes", "lightning", "mist", "steam", "rig"],
+                "compositing_and_fx": ["glass_pane", "film_look", "displace", "tile", "color_matrix", "composite", "clip_camera", "lottie", "block"],
+                "tip": "Run `ultrafast ops <op>` for exact ports, parameters, and defaults of any GPU op. Wire inputs by kino node id or `$backdrop`."
+            });
+        }
+        return Ok(res);
     }
 
     Err(anyhow!(

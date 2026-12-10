@@ -72,6 +72,59 @@ pub fn font_catalog() -> Vec<FontInfo> {
     ]
 }
 
+pub fn discover_system_fonts() -> Vec<String> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        dirs.push(PathBuf::from("/System/Library/Fonts"));
+        dirs.push(PathBuf::from("/Library/Fonts"));
+        if let Ok(home) = std::env::var("HOME") {
+            dirs.push(PathBuf::from(home).join("Library/Fonts"));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        dirs.push(PathBuf::from("/usr/share/fonts"));
+        dirs.push(PathBuf::from("/usr/local/share/fonts"));
+        if let Ok(home) = std::env::var("HOME") {
+            dirs.push(PathBuf::from(home).join(".local/share/fonts"));
+            dirs.push(PathBuf::from(home).join(".fonts"));
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        dirs.push(PathBuf::from("C:\\Windows\\Fonts"));
+    }
+    let mut found = std::collections::BTreeSet::new();
+    for dir in dirs {
+        collect_font_files(&dir, 0, &mut found);
+    }
+    found.into_iter().take(120).collect()
+}
+
+fn collect_font_files(dir: &Path, depth: usize, out: &mut std::collections::BTreeSet<String>) {
+    if depth > 3 || out.len() >= 160 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_font_files(&p, depth + 1, out);
+        } else if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+            if matches!(ext.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc") {
+                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                    if !stem.starts_with('.') {
+                        out.insert(format!("{} ({})", stem, p.display()));
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn run_mcp_stdio() -> Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -829,8 +882,20 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                     let rep = run_capture(spec, out)?;
                     json_result(serde_json::to_value(&rep)?, started.elapsed().as_millis() as u64)
                 }
-                "sfx" => text_result(&serde_json::to_string(&kino_core::SFX_PRESETS)?),
-                "fonts" => text_result(&serde_json::to_string(&font_catalog())?),
+                "sfx" => {
+                    let catalog = kino_core::scene_schema_topic(Some("sfx"))?;
+                    text_result(&serde_json::to_string(&catalog)?)
+                }
+                "fonts" => {
+                    if args.get("topic").and_then(Value::as_str) == Some("system") {
+                        text_result(&serde_json::to_string(&json!({
+                            "bundled": font_catalog(),
+                            "system": discover_system_fonts(),
+                        }))?)
+                    } else {
+                        text_result(&serde_json::to_string(&font_catalog())?)
+                    }
+                }
                 "info" => {
                     let data = crate::collect_doctor_data(false);
                     json_result(data.report, started.elapsed().as_millis() as u64)
@@ -892,9 +957,18 @@ mod tests {
     fn sfx_action_lists_presets() {
         let res = call_tool("kino_utils", &json!({ "action": "sfx" })).unwrap();
         let text = res["content"][0]["text"].as_str().unwrap();
-        let presets: Vec<String> = serde_json::from_str(text).unwrap();
-        assert!(presets.contains(&"click".to_string()));
-        assert!(presets.contains(&"whoosh".to_string()));
+        let val: Value = serde_json::from_str(text).unwrap();
+        let presets = val["presets"].as_array().unwrap();
+        let names: Vec<&str> = presets
+            .iter()
+            .filter_map(|p| p["name"].as_str())
+            .collect();
+        assert!(names.contains(&"click_soft"));
+        assert!(names.contains(&"whoosh_soft"));
+        assert!(names.contains(&"wood_tap"));
+        assert!(names.contains(&"ocean"));
+        assert!(val["sculpt_params"]["pitch"].is_string());
+        assert!(val["synth"]["waves"].is_array());
     }
 
     #[test]

@@ -5,9 +5,13 @@ use crate::scene::{
     ResolvedGlyphAnim, ResolvedMask, ResolvedNode, ResolvedScene, ResolvedShot, ResolvedTransform,
     Scene, TargetRect, TextAlign, TransformSpec,
 };
+use crate::sfx::{
+    canonical_sfx_name, is_atmosphere_preset, sfx_params_duration_and_peak, validate_sfx_params,
+    SfxParams, SfxSpec,
+};
 use crate::time::{MarkerTable, TimeError, TimeSpec};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use thiserror::Error;
 
 #[derive(Debug, Error, Clone, PartialEq)]
@@ -50,6 +54,7 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
     };
 
     let mut audio = Vec::with_capacity(scene.audio.len());
+    let mut sfx_counts: HashMap<String, u64> = HashMap::new();
     for (idx, tr) in scene.audio.iter().enumerate() {
         audio.push(resolve_audio(
             tr,
@@ -58,6 +63,7 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
             0.0,
             scene.canvas.duration,
             &format!("/audio/{idx}"),
+            &mut sfx_counts,
         )?);
     }
 
@@ -141,28 +147,35 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
                     shot_start,
                     shot_dur,
                     &format!("{sptr}/audio/{aidx}"),
+                    &mut sfx_counts,
                 )?);
             }
 
             if let Some(tr) = &shot.transition {
-                if let Some(sfx_name) = &tr.sfx {
-                    let canonical = crate::sfx::canonical_sfx_name(sfx_name).ok_or_else(|| {
-                        ExpandError::TemplateError {
-                            pointer: format!("{sptr}/transition/sfx"),
-                            message: format!(
-                                "unknown transition sfx `{sfx_name}`; valid presets: {}",
-                                crate::sfx::SFX_PRESETS.join(", ")
-                            ),
+                if let Some(sfx_spec) = &tr.sfx {
+                    let (src_label, params) = resolve_sfx_spec(
+                        sfx_spec,
+                        &format!("{sptr}/transition/sfx"),
+                        &mut sfx_counts,
+                        None,
+                    )?;
+                    let (_, peak_s) = sfx_params_duration_and_peak(&params);
+                    let offset = tr.sfx_offset.unwrap_or_else(|| {
+                        if peak_s > 0.04 {
+                            -peak_s
+                        } else {
+                            -0.04
                         }
-                    })?;
+                    });
                     audio.push(ResolvedAudioTrack {
                         id: format!("shot_{sidx}_transition_sfx"),
-                        src: format!("sfx:{canonical}"),
+                        src: src_label,
+                        sfx_params: Some(params),
                         bus: Some("sfx".to_string()),
-                        time_in: (shot_start - 0.04).max(0.0),
+                        time_in: (shot_start + offset).max(0.0),
                         duration: None,
                         trim_in: 0.0,
-                        volume: ResolvedAnim::Static(0.85),
+                        volume: ResolvedAnim::Static(tr.sfx_volume.unwrap_or(0.85)),
                         gain_db: None,
                         fade_in: 0.0,
                         fade_out: 0.0,
@@ -1016,6 +1029,71 @@ fn simulate_follow_camera(
     (pan_anim, zoom_anim)
 }
 
+fn resolve_sfx_spec(
+    spec: &SfxSpec,
+    ptr: &str,
+    sfx_counts: &mut HashMap<String, u64>,
+    auto_vary_default: Option<(u64, f64)>,
+) -> Result<(String, SfxParams), ExpandError> {
+    let mut params = spec.to_params();
+    finalize_sfx_params(&mut params, ptr, sfx_counts, auto_vary_default)
+}
+
+fn finalize_sfx_params(
+    params: &mut SfxParams,
+    ptr: &str,
+    sfx_counts: &mut HashMap<String, u64>,
+    auto_vary_default: Option<(u64, f64)>,
+) -> Result<(String, SfxParams), ExpandError> {
+    if let Some(ref raw) = params.preset.clone() {
+        let canonical = canonical_sfx_name(raw).ok_or_else(|| ExpandError::TemplateError {
+            pointer: ptr.to_string(),
+            message: format!(
+                "unknown sfx preset `{raw}`; run `kino sfx --list` or `kino schema sfx`"
+            ),
+        })?;
+        params.preset = Some(canonical.to_string());
+    }
+    validate_sfx_params(params).map_err(|e| ExpandError::TemplateError {
+        pointer: ptr.to_string(),
+        message: e.to_string(),
+    })?;
+
+    let src_label = if let Some(ref p) = params.preset {
+        format!("sfx:{p}")
+    } else if let Some(ref syn) = params.synth {
+        format!("sfx:synth:{}", syn.wave.to_ascii_lowercase())
+    } else {
+        "sfx:layered".to_string()
+    };
+
+    let is_pitched = params.note.is_some() || !params.chord.is_empty() || params.freq.is_some();
+    let is_atmo = params
+        .preset
+        .as_deref()
+        .map(is_atmosphere_preset)
+        .unwrap_or(false);
+
+    if let Some((hit_idx, vary_amt)) = auto_vary_default {
+        if params.seed.is_none() {
+            params.seed = Some(0x5A17_0001_u64.wrapping_add((hit_idx + 1).wrapping_mul(0x9E37_79B9)));
+        }
+        if params.vary.is_none() && !is_pitched && !is_atmo {
+            params.vary = Some(vary_amt);
+        }
+    } else {
+        let count = sfx_counts.entry(src_label.clone()).or_insert(0);
+        let occ = *count;
+        *count += 1;
+        if occ > 0 && params.seed.is_none() && params.vary.is_none() && !is_pitched && !is_atmo {
+            params.seed = Some(0x5A17_0001_u64.wrapping_add((occ + 1).wrapping_mul(0x9E37_79B9)));
+            params.vary = Some(0.18);
+        }
+    }
+
+    Ok((src_label, params.clone()))
+}
+
 fn resolve_audio(
     tr: &AudioTrack,
     idx: usize,
@@ -1023,8 +1101,90 @@ fn resolve_audio(
     time_base: f64,
     scope_dur: f64,
     ptr: &str,
+    sfx_counts: &mut HashMap<String, u64>,
 ) -> Result<ResolvedAudioTrack, ExpandError> {
-    let time_in = match &tr.time_in {
+    let is_procedural = tr.sfx.is_some() || tr.synth.is_some() || !tr.layers.is_empty();
+
+    let mut params_opt: Option<SfxParams> = if is_procedural {
+        let mut p = tr
+            .sfx
+            .as_ref()
+            .map(SfxSpec::to_params)
+            .unwrap_or_default();
+        if tr.pitch.is_some() {
+            p.pitch = tr.pitch;
+        }
+        if tr.note.is_some() {
+            p.note = tr.note.clone();
+        }
+        if !tr.chord.is_empty() {
+            p.chord = tr.chord.clone();
+        }
+        if tr.strum.is_some() {
+            p.strum = tr.strum;
+        }
+        if tr.freq.is_some() {
+            p.freq = tr.freq;
+        }
+        if tr.duration.is_some() {
+            p.duration = tr.duration;
+        }
+        if tr.brightness.is_some() {
+            p.brightness = tr.brightness;
+        }
+        if tr.damping.is_some() {
+            p.damping = tr.damping;
+        }
+        if tr.material.is_some() {
+            p.material = tr.material.clone();
+        }
+        if tr.pan.is_some() {
+            p.pan = tr.pan;
+        }
+        if tr.pan_to.is_some() {
+            p.pan_to = tr.pan_to;
+        }
+        if tr.space.is_some() {
+            p.space = tr.space;
+        }
+        if tr.drive.is_some() {
+            p.drive = tr.drive;
+        }
+        if tr.reverse {
+            p.reverse = true;
+        }
+        if tr.seed.is_some() {
+            p.seed = tr.seed;
+        }
+        if tr.vary.is_some() {
+            p.vary = tr.vary;
+        }
+        if tr.bpm.is_some() {
+            p.bpm = tr.bpm;
+        }
+        if tr.synth.is_some() {
+            p.synth = tr.synth.clone();
+        }
+        if !tr.layers.is_empty() {
+            p.layers = tr.layers.clone();
+        }
+        Some(p)
+    } else {
+        None
+    };
+
+    let resolved_out = match &tr.time_out {
+        Some(spec) => Some(
+            time_base
+                + markers.eval(spec).map_err(|err| ExpandError::Time {
+                    pointer: format!("{ptr}/out"),
+                    err,
+                })?,
+        ),
+        None => None,
+    };
+
+    let mut time_in = match &tr.time_in {
         Some(spec) => {
             time_base
                 + markers.eval(spec).map_err(|err| ExpandError::Time {
@@ -1034,31 +1194,42 @@ fn resolve_audio(
         }
         None => time_base,
     };
-    let src = if let Some(sfx_name) = &tr.sfx {
-        let canonical = crate::sfx::canonical_sfx_name(sfx_name).ok_or_else(|| {
-            ExpandError::TemplateError {
-                pointer: format!("{ptr}/sfx"),
-                message: format!(
-                    "unknown sfx preset `{sfx_name}`; valid presets: {}",
-                    crate::sfx::SFX_PRESETS.join(", ")
-                ),
+
+    if let Some(ref mut p) = params_opt {
+        if let Some(t_out) = resolved_out {
+            let is_atmo = p
+                .preset
+                .as_deref()
+                .map(is_atmosphere_preset)
+                .unwrap_or(false);
+            if p.duration.is_none() && is_atmo && t_out > time_in {
+                p.duration = Some((t_out - time_in).clamp(0.1, 60.0));
             }
-        })?;
-        format!("sfx:{canonical}")
-    } else {
-        tr.src.clone().unwrap_or_default()
-    };
-    let duration = match &tr.time_out {
-        Some(spec) => {
-            let t_out = time_base
-                + markers.eval(spec).map_err(|err| ExpandError::Time {
-                    pointer: format!("{ptr}/out"),
-                    err,
-                })?;
-            Some((t_out - time_in).max(0.0))
         }
+    }
+
+    let (src, sfx_params) = if let Some(mut p) = params_opt {
+        let (label, finalized) = finalize_sfx_params(&mut p, &format!("{ptr}/sfx"), sfx_counts, None)?;
+        if tr.time_in.is_none() {
+            if let Some(peak_spec) = &tr.peak_at {
+                let peak_t = time_base
+                    + markers.eval(peak_spec).map_err(|err| ExpandError::Time {
+                        pointer: format!("{ptr}/peak_at"),
+                        err,
+                    })?;
+                let (_, peak_s) = sfx_params_duration_and_peak(&finalized);
+                time_in = (peak_t - peak_s).max(0.0);
+            }
+        }
+        (label, Some(finalized))
+    } else {
+        (tr.src.clone().unwrap_or_default(), None)
+    };
+
+    let duration = match resolved_out {
+        Some(t_out) => Some((t_out - time_in).max(0.0)),
         None => {
-            if tr.sfx.is_some() {
+            if is_procedural {
                 None
             } else {
                 Some(((time_base + scope_dur) - time_in).max(0.0))
@@ -1080,7 +1251,7 @@ fn resolve_audio(
         None => None,
     };
     let bus = tr.bus.clone().or_else(|| {
-        if tr.sfx.is_some() {
+        if is_procedural {
             Some("sfx".to_string())
         } else {
             None
@@ -1089,6 +1260,7 @@ fn resolve_audio(
     Ok(ResolvedAudioTrack {
         id: tr.id.clone().unwrap_or_else(|| format!("audio_{idx}")),
         src,
+        sfx_params,
         bus,
         time_in,
         duration,
@@ -1360,6 +1532,7 @@ impl<'a> ExpandCtx<'a> {
             NodeContent::Spotlight { .. } => "spotlight",
             NodeContent::UiStates { .. } => "ui_states",
             NodeContent::Svg { .. } => "svg",
+            NodeContent::Lottie { .. } => "lottie",
             NodeContent::Code { .. } => "code",
             NodeContent::Qr { .. } => "qr",
             NodeContent::Captions { .. } => "captions",
@@ -1421,131 +1594,205 @@ impl<'a> ExpandCtx<'a> {
             },
             NodeContent::Path {
                 d,
+                to,
+                morph,
+                kind,
+                sides,
+                radius,
+                inner_radius,
+                points,
                 fill,
+                fill_rule,
                 stroke,
+                dash,
+                dash_offset,
                 trim_start,
                 trim_end,
                 cap,
                 join,
+                rough,
+                boil,
+                feather,
+                texture,
+                texture_amount,
+                texture_scale,
+                texture_angle,
+                texture_color,
             } => ResolvedContent::Path {
                 d: d.clone(),
+                to: to.clone(),
+                morph: resolve_opt_f64(morph, local, time_offset, &format!("{pointer}/morph"))?,
+                kind: kind.clone(),
+                sides: *sides,
+                radius: *radius,
+                inner_radius: *inner_radius,
+                points: points.clone(),
                 fill: fill.clone(),
+                fill_rule: fill_rule.clone(),
                 stroke: stroke.clone(),
-                trim_start: match trim_start {
-                    Some(a) => Some(a.resolve(local, time_offset).map_err(|err| {
-                        ExpandError::Time {
-                            pointer: format!("{pointer}/trim_start"),
-                            err,
-                        }
-                    })?),
-                    None => None,
-                },
-                trim_end: match trim_end {
-                    Some(a) => Some(a.resolve(local, time_offset).map_err(|err| {
-                        ExpandError::Time {
-                            pointer: format!("{pointer}/trim_end"),
-                            err,
-                        }
-                    })?),
-                    None => None,
-                },
+                dash: dash.clone(),
+                dash_offset: resolve_opt_f64(
+                    dash_offset,
+                    local,
+                    time_offset,
+                    &format!("{pointer}/dash_offset"),
+                )?,
+                trim_start: resolve_opt_f64(
+                    trim_start,
+                    local,
+                    time_offset,
+                    &format!("{pointer}/trim_start"),
+                )?,
+                trim_end: resolve_opt_f64(
+                    trim_end,
+                    local,
+                    time_offset,
+                    &format!("{pointer}/trim_end"),
+                )?,
                 cap: cap.clone(),
                 join: join.clone(),
+                rough: *rough,
+                boil: *boil,
+                feather: *feather,
+                texture: texture.clone(),
+                texture_amount: *texture_amount,
+                texture_scale: *texture_scale,
+                texture_angle: *texture_angle,
+                texture_color: texture_color.clone(),
             },
             NodeContent::Text {
                 text,
                 font,
                 size,
                 weight,
+                style,
                 color,
+                stroke,
+                dash,
+                dash_offset,
                 align,
                 line_height,
                 tracking,
+                features,
+                variations,
+                axes,
+                markup,
                 em_color,
                 em_font,
+                em_weight,
+                em_style,
+                em_size,
+                em_highlight,
+                em_underline,
+                em_underline_color,
+                em_rise,
+                em_draw,
                 glyphs,
                 reveal,
+                reveal_softness,
+                reveal_offset,
                 on_path,
                 path_offset,
                 number,
                 decimals,
+                thousands,
                 prefix,
                 suffix,
                 scramble,
+                scramble_chars,
                 skim,
-            } => ResolvedContent::Text {
-                text: text.clone(),
-                font: font.clone(),
-                size: *size,
-                weight: match weight {
-                    Some(a) => Some(a.resolve(local, time_offset).map_err(|err| {
-                        ExpandError::Time {
-                            pointer: format!("{pointer}/weight"),
+            } => {
+                let mut resolved_axes = BTreeMap::new();
+                for (tag, anim) in axes {
+                    resolved_axes.insert(
+                        tag.clone(),
+                        anim.resolve(local, time_offset).map_err(|err| ExpandError::Time {
+                            pointer: format!("{pointer}/axes/{tag}"),
                             err,
-                        }
-                    })?),
-                    None => None,
-                },
-                color: color.clone(),
-                align: *align,
-                line_height: line_height.unwrap_or(1.2),
-                tracking: match tracking {
-                    Some(a) => Some(a.resolve(local, time_offset).map_err(|err| {
-                        ExpandError::Time {
-                            pointer: format!("{pointer}/tracking"),
-                            err,
-                        }
-                    })?),
-                    None => None,
-                },
-                em_color: em_color.clone(),
-                em_font: em_font.clone(),
-                glyphs: match glyphs {
-                    Some(g) => Some(resolve_glyphs(g, local, time_offset, pointer)?),
-                    None => None,
-                },
-                reveal: match reveal {
-                    Some(a) => Some(a.resolve(local, time_offset).map_err(|err| {
-                        ExpandError::Time {
-                            pointer: format!("{pointer}/reveal"),
-                            err,
-                        }
-                    })?),
-                    None => None,
-                },
-                on_path: on_path.clone(),
-                path_offset: match path_offset {
-                    Some(a) => Some(a.resolve(local, time_offset).map_err(|err| {
-                        ExpandError::Time {
-                            pointer: format!("{pointer}/path_offset"),
-                            err,
-                        }
-                    })?),
-                    None => None,
-                },
-                number: match number {
-                    Some(a) => Some(a.resolve(local, time_offset).map_err(|err| {
-                        ExpandError::Time {
-                            pointer: format!("{pointer}/number"),
-                            err,
-                        }
-                    })?),
-                    None => None,
-                },
-                decimals: *decimals,
-                prefix: prefix.clone(),
-                suffix: suffix.clone(),
-                scramble: match scramble {
-                    Some(a) => Some(a.resolve(local, time_offset).map_err(|err| {
-                        ExpandError::Time {
-                            pointer: format!("{pointer}/scramble"),
-                            err,
-                        }
-                    })?),
-                    None => None,
-                },
-                skim: *skim,
-            },
+                        })?,
+                    );
+                }
+                ResolvedContent::Text {
+                    text: text.clone(),
+                    font: font.clone(),
+                    size: *size,
+                    weight: resolve_opt_f64(weight, local, time_offset, &format!("{pointer}/weight"))?,
+                    style: style.clone(),
+                    color: color.clone(),
+                    stroke: stroke.clone(),
+                    dash: dash.clone(),
+                    dash_offset: resolve_opt_f64(
+                        dash_offset,
+                        local,
+                        time_offset,
+                        &format!("{pointer}/dash_offset"),
+                    )?,
+                    align: *align,
+                    line_height: line_height.unwrap_or(1.2),
+                    tracking: resolve_opt_f64(
+                        tracking,
+                        local,
+                        time_offset,
+                        &format!("{pointer}/tracking"),
+                    )?,
+                    features: features.clone(),
+                    variations: variations.clone(),
+                    axes: resolved_axes,
+                    markup: *markup,
+                    em_color: em_color.clone(),
+                    em_font: em_font.clone(),
+                    em_weight: *em_weight,
+                    em_style: em_style.clone(),
+                    em_size: *em_size,
+                    em_highlight: em_highlight.clone(),
+                    em_underline: *em_underline,
+                    em_underline_color: em_underline_color.clone(),
+                    em_rise: *em_rise,
+                    em_draw: resolve_opt_f64(
+                        em_draw,
+                        local,
+                        time_offset,
+                        &format!("{pointer}/em_draw"),
+                    )?,
+                    glyphs: match glyphs {
+                        Some(g) => Some(resolve_glyphs(g, local, time_offset, pointer)?),
+                        None => None,
+                    },
+                    reveal: resolve_opt_f64(
+                        reveal,
+                        local,
+                        time_offset,
+                        &format!("{pointer}/reveal"),
+                    )?,
+                    reveal_softness: *reveal_softness,
+                    reveal_offset: *reveal_offset,
+                    on_path: on_path.clone(),
+                    path_offset: resolve_opt_f64(
+                        path_offset,
+                        local,
+                        time_offset,
+                        &format!("{pointer}/path_offset"),
+                    )?,
+                    number: resolve_opt_f64(
+                        number,
+                        local,
+                        time_offset,
+                        &format!("{pointer}/number"),
+                    )?,
+                    decimals: *decimals,
+                    thousands: thousands.clone(),
+                    prefix: prefix.clone(),
+                    suffix: suffix.clone(),
+                    scramble: resolve_opt_f64(
+                        scramble,
+                        local,
+                        time_offset,
+                        &format!("{pointer}/scramble"),
+                    )?,
+                    scramble_chars: scramble_chars.clone(),
+                    skim: *skim,
+                }
+            }
             NodeContent::Image { src, fit } => ResolvedContent::Image {
                 src: src.clone(),
                 fit: *fit,
@@ -1585,6 +1832,10 @@ impl<'a> ExpandCtx<'a> {
                 events,
                 click_sfx,
                 key_sfx,
+                click_ring_color,
+                click_ring_radius,
+                click_ring_duration,
+                shadow,
                 constant_screen_size,
             } => {
                 let clip_events = if let Some(ev_name) = events {
@@ -1660,7 +1911,12 @@ impl<'a> ExpandCtx<'a> {
                     ResolvedAnim::Static([0.0, 0.0])
                 };
 
-                let mut click_times: Vec<(f64, String, f64, f64, Option<String>)> = Vec::new();
+                let default_ring_color = click_ring_color
+                    .clone()
+                    .unwrap_or_else(|| "#2F6FE0".to_string());
+                let default_ring_radius = click_ring_radius.unwrap_or(size * 1.4);
+                let default_ring_dur = click_ring_duration.unwrap_or(0.42);
+                let mut click_times: Vec<(f64, String, f64, f64, Option<SfxSpec>)> = Vec::new();
                 for (ci, cl) in clicks.iter().enumerate() {
                     let ct = local.eval_shifted(&cl.t, time_offset).map_err(|err| {
                         ExpandError::Time {
@@ -1672,9 +1928,9 @@ impl<'a> ExpandCtx<'a> {
                         ct,
                         cl.ring_color
                             .clone()
-                            .unwrap_or_else(|| "#2F6FE0".to_string()),
-                        cl.ring_radius.unwrap_or(size * 1.4),
-                        cl.duration.unwrap_or(0.42),
+                            .unwrap_or_else(|| default_ring_color.clone()),
+                        cl.ring_radius.unwrap_or(default_ring_radius),
+                        cl.duration.unwrap_or(default_ring_dur),
                         cl.sfx.clone().or_else(|| click_sfx.clone()),
                     ));
                 }
@@ -1686,29 +1942,28 @@ impl<'a> ExpandCtx<'a> {
                             }
                             click_times.push((
                                 time_in + (ec.t - event_trim_in) / event_speed,
-                                "#2F6FE0".to_string(),
-                                size * 1.4,
-                                0.42,
+                                default_ring_color.clone(),
+                                default_ring_radius,
+                                default_ring_dur,
                                 click_sfx.clone(),
                             ));
                         }
                     }
                 }
 
+                let mut dummy_counts = HashMap::new();
                 for (ci, &(ct, _, _, _, ref sfx_opt)) in click_times.iter().enumerate() {
-                    if let Some(sfx_name) = sfx_opt {
-                        let canonical = crate::sfx::canonical_sfx_name(sfx_name).ok_or_else(|| {
-                            ExpandError::TemplateError {
-                                pointer: format!("{pointer}/click_sfx"),
-                                message: format!(
-                                    "unknown pointer click_sfx `{sfx_name}`; valid presets: {}",
-                                    crate::sfx::SFX_PRESETS.join(", ")
-                                ),
-                            }
-                        })?;
+                    if let Some(sfx_spec) = sfx_opt {
+                        let (src_label, params) = resolve_sfx_spec(
+                            sfx_spec,
+                            &format!("{pointer}/click_sfx"),
+                            &mut dummy_counts,
+                            Some((ci as u64, 0.16)),
+                        )?;
                         self.extra_audio.push(ResolvedAudioTrack {
                             id: format!("{id}_click_sfx_{ci}"),
-                            src: format!("sfx:{canonical}"),
+                            src: src_label,
+                            sfx_params: Some(params),
                             bus: Some("sfx".to_string()),
                             time_in: (self.audio_time_base + ct - 0.015).max(0.0),
                             duration: None,
@@ -1723,22 +1978,20 @@ impl<'a> ExpandCtx<'a> {
                 }
 
                 if let (Some(ksfx), Some(ev)) = (key_sfx, clip_events) {
-                    let canonical = crate::sfx::canonical_sfx_name(ksfx).ok_or_else(|| {
-                        ExpandError::TemplateError {
-                            pointer: format!("{pointer}/key_sfx"),
-                            message: format!(
-                                "unknown pointer key_sfx `{ksfx}`; valid presets: {}",
-                                crate::sfx::SFX_PRESETS.join(", ")
-                            ),
-                        }
-                    })?;
                     for (ki, ek) in ev.keys.iter().enumerate() {
                         if ek.t < event_trim_in - 1e-4 {
                             continue;
                         }
+                        let (src_label, params) = resolve_sfx_spec(
+                            ksfx,
+                            &format!("{pointer}/key_sfx"),
+                            &mut dummy_counts,
+                            Some((ki as u64 + 100, 0.24)),
+                        )?;
                         self.extra_audio.push(ResolvedAudioTrack {
                             id: format!("{id}_key_sfx_{ki}"),
-                            src: format!("sfx:{canonical}"),
+                            src: src_label,
+                            sfx_params: Some(params),
                             bus: Some("sfx".to_string()),
                             time_in: (self.audio_time_base
                                 + time_in
@@ -1935,91 +2188,172 @@ impl<'a> ExpandCtx<'a> {
                 }
 
                 let s = *size;
-                let cursor_content = if style == "dot" {
-                    ResolvedContent::Ellipse {
-                        fill: Some(crate::scene::FillSpec::Color(fill.clone())),
-                        stroke: Some(crate::scene::StrokeSpec {
-                            color: stroke.clone(),
-                            width: 2.5,
-                        }),
-                    }
-                } else {
+                let style_key = style.trim().to_ascii_lowercase();
+                if style_key != "none" {
                     let k = s / 28.0;
-                    let d = format!(
-                        "M0 0 L0 {:.2} L{:.2} {:.2} L{:.2} {:.2} L{:.2} {:.2} L{:.2} {:.2} L{:.2} {:.2} Z",
-                        24.0 * k,
-                        6.0 * k,
-                        18.5 * k,
-                        10.2 * k,
-                        27.0 * k,
-                        13.8 * k,
-                        25.2 * k,
-                        9.8 * k,
-                        16.8 * k,
-                        17.5 * k,
-                        16.8 * k
-                    );
-                    ResolvedContent::Path {
-                        d,
-                        fill: Some(fill.clone()),
-                        stroke: Some(crate::scene::StrokeSpec {
-                            color: stroke.clone(),
-                            width: (2.2 * k).max(1.5),
-                        }),
-                        trim_start: None,
-                        trim_end: None,
-                        cap: Some("round".to_string()),
-                        join: Some("round".to_string()),
-                    }
-                };
-                let anchor = if style == "dot" { [0.5, 0.5] } else { [0.0, 0.0] };
-                let bx = if style == "dot" { -s * 0.5 } else { 0.0 };
-                let by = if style == "dot" { -s * 0.5 } else { 0.0 };
+                    let (cursor_content, anchor, bx, by) = match style_key.as_str() {
+                        "dot" => (
+                            ResolvedContent::Ellipse {
+                                fill: Some(crate::scene::FillSpec::Color(fill.clone())),
+                                stroke: Some(crate::scene::StrokeSpec {
+                                    color: stroke.clone(),
+                                    width: 2.5,
+                                }),
+                            },
+                            [0.5, 0.5],
+                            -s * 0.5,
+                            -s * 0.5,
+                        ),
+                        "ring" => (
+                            ResolvedContent::Ellipse {
+                                fill: None,
+                                stroke: Some(crate::scene::StrokeSpec {
+                                    color: fill.clone(),
+                                    width: (3.0 * k).max(2.0),
+                                }),
+                            },
+                            [0.5, 0.5],
+                            -s * 0.5,
+                            -s * 0.5,
+                        ),
+                        "crosshair" => {
+                            let h = s * 0.5;
+                            let d = format!(
+                                "M{:.2} 0 L{:.2} {:.2} M0 {:.2} L{:.2} {:.2}",
+                                h, h, s, h, s, h
+                            );
+                            (
+                                default_path_content(
+                                    d,
+                                    None,
+                                    Some(crate::scene::StrokeSpec {
+                                        color: fill.clone(),
+                                        width: (2.2 * k).max(1.5),
+                                    }),
+                                    Some("round".to_string()),
+                                    Some("round".to_string()),
+                                ),
+                                [0.5, 0.5],
+                                -h,
+                                -h,
+                            )
+                        }
+                        "hand" => {
+                            let d = format!(
+                                "M{:.2} {:.2} L{:.2} {:.2} C{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} L{:.2} {:.2} L{:.2} {:.2} C{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} L{:.2} {:.2} C{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} L{:.2} {:.2} C{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} L{:.2} {:.2} L{:.2} {:.2} C{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} Z",
+                                9.5 * k, 1.5 * k,
+                                9.5 * k, 13.5 * k,
+                                9.5 * k, 13.5 * k, 6.2 * k, 11.2 * k, 4.4 * k, 12.6 * k,
+                                2.8 * k, 14.2 * k,
+                                9.2 * k, 23.0 * k,
+                                10.6 * k, 25.4 * k, 13.4 * k, 26.5 * k, 16.5 * k, 26.5 * k,
+                                20.5 * k, 26.5 * k,
+                                23.5 * k, 26.5 * k, 25.0 * k, 23.8 * k, 25.0 * k, 20.4 * k,
+                                25.0 * k, 12.5 * k,
+                                25.0 * k, 10.2 * k, 22.0 * k, 9.8 * k, 20.8 * k, 11.4 * k,
+                                19.6 * k, 9.4 * k,
+                                16.8 * k, 10.2 * k,
+                                15.6 * k, 8.6 * k, 13.5 * k, 8.8 * k, 13.5 * k, 11.0 * k,
+                            );
+                            (
+                                default_path_content(
+                                    d,
+                                    Some(crate::scene::FillSpec::Color(fill.clone())),
+                                    Some(crate::scene::StrokeSpec {
+                                        color: stroke.clone(),
+                                        width: (2.0 * k).max(1.5),
+                                    }),
+                                    Some("round".to_string()),
+                                    Some("round".to_string()),
+                                ),
+                                [0.34, 0.05],
+                                -9.5 * k,
+                                -1.5 * k,
+                            )
+                        }
+                        _ => {
+                            let d = format!(
+                                "M0 0 L0 {:.2} L{:.2} {:.2} L{:.2} {:.2} L{:.2} {:.2} L{:.2} {:.2} L{:.2} {:.2} Z",
+                                24.0 * k,
+                                6.0 * k,
+                                18.5 * k,
+                                10.2 * k,
+                                27.0 * k,
+                                13.8 * k,
+                                25.2 * k,
+                                9.8 * k,
+                                16.8 * k,
+                                17.5 * k,
+                                16.8 * k
+                            );
+                            (
+                                default_path_content(
+                                    d,
+                                    Some(crate::scene::FillSpec::Color(fill.clone())),
+                                    Some(crate::scene::StrokeSpec {
+                                        color: stroke.clone(),
+                                        width: (2.2 * k).max(1.5),
+                                    }),
+                                    Some("round".to_string()),
+                                    Some("round".to_string()),
+                                ),
+                                [0.0, 0.0],
+                                0.0,
+                                0.0,
+                            )
+                        }
+                    };
 
-                let glyph_id = self.next_id(Some(&format!("{id}_glyph")), "glyph");
-                children.push(ResolvedNode {
-                    id: glyph_id,
-                    pointer: format!("{pointer}/style"),
-                    time_in,
-                    time_out,
-                    box_spec: BoxSpec {
-                        x: Some(bx),
-                        y: Some(by),
-                        width: Some(s),
-                        height: Some(s),
-                        flex_grow: None,
-                        align_self: None,
-                    },
-                    opacity: ResolvedAnim::Static(1.0),
-                    transform: Some(ResolvedTransform {
-                        translate: Some(pos_anim),
-                        scale: if scale_keys.len() >= 2 {
-                            Some(ResolvedAnim::Keys(scale_keys))
-                        } else {
-                            None
+                    let glyph_id = self.next_id(Some(&format!("{id}_glyph")), "glyph");
+                    let glyph_effects = if shadow.unwrap_or(true) {
+                        vec![ResolvedEffect::DropShadow {
+                            color: "#000000".to_string(),
+                            offset: [0.0, 3.0],
+                            opacity: 0.38,
+                            radius: 6.0,
+                        }]
+                    } else {
+                        Vec::new()
+                    };
+                    children.push(ResolvedNode {
+                        id: glyph_id,
+                        pointer: format!("{pointer}/style"),
+                        time_in,
+                        time_out,
+                        box_spec: BoxSpec {
+                            x: Some(bx),
+                            y: Some(by),
+                            width: Some(s),
+                            height: Some(s),
+                            flex_grow: None,
+                            align_self: None,
                         },
-                        rotation: None,
-                        skew: None,
-                        rotate_x: None,
-                        rotate_y: None,
-                        z: None,
-                        perspective: None,
-                        anchor,
-                    }),
-                    blend: crate::scene::BlendMode::Normal,
-                    mask: None,
-                    depth: None,
-                    hidden: false,
-                    synthetic_scale: true,
-                    fill_parent: false,
-                    effects: vec![ResolvedEffect::DropShadow {
-                        color: "#000000".to_string(),
-                        offset: [0.0, 3.0],
-                        opacity: 0.38,
-                        radius: 6.0,
-                    }],
-                    content: cursor_content,
-                });
+                        opacity: ResolvedAnim::Static(1.0),
+                        transform: Some(ResolvedTransform {
+                            translate: Some(pos_anim),
+                            scale: if scale_keys.len() >= 2 {
+                                Some(ResolvedAnim::Keys(scale_keys))
+                            } else {
+                                None
+                            },
+                            rotation: None,
+                            skew: None,
+                            rotate_x: None,
+                            rotate_y: None,
+                            z: None,
+                            perspective: None,
+                            anchor,
+                        }),
+                        blend: crate::scene::BlendMode::Normal,
+                        mask: None,
+                        depth: None,
+                        hidden: false,
+                        synthetic_scale: true,
+                        fill_parent: false,
+                        effects: glyph_effects,
+                        content: cursor_content,
+                    });
+                }
 
                 ResolvedContent::Group {
                     layout: None,
@@ -2197,6 +2531,10 @@ impl<'a> ExpandCtx<'a> {
                 src: src.clone(),
                 fit: *fit,
             },
+            NodeContent::Lottie { src, loop_anim } => ResolvedContent::Lottie {
+                src: src.clone(),
+                loop_anim: *loop_anim,
+            },
             NodeContent::Code {
                 code,
                 language,
@@ -2324,15 +2662,13 @@ impl<'a> ExpandCtx<'a> {
                         synthetic_scale: false,
                         fill_parent: bspec.width.is_none() && bspec.height.is_none(),
                         effects: Vec::new(),
-                        content: ResolvedContent::Path {
+                        content: default_path_content(
                             d,
-                            fill: Some(fg.clone()),
-                            stroke: None,
-                            trim_start: None,
-                            trim_end: None,
-                            cap: None,
-                            join: None,
-                        },
+                            Some(crate::scene::FillSpec::Color(fg.clone())),
+                            None,
+                            None,
+                            None,
+                        ),
                     };
                     ResolvedContent::Group {
                         layout: None,
@@ -2344,15 +2680,13 @@ impl<'a> ExpandCtx<'a> {
                         children: vec![bg_child, fg_child],
                     }
                 } else {
-                    ResolvedContent::Path {
+                    default_path_content(
                         d,
-                        fill: Some(fg.clone()),
-                        stroke: None,
-                        trim_start: None,
-                        trim_end: None,
-                        cap: None,
-                        join: None,
-                    }
+                        Some(crate::scene::FillSpec::Color(fg.clone())),
+                        None,
+                        None,
+                        None,
+                    )
                 }
             }
             NodeContent::Captions {
@@ -2396,10 +2730,13 @@ impl<'a> ExpandCtx<'a> {
             },
             NodeContent::WindowFrame {
                 title,
+                title_font,
                 chrome,
                 bar_height,
                 bar_color,
                 title_color,
+                separator_color,
+                dot_colors,
                 border_color,
                 border_width,
                 radius,
@@ -2543,16 +2880,35 @@ impl<'a> ExpandCtx<'a> {
                         fill_parent: false,
                         effects: Vec::new(),
                         content: ResolvedContent::Rect {
-                            fill: Some(crate::scene::FillSpec::Color("#FFFFFF16".to_string())),
+                            fill: Some(crate::scene::FillSpec::Color(
+                                separator_color
+                                    .clone()
+                                    .unwrap_or_else(|| "#FFFFFF16".to_string()),
+                            )),
                             stroke: None,
                             radius: None,
                         },
                     });
 
-                    if chrome_mode == "macos" {
+                    if chrome_mode == "macos" || chrome_mode == "macos_mono" {
                         let dot_d = (bh * 0.32).clamp(9.0, 14.0);
                         let dot_y = (bh - dot_d) * 0.5;
-                        for (di, col) in ["#FF5F56", "#FFBD2E", "#27C93F"].iter().enumerate() {
+                        let cols: [String; 3] = if let Some(custom) = dot_colors {
+                            custom.clone()
+                        } else if chrome_mode == "macos_mono" {
+                            [
+                                "#94A3B855".to_string(),
+                                "#94A3B855".to_string(),
+                                "#94A3B855".to_string(),
+                            ]
+                        } else {
+                            [
+                                "#FF5F56".to_string(),
+                                "#FFBD2E".to_string(),
+                                "#27C93F".to_string(),
+                            ]
+                        };
+                        for (di, col) in cols.iter().enumerate() {
                             let dot_id = self.next_id(Some(&format!("{id}_dot_{di}")), "window_dot");
                             frame_children.push(ResolvedNode {
                                 id: dot_id,
@@ -2577,9 +2933,57 @@ impl<'a> ExpandCtx<'a> {
                                 fill_parent: false,
                                 effects: Vec::new(),
                                 content: ResolvedContent::Ellipse {
-                                    fill: Some(crate::scene::FillSpec::Color((*col).to_string())),
+                                    fill: Some(crate::scene::FillSpec::Color(col.clone())),
                                     stroke: None,
                                 },
+                            });
+                        }
+                    } else if chrome_mode == "windows" {
+                        let ctrl_col = title_color
+                            .clone()
+                            .unwrap_or_else(|| "#94A3B8".to_string());
+                        let ctrl_y = (bh - 10.0) * 0.5;
+                        for (wi, offset_r) in [78.0_f64, 48.0, 20.0].iter().enumerate() {
+                            let ctrl_id = self.next_id(Some(&format!("{id}_win_ctrl_{wi}")), "window_ctrl");
+                            let content = if wi == 0 {
+                                ResolvedContent::Rect {
+                                    fill: Some(crate::scene::FillSpec::Color(ctrl_col.clone())),
+                                    stroke: None,
+                                    radius: None,
+                                }
+                            } else {
+                                ResolvedContent::Rect {
+                                    fill: None,
+                                    stroke: Some(crate::scene::StrokeSpec {
+                                        color: ctrl_col.clone(),
+                                        width: 1.5,
+                                    }),
+                                    radius: None,
+                                }
+                            };
+                            frame_children.push(ResolvedNode {
+                                id: ctrl_id,
+                                pointer: format!("{pointer}/chrome"),
+                                time_in,
+                                time_out,
+                                box_spec: BoxSpec {
+                                    x: Some((w - offset_r).max(0.0)),
+                                    y: Some(if wi == 0 { ctrl_y + 5.0 } else { ctrl_y }),
+                                    width: Some(10.0),
+                                    height: Some(if wi == 0 { 1.5 } else { 10.0 }),
+                                    flex_grow: None,
+                                    align_self: None,
+                                },
+                                opacity: ResolvedAnim::Static(0.75),
+                                transform: None,
+                                blend: crate::scene::BlendMode::Normal,
+                                mask: None,
+                                depth: None,
+                                hidden: false,
+                                synthetic_scale: false,
+                                fill_parent: false,
+                                effects: Vec::new(),
+                                content,
                             });
                         }
                     }
@@ -2613,26 +3017,50 @@ impl<'a> ExpandCtx<'a> {
                             effects: Vec::new(),
                             content: ResolvedContent::Text {
                                 text: t.clone(),
-                                font: Some("ultrafast:sans".to_string()),
+                                font: Some(
+                                    title_font
+                                        .clone()
+                                        .unwrap_or_else(|| "ultrafast:sans".to_string()),
+                                ),
                                 size: tsize,
                                 weight: Some(ResolvedAnim::Static(500.0)),
+                                style: None,
                                 color: title_color
                                     .clone()
                                     .unwrap_or_else(|| "#CBD5E1".to_string()),
+                                stroke: None,
+                                dash: None,
+                                dash_offset: None,
                                 align: TextAlign::Center,
                                 line_height: 1.2,
                                 tracking: None,
+                                features: None,
+                                variations: None,
+                                axes: BTreeMap::new(),
+                                markup: None,
                                 em_color: None,
                                 em_font: None,
+                                em_weight: None,
+                                em_style: None,
+                                em_size: None,
+                                em_highlight: None,
+                                em_underline: None,
+                                em_underline_color: None,
+                                em_rise: None,
+                                em_draw: None,
                                 glyphs: None,
                                 reveal: None,
+                                reveal_softness: None,
+                                reveal_offset: None,
                                 on_path: None,
                                 path_offset: None,
                                 number: None,
                                 decimals: None,
+                                thousands: None,
                                 prefix: None,
                                 suffix: None,
                                 scramble: None,
+                                scramble_chars: None,
                                 skim: true,
                             },
                         });
@@ -2948,6 +3376,189 @@ fn resolve_effect(
             roll: *roll,
             tracking: *tracking,
         }),
+        EffectSpec::StrokeOutline { color, width } => Ok(ResolvedEffect::StrokeOutline {
+            color: color.clone(),
+            width: width.resolve(markers, time_offset).map_err(|err| {
+                ExpandError::Time {
+                    pointer: format!("{pointer}/width"),
+                    err,
+                }
+            })?,
+        }),
+        EffectSpec::Repeater {
+            count,
+            dx,
+            dy,
+            rotate,
+            scale,
+            cx,
+            cy,
+            fade,
+        } => Ok(ResolvedEffect::Repeater {
+            count: *count,
+            dx: dx.resolve(markers, time_offset).map_err(|err| ExpandError::Time {
+                pointer: format!("{pointer}/dx"),
+                err,
+            })?,
+            dy: dy.resolve(markers, time_offset).map_err(|err| ExpandError::Time {
+                pointer: format!("{pointer}/dy"),
+                err,
+            })?,
+            rotate: rotate.resolve(markers, time_offset).map_err(|err| ExpandError::Time {
+                pointer: format!("{pointer}/rotate"),
+                err,
+            })?,
+            scale: scale.resolve(markers, time_offset).map_err(|err| ExpandError::Time {
+                pointer: format!("{pointer}/scale"),
+                err,
+            })?,
+            cx: *cx,
+            cy: *cy,
+            fade: *fade,
+        }),
+        EffectSpec::Tint { dark, light } => Ok(ResolvedEffect::Tint {
+            dark: dark.clone(),
+            light: light.clone(),
+        }),
+        EffectSpec::Invert { amount } => Ok(ResolvedEffect::Invert {
+            amount: amount.resolve(markers, time_offset).map_err(|err| ExpandError::Time {
+                pointer: format!("{pointer}/amount"),
+                err,
+            })?,
+        }),
+        EffectSpec::Threshold { level, softness } => Ok(ResolvedEffect::Threshold {
+            level: level.resolve(markers, time_offset).map_err(|err| ExpandError::Time {
+                pointer: format!("{pointer}/level"),
+                err,
+            })?,
+            softness: *softness,
+        }),
+        EffectSpec::Levels {
+            in_black,
+            in_white,
+            gamma,
+            out_black,
+            out_white,
+        } => Ok(ResolvedEffect::Levels {
+            in_black: *in_black,
+            in_white: *in_white,
+            gamma: *gamma,
+            out_black: *out_black,
+            out_white: *out_white,
+        }),
+        EffectSpec::Wave {
+            amplitude,
+            wavelength,
+            phase,
+            direction,
+        } => Ok(ResolvedEffect::Wave {
+            amplitude: amplitude.resolve(markers, time_offset).map_err(|err| ExpandError::Time {
+                pointer: format!("{pointer}/amplitude"),
+                err,
+            })?,
+            wavelength: wavelength.resolve(markers, time_offset).map_err(|err| ExpandError::Time {
+                pointer: format!("{pointer}/wavelength"),
+                err,
+            })?,
+            phase: phase.resolve(markers, time_offset).map_err(|err| ExpandError::Time {
+                pointer: format!("{pointer}/phase"),
+                err,
+            })?,
+            direction: *direction,
+        }),
+        EffectSpec::Twirl {
+            center,
+            radius,
+            angle,
+        } => Ok(ResolvedEffect::Twirl {
+            center: *center,
+            radius: *radius,
+            angle: angle.resolve(markers, time_offset).map_err(|err| ExpandError::Time {
+                pointer: format!("{pointer}/angle"),
+                err,
+            })?,
+        }),
+        EffectSpec::ChromaKey {
+            color,
+            tolerance,
+            softness,
+            spill,
+        } => Ok(ResolvedEffect::ChromaKey {
+            color: color.clone(),
+            tolerance: *tolerance,
+            softness: *softness,
+            spill: *spill,
+        }),
+        EffectSpec::DotMatrix { cell, color } => Ok(ResolvedEffect::DotMatrix {
+            cell: *cell,
+            color: color.clone(),
+        }),
+        EffectSpec::LightLeak {
+            intensity,
+            speed,
+            color,
+        } => Ok(ResolvedEffect::LightLeak {
+            intensity: *intensity,
+            speed: *speed,
+            color: color.clone(),
+        }),
+        EffectSpec::LensFlare {
+            x,
+            y,
+            intensity,
+            color,
+        } => Ok(ResolvedEffect::LensFlare {
+            x: x.resolve(markers, time_offset).map_err(|err| ExpandError::Time {
+                pointer: format!("{pointer}/x"),
+                err,
+            })?,
+            y: y.resolve(markers, time_offset).map_err(|err| ExpandError::Time {
+                pointer: format!("{pointer}/y"),
+                err,
+            })?,
+            intensity: *intensity,
+            color: color.clone(),
+        }),
+        EffectSpec::Grade { look, amount } => Ok(ResolvedEffect::Grade {
+            look: *look,
+            amount: *amount,
+        }),
+    }
+}
+
+fn default_path_content(
+    d: String,
+    fill: Option<crate::scene::FillSpec>,
+    stroke: Option<crate::scene::StrokeSpec>,
+    cap: Option<String>,
+    join: Option<String>,
+) -> ResolvedContent {
+    ResolvedContent::Path {
+        d,
+        to: None,
+        morph: None,
+        kind: None,
+        sides: None,
+        radius: None,
+        inner_radius: None,
+        points: None,
+        fill,
+        fill_rule: None,
+        stroke,
+        dash: None,
+        dash_offset: None,
+        trim_start: None,
+        trim_end: None,
+        cap,
+        join,
+        rough: None,
+        boil: None,
+        feather: None,
+        texture: None,
+        texture_amount: None,
+        texture_scale: None,
+        texture_angle: None,
+        texture_color: None,
     }
 }
 
@@ -2984,6 +3595,27 @@ fn resolve_glyphs(
                     err,
                 }
             })?),
+            None => None,
+        },
+        scale: match &g.scale {
+            Some(a) => {
+                let resolved = a.resolve(markers, time_offset).map_err(|err| ExpandError::Time {
+                    pointer: format!("{pointer}/glyphs/scale"),
+                    err,
+                })?;
+                Some(match resolved {
+                    ResolvedAnim::Static(s) => ResolvedAnim::Static(s.to_xy()),
+                    ResolvedAnim::Keys(ks) => ResolvedAnim::Keys(
+                        ks.into_iter()
+                            .map(|k| crate::curve::ResolvedKeyframe {
+                                t: k.t,
+                                v: k.v.to_xy(),
+                                ease: k.ease,
+                            })
+                            .collect(),
+                    ),
+                })
+            }
             None => None,
         },
         opacity: match &g.opacity {
