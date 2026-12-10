@@ -11,7 +11,9 @@ use compare::{
     verify_loop,
 };
 use visual::analyze_visual_rhythm;
-use kino_backend_ultrafast::{compile_to_ultrafast, UltrafastBackend};
+use kino_backend_ultrafast::{
+    cached_ultrafast_dir, compile_to_ultrafast, kino_cache_dir, UltrafastBackend, ULTRAFAST_VERSION,
+};
 use kino_core::{
     analyze_rhythm, analyze_slop, append_history, check_scene_for_path, diff_scenes,
     fingerprint_scene, format_scene_raw, generate_spark_with_options, history_spark_stats,
@@ -33,6 +35,13 @@ struct Cli {
 enum Commands {
     #[command(about = "Show render backend and GPU status")]
     Info {
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(about = "Check or install local dependencies (ultrafast, GPU, ffmpeg, node)")]
+    Doctor {
+        #[arg(long)]
+        install: bool,
         #[arg(long)]
         json: bool,
     },
@@ -379,6 +388,15 @@ pub(crate) fn parent_dir(path: &Path) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+fn probe_tool_version(cmd: &str, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new(cmd).args(args).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines().next().map(|l| l.trim().to_string()).filter(|s| !s.is_empty())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
@@ -396,6 +414,72 @@ fn main() -> Result<()> {
                     info.gpu,
                     info.detail
                 );
+            }
+        }
+        Commands::Doctor { install, json } => {
+            let uf = UltrafastBackend::discover();
+            let mut install_error: Option<String> = None;
+            if install && !uf.is_available() {
+                if let Err(e) = uf.install_ultrafast() {
+                    install_error = Some(e.to_string());
+                }
+            }
+            let uf_info = uf.info();
+            let ffmpeg = probe_tool_version("ffmpeg", &["-version"]);
+            let node = probe_tool_version("node", &["-v"]);
+            let report = serde_json::json!({
+                "kino": {
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "exe": std::env::current_exe().ok().map(|p| p.display().to_string()),
+                    "cache_dir": kino_cache_dir().display().to_string(),
+                },
+                "ultrafast": {
+                    "available": uf_info.available,
+                    "gpu": uf_info.gpu,
+                    "path": uf.binary_path().map(|p| p.display().to_string()),
+                    "pinned_version": ULTRAFAST_VERSION,
+                    "cache_dir": cached_ultrafast_dir().display().to_string(),
+                    "detail": uf_info.detail,
+                    "install_error": install_error,
+                },
+                "ffmpeg": {
+                    "available": ffmpeg.is_some(),
+                    "required_for": "kino capture clips and Linux exports",
+                    "version": ffmpeg,
+                },
+                "node": {
+                    "available": node.is_some(),
+                    "required_for": "kino capture (Playwright)",
+                    "version": node,
+                },
+                "ok": uf_info.available && install_error.is_none(),
+            });
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("kino       v{}", env!("CARGO_PKG_VERSION"));
+                println!(
+                    "ultrafast  {} — {}",
+                    if uf_info.available { "ok" } else { "missing" },
+                    uf_info.detail
+                );
+                if let Some(err) = &install_error {
+                    println!("           install error: {err}");
+                }
+                println!(
+                    "ffmpeg     {} (optional on macOS; needed for `kino capture` clips)",
+                    ffmpeg.as_deref().unwrap_or("missing")
+                );
+                println!(
+                    "node       {} (optional; needed for `kino capture`)",
+                    node.as_deref().unwrap_or("missing")
+                );
+                if !uf_info.available {
+                    println!("\nRun `kino doctor --install` to download ultrafast v{ULTRAFAST_VERSION} automatically.");
+                }
+            }
+            if install_error.is_some() {
+                std::process::exit(1);
             }
         }
         Commands::Schema { topic } => {

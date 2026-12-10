@@ -1,0 +1,90 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --workspace
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-14
+          - target: x86_64-apple-darwin
+            os: macos-14
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }} -p kino-cli
+      - name: Package tarball and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          fi
+          STEM="kino-${VERSION}-${{ matrix.target }}"
+          STAGE="dist/${STEM}"
+          mkdir -p "${STAGE}"
+          cp "target/${{ matrix.target }}/release/kino" "${STAGE}/kino"
+          chmod +x "${STAGE}/kino"
+          cp README.md "${STAGE}/README.md"
+          cp -R skills "${STAGE}/skills"
+          tar -C dist -czf "dist/${STEM}.tar.gz" "${STEM}"
+          if command -v shasum >/dev/null 2>&1; then
+            (cd dist && shasum -a 256 "${STEM}.tar.gz" > "${STEM}.tar.gz.sha256")
+          else
+            (cd dist && sha256sum "${STEM}.tar.gz" > "${STEM}.tar.gz.sha256")
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kino-${{ matrix.target }}
+          path: |
+            dist/kino-*.tar.gz
+            dist/kino-*.tar.gz.sha256
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Combine checksums
+        run: |
+          set -euo pipefail
+          cat dist/*.sha256 > dist/checksums.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/kino-*.tar.gz
+            dist/kino-*.tar.gz.sha256
+            dist/checksums.txt

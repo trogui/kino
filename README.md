@@ -14,10 +14,44 @@ Headless, high-performance motion and video engine built for AI agents.
 - **Layer 1 — Engine, CLI & MCP (`crates/kino-core`, `crates/kino-backend-ultrafast`, `crates/kino-cli`):** pure Rust IR, `taffy` layout, `@marker` timing, `defs`/`use`/`repeat` expansion, static + temporal checks, rhythm metrics, and pluggable render backends (GPU via `ultrafast` today; CPU fallback planned on the same `Backend` trait).
 - **Layer 2 — Agent Craft Pack (`skills/kino-craft/`):** composable direction lenses (`swiss-editorial`, `analog-print`, `technical-brutalist`, `essay-atmospheric`, `tactile-elastic`) and anti-slop 3-phase production workflow.
 
-## Quickstart
+## Install (MCP + Skill + CLI)
+
+### MCP server (includes embedded `kino-craft` skill via MCP resources)
+
+```sh
+claude mcp add kino -- npx -y @trogui/kino mcp
+codex mcp add kino -- npx -y @trogui/kino mcp
+```
+
+Or add to Cursor, Claude Desktop, or VS Code MCP config:
+
+```json
+{
+  "mcpServers": {
+    "kino": {
+      "command": "npx",
+      "args": ["-y", "@trogui/kino", "mcp"]
+    }
+  }
+}
+```
+
+### Plugin bundles (installs `skills/kino-craft` + `kino mcp` together)
+
+```sh
+claude plugin marketplace add trogui/kino && claude plugin install kino@kino   # Claude Code
+agy plugin install https://github.com/trogui/kino                              # Antigravity CLI
+gemini extensions install https://github.com/trogui/kino                       # Gemini CLI
+npx skills add trogui/kino                                                     # Skill only (Agent Skills)
+```
+
+`kino` automatically downloads and SHA-256 verifies `ultrafast` (`0.3.0`) on first render if not already on your `PATH`. Run `kino doctor` (or `kino doctor --install`) to inspect or pre-fetch local dependencies.
+
+## Quickstart (from source)
 
 ```sh
 cargo build --release
+./target/release/kino doctor
 ./target/release/kino info
 ./target/release/kino fonts
 ./target/release/kino schema

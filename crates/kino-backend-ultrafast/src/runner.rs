@@ -6,7 +6,11 @@ use kino_core::{
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+pub const ULTRAFAST_VERSION: &str = "0.3.0";
+pub const ULTRAFAST_REPO: &str = "ultrafastmov/ultrafast";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct UfCheckIssue {
@@ -24,22 +28,46 @@ pub struct UfCheckReport {
 }
 
 pub struct UltrafastBackend {
-    binary: Option<PathBuf>,
+    binary: OnceLock<PathBuf>,
+    auto_fetch: bool,
 }
 
 impl UltrafastBackend {
     pub fn discover() -> Self {
+        let cell = OnceLock::new();
+        if let Some(p) = find_uf_binary() {
+            let _ = cell.set(p);
+        }
         Self {
-            binary: find_uf_binary(),
+            binary: cell,
+            auto_fetch: !env_flag("KINO_NO_AUTO_FETCH"),
         }
     }
 
     pub fn with_binary(path: PathBuf) -> Self {
-        Self { binary: Some(path) }
+        let cell = OnceLock::new();
+        let _ = cell.set(path);
+        Self {
+            binary: cell,
+            auto_fetch: false,
+        }
     }
 
     pub fn is_available(&self) -> bool {
-        self.binary.is_some()
+        self.binary.get().is_some()
+    }
+
+    pub fn binary_path(&self) -> Option<&Path> {
+        self.binary.get().map(PathBuf::as_path)
+    }
+
+    pub fn install_ultrafast(&self) -> Result<PathBuf> {
+        if let Some(p) = self.binary.get() {
+            return Ok(p.clone());
+        }
+        let installed = fetch_and_install_ultrafast()?;
+        let _ = self.binary.set(installed.clone());
+        Ok(self.binary.get().cloned().unwrap_or(installed))
     }
 
     pub fn check_compiled(&self, scene: &ResolvedScene, base_dir: &Path) -> Result<UfCheckReport> {
@@ -65,11 +93,19 @@ impl UltrafastBackend {
     }
 
     fn require_binary(&self) -> Result<&Path> {
-        self.binary.as_deref().ok_or_else(|| {
-            anyhow!(
-                "ultrafast binary (`uf`) not found. Install ultrafast or set KINO_UF_BIN=/path/to/uf"
-            )
-        })
+        if let Some(p) = self.binary.get() {
+            return Ok(p.as_path());
+        }
+        if self.auto_fetch {
+            let installed = fetch_and_install_ultrafast()?;
+            let _ = self.binary.set(installed);
+            if let Some(p) = self.binary.get() {
+                return Ok(p.as_path());
+            }
+        }
+        Err(anyhow!(
+            "ultrafast binary (`uf`) not found. Run `kino doctor --install`, install ultrafast from https://ultrafast.mov, or set KINO_UF_BIN=/path/to/uf"
+        ))
     }
 
     fn write_temp_doc(&self, scene: &ResolvedScene, base_dir: &Path) -> Result<TempDoc> {
@@ -103,12 +139,14 @@ impl Drop for TempDoc {
 
 impl Backend for UltrafastBackend {
     fn info(&self) -> BackendInfo {
-        let Some(bin) = &self.binary else {
+        let Some(bin) = self.binary.get() else {
             return BackendInfo {
                 name: "ultrafast".to_string(),
                 available: false,
                 gpu: false,
-                detail: "uf binary not found (set KINO_UF_BIN or install ultrafast)".to_string(),
+                detail: format!(
+                    "uf binary not found (auto-downloads ultrafast v{ULTRAFAST_VERSION} on first render, or run `kino doctor --install`)"
+                ),
             };
         };
 
@@ -392,6 +430,48 @@ impl Backend for UltrafastBackend {
     }
 }
 
+fn env_flag(name: &str) -> bool {
+    std::env::var(name)
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+}
+
+pub fn kino_cache_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("KINO_CACHE_DIR") {
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
+        let trimmed = xdg.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("kino");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join(".cache").join("kino");
+        }
+    }
+    std::env::temp_dir().join("kino-cache")
+}
+
+pub fn cached_ultrafast_dir() -> PathBuf {
+    kino_cache_dir().join("ultrafast").join(ULTRAFAST_VERSION)
+}
+
+fn cached_ultrafast_binary(dir: &Path) -> Option<PathBuf> {
+    for name in ["uf", "ultrafast"] {
+        let p = dir.join(name);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
 fn find_uf_binary() -> Option<PathBuf> {
     if let Ok(env_path) = std::env::var("KINO_UF_BIN") {
         let p = PathBuf::from(env_path);
@@ -416,6 +496,8 @@ fn find_uf_binary() -> Option<PathBuf> {
         for rel in [
             ".local/bin/uf",
             ".local/bin/ultrafast",
+            ".ultrafast/uf",
+            ".ultrafast/ultrafast",
             ".local/share/ultrafast/uf",
             ".local/share/ultrafast/ultrafast",
             ".ultrafast/bin/uf",
@@ -428,7 +510,201 @@ fn find_uf_binary() -> Option<PathBuf> {
         }
     }
 
+    if let Some(cached) = cached_ultrafast_binary(&cached_ultrafast_dir()) {
+        return Some(cached);
+    }
+
     None
+}
+
+fn ultrafast_asset_for_target(target: &str) -> Option<(&'static str, &'static str)> {
+    match target {
+        "aarch64-apple-darwin" => Some((
+            "aarch64-apple-darwin",
+            "6d5ae19a9eac709243d9aa54e3eb8750dc0bab55cc2db5b161e83acd93c5cea8",
+        )),
+        "x86_64-unknown-linux-gnu" => Some((
+            "x86_64-unknown-linux-gnu",
+            "a7b101f5bce4f2c5ba35bbe75f6b5ef5a303f5f9569cada1976ed67a90e210f4",
+        )),
+        _ => None,
+    }
+}
+
+fn current_ultrafast_target() -> Result<(&'static str, &'static str)> {
+    let target = if cfg!(target_os = "macos") {
+        if cfg!(target_arch = "aarch64") {
+            "aarch64-apple-darwin"
+        } else if cfg!(target_arch = "x86_64") {
+            let translated = Command::new("sysctl")
+                .args(["-n", "sysctl.proc_translated"])
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
+                .unwrap_or(false);
+            if translated {
+                "aarch64-apple-darwin"
+            } else {
+                return Err(anyhow!(
+                    "no prebuilt ultrafast binary for Intel macOS. Build from source (`cargo install ultrafast`) or set KINO_UF_BIN"
+                ));
+            }
+        } else {
+            return Err(anyhow!("unsupported macOS architecture for prebuilt ultrafast"));
+        }
+    } else if cfg!(target_os = "linux") && cfg!(target_arch = "x86_64") {
+        "x86_64-unknown-linux-gnu"
+    } else {
+        return Err(anyhow!(
+            "no prebuilt ultrafast binary for {}/{}. Build from source (`cargo install ultrafast`) or set KINO_UF_BIN",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ));
+    };
+    ultrafast_asset_for_target(target)
+        .ok_or_else(|| anyhow!("no pinned ultrafast release asset for target `{target}`"))
+}
+
+struct TempDirGuard {
+    path: PathBuf,
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn download_file(url: &str, dest: &Path) -> Result<()> {
+    let curl = Command::new("curl")
+        .args(["--proto", "=https", "--tlsv1.2", "-fsSL", "--retry", "3", "-o"])
+        .arg(dest)
+        .arg(url)
+        .output();
+    if let Ok(out) = curl {
+        if out.status.success() {
+            return Ok(());
+        }
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(anyhow!("curl download failed for {url}: {err}"));
+    }
+    let wget = Command::new("wget")
+        .args(["-q", "--https-only", "-O"])
+        .arg(dest)
+        .arg(url)
+        .output()
+        .context("failed to run curl or wget to download ultrafast")?;
+    if !wget.status.success() {
+        let err = String::from_utf8_lossy(&wget.stderr).trim().to_string();
+        return Err(anyhow!("wget download failed for {url}: {err}"));
+    }
+    Ok(())
+}
+
+fn parse_sha256_output(raw: &str) -> Option<String> {
+    let token = raw.split_whitespace().next()?;
+    if token.len() == 64 && token.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(token.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+fn sha256_file(path: &Path) -> Result<String> {
+    if let Ok(out) = Command::new("shasum").args(["-a", "256"]).arg(path).output() {
+        if out.status.success() {
+            if let Some(hex) = parse_sha256_output(&String::from_utf8_lossy(&out.stdout)) {
+                return Ok(hex);
+            }
+        }
+    }
+    let out = Command::new("sha256sum")
+        .arg(path)
+        .output()
+        .context("neither `shasum` nor `sha256sum` is available to verify ultrafast download")?;
+    if !out.status.success() {
+        return Err(anyhow!("sha256sum failed for {}", path.display()));
+    }
+    parse_sha256_output(&String::from_utf8_lossy(&out.stdout))
+        .ok_or_else(|| anyhow!("unexpected sha256 output for {}", path.display()))
+}
+
+fn fetch_and_install_ultrafast() -> Result<PathBuf> {
+    let install_dir = cached_ultrafast_dir();
+    if let Some(existing) = cached_ultrafast_binary(&install_dir) {
+        return Ok(existing);
+    }
+
+    let (target, expected_sha) = current_ultrafast_target()?;
+    let archive_stem = format!("ultrafast-{ULTRAFAST_VERSION}-{target}");
+    let url = format!(
+        "https://github.com/{ULTRAFAST_REPO}/releases/download/v{ULTRAFAST_VERSION}/{archive_stem}.tar.gz"
+    );
+
+    let parent = install_dir
+        .parent()
+        .ok_or_else(|| anyhow!("invalid cache path {}", install_dir.display()))?;
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("failed to create cache dir {}", parent.display()))?;
+
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp_dir = parent.join(format!(".tmp-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&tmp_dir)?;
+    let _guard = TempDirGuard {
+        path: tmp_dir.clone(),
+    };
+
+    eprintln!(
+        "kino: ultrafast not found; downloading v{ULTRAFAST_VERSION} ({target}) to {}...",
+        install_dir.display()
+    );
+    let archive = tmp_dir.join(format!("{archive_stem}.tar.gz"));
+    download_file(&url, &archive)?;
+
+    let got_sha = sha256_file(&archive)?;
+    if got_sha != expected_sha {
+        return Err(anyhow!(
+            "SHA-256 mismatch for {archive_stem}.tar.gz: expected {expected_sha}, got {got_sha}"
+        ));
+    }
+
+    let tar_out = Command::new("tar")
+        .arg("-xzf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(&tmp_dir)
+        .output()
+        .context("failed to run `tar` to extract ultrafast archive")?;
+    if !tar_out.status.success() {
+        let err = String::from_utf8_lossy(&tar_out.stderr);
+        return Err(anyhow!("failed to extract ultrafast archive: {err}"));
+    }
+
+    let extracted = tmp_dir.join(&archive_stem);
+    if cached_ultrafast_binary(&extracted).is_none() {
+        return Err(anyhow!(
+            "extracted archive {} did not contain `uf` or `ultrafast`",
+            extracted.display()
+        ));
+    }
+
+    if let Err(rename_err) = std::fs::rename(&extracted, &install_dir) {
+        if let Some(existing) = cached_ultrafast_binary(&install_dir) {
+            return Ok(existing);
+        }
+        return Err(anyhow!(
+            "failed to move extracted ultrafast into {}: {rename_err}",
+            install_dir.display()
+        ));
+    }
+
+    let bin = cached_ultrafast_binary(&install_dir)
+        .ok_or_else(|| anyhow!("installed ultrafast directory missing binary"))?;
+    eprintln!("kino: cached ultrafast v{ULTRAFAST_VERSION} at {}", bin.display());
+    Ok(bin)
 }
 
 fn format_exit_status(status: &std::process::ExitStatus) -> String {
@@ -555,5 +831,35 @@ mod tests {
 
         let _ = std::fs::remove_file(&good);
         let _ = std::fs::remove_file(&bad);
+    }
+
+    #[test]
+    fn resolves_pinned_ultrafast_targets_and_parses_sha256() {
+        let (t_mac, s_mac) = ultrafast_asset_for_target("aarch64-apple-darwin").unwrap();
+        assert_eq!(t_mac, "aarch64-apple-darwin");
+        assert_eq!(s_mac.len(), 64);
+
+        let (t_lin, s_lin) = ultrafast_asset_for_target("x86_64-unknown-linux-gnu").unwrap();
+        assert_eq!(t_lin, "x86_64-unknown-linux-gnu");
+        assert_eq!(s_lin.len(), 64);
+
+        assert!(ultrafast_asset_for_target("unknown-target").is_none());
+
+        let parsed = parse_sha256_output(
+            "6D5AE19A9EAC709243D9AA54E3EB8750DC0BAB55CC2DB5B161E83ACD93C5CEA8  ultrafast.tar.gz\n",
+        );
+        assert_eq!(parsed.as_deref(), Some(s_mac));
+        assert!(parse_sha256_output("not-a-hash file").is_none());
+    }
+
+    #[test]
+    fn disabled_auto_fetch_returns_clear_error_without_binary() {
+        let backend = UltrafastBackend {
+            binary: OnceLock::new(),
+            auto_fetch: false,
+        };
+        assert!(!backend.is_available());
+        let err = backend.require_binary().unwrap_err().to_string();
+        assert!(err.contains("kino doctor --install"));
     }
 }

@@ -1,0 +1,22 @@
+{
+  "name": "kino",
+  "displayName": "kino",
+  "version": "0.1.0",
+  "description": "Headless motion graphics and live 60 fps product demo engine for AI agents. Bundles the kino-craft skill and the local `kino mcp` server.",
+  "author": {
+    "name": "trogui",
+    "url": "https://github.com/trogui"
+  },
+  "homepage": "https://github.com/trogui/kino",
+  "repository": "https://github.com/trogui/kino",
+  "license": "Apache-2.0 OR MIT",
+  "keywords": [
+    "video",
+    "motion-graphics",
+    "product-demo",
+    "animation",
+    "gpu",
+    "mcp",
+    "agent-skills"
+  ]
+}

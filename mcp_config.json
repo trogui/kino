@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "kino": {
+      "command": "npx",
+      "args": ["-y", "@trogui/kino", "mcp"],
+      "env": {
+        "KINO_MCP_SKILL": "0"
+      }
+    }
+  }
+}

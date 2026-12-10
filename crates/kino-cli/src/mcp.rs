@@ -120,15 +120,275 @@ pub fn run_mcp_stdio() -> Result<()> {
     Ok(())
 }
 
+struct SkillResource {
+    uri: &'static str,
+    name: &'static str,
+    title: Option<&'static str>,
+    description: Option<&'static str>,
+    content: &'static str,
+}
+
+const SKILL_RESOURCES: &[SkillResource] = &[
+    SkillResource {
+        uri: "skill://kino-craft/SKILL.md",
+        name: "kino-craft",
+        title: Some("The kino-craft motion & video skill"),
+        description: Some("Use for any kino motion graphics or video authoring. Covers Subject-First concepting, 8-field Director's Treatment, multi-shot editing, live 60 fps browser capture, procedural SFX, layout/geometry checks, and visual critique."),
+        content: include_str!("../../../skills/kino-craft/SKILL.md"),
+    },
+    SkillResource {
+        uri: "skill://kino-craft/phases/0-concept.md",
+        name: "phases/0-concept.md",
+        title: None,
+        description: None,
+        content: include_str!("../../../skills/kino-craft/phases/0-concept.md"),
+    },
+    SkillResource {
+        uri: "skill://kino-craft/phases/1-treatment.md",
+        name: "phases/1-treatment.md",
+        title: None,
+        description: None,
+        content: include_str!("../../../skills/kino-craft/phases/1-treatment.md"),
+    },
+    SkillResource {
+        uri: "skill://kino-craft/phases/2-frames.md",
+        name: "phases/2-frames.md",
+        title: None,
+        description: None,
+        content: include_str!("../../../skills/kino-craft/phases/2-frames.md"),
+    },
+    SkillResource {
+        uri: "skill://kino-craft/phases/3-produce.md",
+        name: "phases/3-produce.md",
+        title: None,
+        description: None,
+        content: include_str!("../../../skills/kino-craft/phases/3-produce.md"),
+    },
+    SkillResource {
+        uri: "skill://kino-craft/phases/4-critique.md",
+        name: "phases/4-critique.md",
+        title: None,
+        description: None,
+        content: include_str!("../../../skills/kino-craft/phases/4-critique.md"),
+    },
+    SkillResource {
+        uri: "skill://kino-craft/reference/material-finish.md",
+        name: "reference/material-finish.md",
+        title: None,
+        description: None,
+        content: include_str!("../../../skills/kino-craft/reference/material-finish.md"),
+    },
+    SkillResource {
+        uri: "skill://kino-craft/reference/motion-grammar.md",
+        name: "reference/motion-grammar.md",
+        title: None,
+        description: None,
+        content: include_str!("../../../skills/kino-craft/reference/motion-grammar.md"),
+    },
+    SkillResource {
+        uri: "skill://kino-craft/reference/slop-catalog.md",
+        name: "reference/slop-catalog.md",
+        title: None,
+        description: None,
+        content: include_str!("../../../skills/kino-craft/reference/slop-catalog.md"),
+    },
+    SkillResource {
+        uri: "skill://kino-craft/reference/sound.md",
+        name: "reference/sound.md",
+        title: None,
+        description: None,
+        content: include_str!("../../../skills/kino-craft/reference/sound.md"),
+    },
+    SkillResource {
+        uri: "skill://kino-craft/lenses/_contract.md",
+        name: "lenses/_contract.md",
+        title: None,
+        description: None,
+        content: include_str!("../../../skills/kino-craft/lenses/_contract.md"),
+    },
+    SkillResource {
+        uri: "skill://kino-craft/lenses/subject.md",
+        name: "lenses/subject.md",
+        title: None,
+        description: None,
+        content: include_str!("../../../skills/kino-craft/lenses/subject.md"),
+    },
+    SkillResource {
+        uri: "skill://kino-craft/lenses/ink-paper.md",
+        name: "lenses/ink-paper.md",
+        title: None,
+        description: None,
+        content: include_str!("../../../skills/kino-craft/lenses/ink-paper.md"),
+    },
+    SkillResource {
+        uri: "skill://kino-craft/lenses/matrix.md",
+        name: "lenses/matrix.md",
+        title: None,
+        description: None,
+        content: include_str!("../../../skills/kino-craft/lenses/matrix.md"),
+    },
+    SkillResource {
+        uri: "skill://kino-craft/lenses/matter.md",
+        name: "lenses/matter.md",
+        title: None,
+        description: None,
+        content: include_str!("../../../skills/kino-craft/lenses/matter.md"),
+    },
+    SkillResource {
+        uri: "skill://kino-craft/lenses/monolith.md",
+        name: "lenses/monolith.md",
+        title: None,
+        description: None,
+        content: include_str!("../../../skills/kino-craft/lenses/monolith.md"),
+    },
+    SkillResource {
+        uri: "skill://kino-craft/lenses/oner.md",
+        name: "lenses/oner.md",
+        title: None,
+        description: None,
+        content: include_str!("../../../skills/kino-craft/lenses/oner.md"),
+    },
+    SkillResource {
+        uri: "skill://kino-craft/lenses/product-editorial.md",
+        name: "lenses/product-editorial.md",
+        title: None,
+        description: None,
+        content: include_str!("../../../skills/kino-craft/lenses/product-editorial.md"),
+    },
+    SkillResource {
+        uri: "skill://kino-craft/lenses/rubber.md",
+        name: "lenses/rubber.md",
+        title: None,
+        description: None,
+        content: include_str!("../../../skills/kino-craft/lenses/rubber.md"),
+    },
+    SkillResource {
+        uri: "skill://kino-craft/lenses/swiss-kinetic.md",
+        name: "lenses/swiss-kinetic.md",
+        title: None,
+        description: None,
+        content: include_str!("../../../skills/kino-craft/lenses/swiss-kinetic.md"),
+    },
+    SkillResource {
+        uri: "skill://kino-craft/lenses/technical-blueprint.md",
+        name: "lenses/technical-blueprint.md",
+        title: None,
+        description: None,
+        content: include_str!("../../../skills/kino-craft/lenses/technical-blueprint.md"),
+    },
+    SkillResource {
+        uri: "skill://kino-craft/lenses/xerox.md",
+        name: "lenses/xerox.md",
+        title: None,
+        description: None,
+        content: include_str!("../../../skills/kino-craft/lenses/xerox.md"),
+    },
+];
+
+fn mcp_skill_enabled() -> bool {
+    std::env::var("KINO_MCP_SKILL")
+        .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
+        .unwrap_or(true)
+}
+
+fn list_skill_resources() -> Vec<Value> {
+    if !mcp_skill_enabled() {
+        return Vec::new();
+    }
+    SKILL_RESOURCES
+        .iter()
+        .map(|r| {
+            let mut obj = serde_json::Map::new();
+            obj.insert("uri".to_string(), json!(r.uri));
+            obj.insert("name".to_string(), json!(r.name));
+            obj.insert("mimeType".to_string(), json!("text/markdown"));
+            obj.insert("size".to_string(), json!(r.content.len()));
+            if let Some(title) = r.title {
+                obj.insert("title".to_string(), json!(title));
+            }
+            if let Some(desc) = r.description {
+                obj.insert("description".to_string(), json!(desc));
+            }
+            Value::Object(obj)
+        })
+        .collect()
+}
+
+fn read_skill_resource(uri: &str) -> Result<Value> {
+    if !mcp_skill_enabled() {
+        return Err(anyhow!("resource not found: `{uri}`"));
+    }
+    let found = SKILL_RESOURCES
+        .iter()
+        .find(|r| r.uri == uri)
+        .ok_or_else(|| anyhow!("resource not found: `{uri}`"))?;
+    Ok(json!({
+        "contents": [{
+            "uri": found.uri,
+            "mimeType": "text/markdown",
+            "text": found.content
+        }]
+    }))
+}
+
 fn handle_request(method: &str, params: &Value) -> Result<Value> {
     match method {
-        "initialize" => Ok(json!({
-            "protocolVersion": "2024-11-05",
-            "capabilities": { "tools": {} },
-            "serverInfo": { "name": "kino", "version": env!("CARGO_PKG_VERSION") }
-        })),
+        "initialize" => {
+            let requested = params
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .unwrap_or("2025-03-26");
+            let version = if requested == "2024-11-05" {
+                "2024-11-05"
+            } else {
+                "2025-03-26"
+            };
+            let mut result = serde_json::Map::new();
+            result.insert("protocolVersion".to_string(), json!(version));
+            result.insert(
+                "serverInfo".to_string(),
+                json!({
+                    "name": "kino",
+                    "title": "kino",
+                    "version": env!("CARGO_PKG_VERSION")
+                }),
+            );
+            if mcp_skill_enabled() {
+                result.insert(
+                    "capabilities".to_string(),
+                    json!({
+                        "tools": { "listChanged": false },
+                        "resources": {},
+                        "extensions": { "io.modelcontextprotocol/skills": {} }
+                    }),
+                );
+                result.insert(
+                    "instructions".to_string(),
+                    json!(
+                        "kino is a headless motion and video engine. Loop: query `kino_utils` (`action: \"schema\"`, optional `topic: \"capture\"|\"shots\"|\"camera\"|\"pointer\"|\"nodes\"`), write a `.kino.json` scene, run `kino_check` to catch layout/overlap/contrast/flash issues, inspect with `kino_preview` (`sheet` / `frame`), then export with `kino_render`. If the `kino-craft` skill is not loaded yet, read `skill://kino-craft/SKILL.md` via MCP resources first."
+                    ),
+                );
+            } else {
+                result.insert(
+                    "capabilities".to_string(),
+                    json!({
+                        "tools": { "listChanged": false }
+                    }),
+                );
+            }
+            Ok(Value::Object(result))
+        }
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tool_definitions() })),
+        "resources/list" => Ok(json!({ "resources": list_skill_resources() })),
+        "resources/read" => {
+            let uri = params
+                .get("uri")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("missing resource uri"))?;
+            read_skill_resource(uri)
+        }
+        "prompts/list" => Ok(json!({ "prompts": [] })),
         "tools/call" => {
             let name = params
                 .get("name")
@@ -669,5 +929,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!(res.get("isError").and_then(Value::as_bool), Some(true));
+    }
+
+    #[test]
+    fn mcp_exposes_embedded_kino_craft_skill_resources() {
+        let init = handle_request(
+            "initialize",
+            &json!({ "protocolVersion": "2025-03-26" }),
+        )
+        .unwrap();
+        assert!(init["capabilities"]["extensions"]["io.modelcontextprotocol/skills"].is_object());
+        assert!(init["instructions"].as_str().unwrap().contains("skill://kino-craft/SKILL.md"));
+
+        let listed = handle_request("resources/list", &json!({})).unwrap();
+        let arr = listed["resources"].as_array().unwrap();
+        assert!(arr.len() >= 20);
+        assert_eq!(arr[0]["uri"], "skill://kino-craft/SKILL.md");
+
+        let read = handle_request(
+            "resources/read",
+            &json!({ "uri": "skill://kino-craft/SKILL.md" }),
+        )
+        .unwrap();
+        let text = read["contents"][0]["text"].as_str().unwrap();
+        assert!(text.contains("kino-craft"));
+        assert!(handle_request("resources/read", &json!({ "uri": "skill://kino-craft/missing.md" })).is_err());
     }
 }

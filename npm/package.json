@@ -1,0 +1,37 @@
+{
+  "name": "@trogui/kino",
+  "version": "0.1.0",
+  "mcpName": "io.github.trogui/kino",
+  "description": "Headless motion and video engine and MCP server for AI agents",
+  "license": "Apache-2.0 OR MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/trogui/kino.git"
+  },
+  "homepage": "https://github.com/trogui/kino",
+  "bugs": {
+    "url": "https://github.com/trogui/kino/issues"
+  },
+  "bin": {
+    "kino": "./bin/kino.js"
+  },
+  "files": [
+    "bin/kino.js",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "kino",
+    "mcp",
+    "motion-graphics",
+    "video",
+    "ai-agents",
+    "animation",
+    "product-demo"
+  ]
+}

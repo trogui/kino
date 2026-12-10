@@ -1,0 +1,18 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "kino",
+  "description": "kino: headless motion and video engine for AI agents (kino-craft skill + local MCP server).",
+  "owner": {
+    "name": "trogui",
+    "url": "https://github.com/trogui"
+  },
+  "plugins": [
+    {
+      "name": "kino",
+      "source": "./",
+      "description": "Make motion graphics and live 60 fps product demos with kino: bundles the kino-craft skill and the local `kino mcp` tools (check, inspect, preview, render, utils).",
+      "category": "media",
+      "homepage": "https://github.com/trogui/kino"
+    }
+  ]
+}
