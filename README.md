@@ -1,6 +1,20 @@
-# kino
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg" />
+    <img alt="kino" src="assets/logo-light.svg" height="64" />
+  </picture>
+</p>
 
-A local, GPU-accelerated motion graphics and video engine built for AI agents.
+<p align="center">
+  <strong>A local, GPU-accelerated motion graphics and video engine built for AI agents.</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/trogui/kino/releases"><img src="https://img.shields.io/github/v/release/trogui/kino?style=flat-square&color=FF2E1F&labelColor=0B0D12" alt="GitHub Release" /></a>
+  <a href="https://www.npmjs.com/package/@trogui/kino"><img src="https://img.shields.io/npm/v/@trogui/kino?style=flat-square&color=232833&labelColor=0B0D12" alt="npm" /></a>
+  <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-232833?style=flat-square&labelColor=0B0D12" alt="License" /></a>
+</p>
 
 Give Claude Code, Codex, Cursor, or any MCP-compatible agent the tools to create real videos — product demos, launch teasers, title sequences, data explainers, and motion graphics — instead of choppy screen recordings or generic slides.
 
@@ -13,6 +27,21 @@ You describe the video you want. The agent writes a JSON scene, checks layout an
 - **Audio, captions & built-in sound effects:** Mix music and voiceover with automatic ducking and loudness normalization, render timed captions, or trigger procedural sound effects (clicks, whooshes, pops, risers) without hunting for audio files.
 - **Fast local iteration:** Layout and visual overlap checks run in under 5 ms with no GPU; contact sheets render in under a second; 1080p60 MP4 export runs locally on your GPU (100–200 fps on Apple Silicon via [ultrafast](https://github.com/ultrafastmov/ultrafast)).
 - **Creative direction above the engine:** Ships with a compact 5-tool MCP server and an optional craft skill (`skills/kino-craft/`) that guides agents through concepting, style frames, pacing checks, and clean-context visual critique so videos don't all look the same.
+
+## Benchmarks (agent A/B tests)
+
+Across paired blind A/B tests running the same AI agent (`Claude Opus 5.5` / `Sonnet 5.5`) and identical creative briefs **with `kino`** vs **without `kino`** (where the agent builds its own Playwright, WebGL2, Python/PyCairo, and FFmpeg pipeline from scratch):
+
+| Metric (1080p60 product demos & teasers) | With `kino` (`v0.9–v0.1.0`) | Without `kino` | Difference |
+| --- | ---: | ---: | --- |
+| **End-to-end agent time** | **14.9 min** (`11.0 min` in `v0.1.0`) | 25.4 min (`20.7 min`) | **1.7×–1.9× faster** (`-42%` to `-47%`) |
+| **1080p60 MP4 render** | **5–19 s** (`7.4 s` incremental) | 31–258 s | **8.8× faster** (median) |
+| **Output MP4 size** | **6.4 MB** | 21.5 MB | **3.4× smaller** |
+| **Custom render/capture code** | **0 lines** (JSON scene) | 423–1,240 lines | Nothing to debug or maintain |
+| **Blind quality verdict** | **3/3 tied or won** | — | Same or cleaner output, less AI-slop copy |
+
+- **Fast iteration:** In a measured 4-edit iteration round (`10 s`, 600 frames), `kino` finished **1.7× faster** (`42.7 s` vs `73.4 s`) with **-32% output tokens** and a **4× shorter** source file (`137` lines of JSON vs `546` lines of Python). Contact sheets render in `<1 s`.
+- **Full 8-test history & honest limit:** Including earlier pre-capture builds and a pure 3D raymarching test (where rasterized Three.js was `2.2×` faster than 3D Slang raymarching), `kino` still averaged `-23%` end-to-end time (`-33%` across the 7 non-3D-raymarch tests). Use `kino` for 2D/2.5D motion graphics, product demos, and multi-video batches — not heavy 3D scene rendering.
 
 ## Requirements
 
