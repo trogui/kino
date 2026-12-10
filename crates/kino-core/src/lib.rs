@@ -2328,4 +2328,141 @@ mod tests {
         ] }"##;
         assert!(!check_codes(raw).contains(&"low_contrast".to_string()));
     }
+
+    #[test]
+    fn gpu_params_resolve_markers_kino_keyframe_arrays_tuples_and_unknown_marker_errors() {
+        let raw = r##"{
+            "canvas": { "width": 1920, "height": 1080, "duration": 6 },
+            "markers": { "lock": 1.6, "settle": "@lock + 0.4s" },
+            "defs": {
+                "piece": {
+                    "type": "gpu",
+                    "op": "mesh",
+                    "hidden": true,
+                    "in": 0.2,
+                    "params": {
+                        "position": [
+                            { "t": "@in", "v": [0, 2, 0], "ease": "heavy_settle" },
+                            { "t": "@lock", "v": [0, 0, 0] }
+                        ],
+                        "rotation": {
+                            "interp": "smooth",
+                            "keys": [
+                                ["@in", [0, 45, 0], "snappy"],
+                                ["@settle", [0, 0, 0]]
+                            ]
+                        }
+                    }
+                }
+            },
+            "nodes": [
+                { "id": "rep", "type": "repeat", "def": "piece", "count": 2, "stagger": 0.5 }
+            ]
+        }"##;
+        let scene = parse_scene(raw).unwrap();
+        let resolved = resolve_scene(&scene).unwrap();
+        assert_eq!(resolved.nodes.len(), 2);
+        let check_node = |idx: usize, exp_in: f64, exp_lock: f64, exp_settle: f64| {
+            let ResolvedContent::Gpu { params, .. } = &resolved.nodes[idx].content else {
+                panic!("expected gpu node");
+            };
+            let pos_keys = params["position"]["keys"].as_array().unwrap();
+            assert!((pos_keys[0]["t"].as_f64().unwrap() - exp_in).abs() < 1e-6);
+            assert!((pos_keys[1]["t"].as_f64().unwrap() - exp_lock).abs() < 1e-6);
+            assert_eq!(pos_keys[0]["ease"].as_str(), Some("heavy_settle"));
+            let rot = &params["rotation"];
+            assert_eq!(rot["interp"].as_str(), Some("smooth"));
+            let rot_keys = rot["keys"].as_array().unwrap();
+            assert!((rot_keys[0][0].as_f64().unwrap() - exp_in).abs() < 1e-6);
+            assert!((rot_keys[1][0].as_f64().unwrap() - exp_settle).abs() < 1e-6);
+        };
+        check_node(0, 0.2, 1.6, 2.0);
+        check_node(1, 0.7, 2.1, 2.5);
+
+        let bad_marker = r##"{
+            "canvas": { "width": 1920, "height": 1080, "duration": 4 },
+            "nodes": [{
+                "id": "m",
+                "type": "gpu",
+                "op": "mesh",
+                "params": {
+                    "position": [{ "t": "@missing_marker", "v": [0, 0, 0] }]
+                }
+            }]
+        }"##;
+        let report = check_scene(&parse_scene(bad_marker).unwrap());
+        assert!(!report.ok);
+        assert!(report.diagnostics.iter().any(|d| d.code == "resolve_failed"));
+    }
+
+    #[test]
+    fn pin3d_hidden_source_is_checked_for_typography_and_internal_overflow_without_false_edge_warnings() {
+        let raw = r##"{
+            "canvas": { "width": 1920, "height": 1080, "duration": 4, "background": "#0b0d12" },
+            "nodes": [
+                { "id": "cam", "type": "gpu", "op": "camera", "hidden": true, "params": { "position": [0, 1, 5] } },
+                { "id": "m", "type": "gpu", "op": "mesh", "hidden": true, "params": { "primitive": "cube" } },
+                { "id": "scene3d", "type": "gpu", "op": "render3d", "inputs": { "camera": "cam", "m": "m" } },
+                {
+                    "id": "callout_src",
+                    "type": "group",
+                    "hidden": true,
+                    "box": { "x": 0, "y": 0, "width": 120, "height": 40 },
+                    "fill": "#111622",
+                    "children": [
+                        {
+                            "id": "callout_txt",
+                            "type": "text",
+                            "text": "SUPER LONG CALLOUT TEXT THAT OVERFLOWS",
+                            "size": 12,
+                            "color": "#f8fafc",
+                            "box": { "x": 0, "y": 0, "width": 120, "height": 20 }
+                        }
+                    ]
+                },
+                {
+                    "id": "pin",
+                    "type": "gpu",
+                    "op": "pin3d",
+                    "inputs": { "source": "callout_src", "scene": "scene3d" },
+                    "params": { "at": [0, 0, 0] }
+                }
+            ]
+        }"##;
+        let codes = check_codes(raw);
+        assert!(codes.contains(&"tiny_text".to_string()), "got {codes:?}");
+        assert!(
+            codes.contains(&"text_height_overflow".to_string())
+                || codes.contains(&"child_overflows_container".to_string()),
+            "got {codes:?}"
+        );
+        assert!(!codes.contains(&"text_near_edge".to_string()), "got {codes:?}");
+        assert!(!codes.contains(&"out_of_bounds".to_string()), "got {codes:?}");
+    }
+
+    #[test]
+    fn raymarch_warns_on_unsupported_motion_blur_param_and_canvas_motion_blur() {
+        let raw = r##"{
+            "canvas": {
+                "width": 1920,
+                "height": 1080,
+                "duration": 4,
+                "motion_blur": { "samples": 5, "shutter": 0.5 }
+            },
+            "nodes": [
+                {
+                    "id": "rm",
+                    "type": "gpu",
+                    "op": "raymarch",
+                    "params": {
+                        "motion_blur": false,
+                        "scene": "float2 map(float3 p) { return float2(sdSphere(p, 1.0), 0.0); }"
+                    }
+                }
+            ]
+        }"##;
+        let codes = check_codes(raw);
+        assert!(codes.contains(&"unsupported_gpu_param".to_string()), "got {codes:?}");
+        assert!(codes.contains(&"raymarch_with_motion_blur".to_string()), "got {codes:?}");
+    }
 }

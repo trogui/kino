@@ -7,6 +7,7 @@ use crate::scene::{
     ResolvedCamera, ResolvedContent, ResolvedNode, ResolvedScene, ResolvedTransform, TextAlign,
     TransitionKind,
 };
+use std::collections::HashSet;
 
 fn rect_overlap_dims(a: RectBox, b: RectBox) -> (f64, f64) {
     let ox = (a.right().min(b.right()) - a.x.max(b.x)).max(0.0);
@@ -215,6 +216,7 @@ fn lint_text_overlaps(
     scene: &ResolvedScene,
     layout: &LayoutMap,
     texts: &[GlobalTextItem<'_>],
+    include_captions: bool,
     out: &mut Vec<Diagnostic>,
 ) {
     const MIN_SECONDS: f64 = 0.25;
@@ -247,11 +249,13 @@ fn lint_text_overlaps(
                 .collect(),
         })
         .collect();
-    let stages = std::iter::once((&scene.nodes, 0.0, duration))
-        .chain(scene.shots.iter().map(|s| (&s.nodes, s.start, s.start + s.duration)))
-        .chain(std::iter::once((&scene.hud, 0.0, duration)));
-    for (nodes, offset, end) in stages {
-        tracks.extend(nodes.iter().filter_map(|n| caption_track(n, scene, layout, offset, end, &times)));
+    if include_captions {
+        let stages = std::iter::once((&scene.nodes, 0.0, duration))
+            .chain(scene.shots.iter().map(|s| (&s.nodes, s.start, s.start + s.duration)))
+            .chain(std::iter::once((&scene.hud, 0.0, duration)));
+        for (nodes, offset, end) in stages {
+            tracks.extend(nodes.iter().filter_map(|n| caption_track(n, scene, layout, offset, end, &times)));
+        }
     }
 
     for (i, a) in tracks.iter().enumerate() {
@@ -301,6 +305,7 @@ fn lint_text_overlaps(
 pub(crate) fn lint_visual_geometry(
     scene: &ResolvedScene,
     layout: &LayoutMap,
+    pin3d_sources: &HashSet<String>,
     out: &mut Vec<Diagnostic>,
 ) {
     let cw = scene.canvas.width as f64;
@@ -316,6 +321,9 @@ pub(crate) fn lint_visual_geometry(
         &scene.nodes,
         scene,
         layout,
+        pin3d_sources,
+        false,
+        false,
         canvas_area,
         0.0,
         scene.canvas.duration,
@@ -336,6 +344,9 @@ pub(crate) fn lint_visual_geometry(
             &shot.nodes,
             scene,
             layout,
+            pin3d_sources,
+            false,
+            false,
             canvas_area,
             shot.start,
             shot.duration,
@@ -390,6 +401,9 @@ pub(crate) fn lint_visual_geometry(
             &scene.hud,
             scene,
             layout,
+            pin3d_sources,
+            false,
+            false,
             canvas_area,
             0.0,
             scene.canvas.duration,
@@ -406,7 +420,7 @@ pub(crate) fn lint_visual_geometry(
         );
     }
 
-    lint_text_overlaps(scene, layout, &all_texts, out);
+    lint_text_overlaps(scene, layout, &all_texts, true, out);
 
     for hb in &hud_blockers {
         for tgt in &stage_targets {
@@ -462,6 +476,9 @@ fn audit_sibling_geometry<'a>(
     nodes: &'a [ResolvedNode],
     scene: &ResolvedScene,
     layout: &LayoutMap,
+    pin3d_sources: &HashSet<String>,
+    in_pin3d_source: bool,
+    allow_hidden_root: bool,
     canvas_area: f64,
     stage_offset: f64,
     stage_dur: f64,
@@ -484,7 +501,38 @@ fn audit_sibling_geometry<'a>(
 
     for node in nodes {
         if node.hidden {
-            continue;
+            if !allow_hidden_root {
+                if !in_pin3d_source && pin3d_sources.contains(&node.id) {
+                    let mut local_texts: Vec<GlobalTextItem<'a>> = Vec::new();
+                    let mut dummy_hud: Vec<HudBlocker<'a>> = Vec::new();
+                    let mut dummy_targets: Vec<StageTargetItem<'a>> = Vec::new();
+                    audit_sibling_geometry(
+                        std::slice::from_ref(node),
+                        scene,
+                        layout,
+                        pin3d_sources,
+                        true,
+                        true,
+                        canvas_area,
+                        stage_offset,
+                        stage_dur,
+                        None,
+                        false,
+                        false,
+                        None,
+                        &[],
+                        &[],
+                        &mut local_texts,
+                        &mut dummy_hud,
+                        &mut dummy_targets,
+                        out,
+                    );
+                    if local_texts.len() >= 2 {
+                        lint_text_overlaps(scene, layout, &local_texts, false, out);
+                    }
+                }
+                continue;
+            }
         }
         let rect = layout.boxes.get(&node.id).copied();
         let t_mid = ((node.time_in.max(0.0) + node.time_out.min(stage_dur)) * 0.5).clamp(0.0, stage_dur);
@@ -520,41 +568,43 @@ fn audit_sibling_geometry<'a>(
             }
         }
 
-        if is_hud {
-            let is_pill_or_box = match &node.content {
-                ResolvedContent::Rect { fill, stroke, .. }
-                | ResolvedContent::Group { fill, stroke, .. } => fill.is_some() || stroke.is_some(),
-                _ => false,
-            };
-            if is_pill_or_box {
-                if let Some(r) = rect {
-                    if r.width * r.height < canvas_area * 0.65 && r.width > 10.0 && r.height > 10.0 {
-                        hud_blockers.push(HudBlocker {
-                            node,
-                            ancestors: ancestors.to_vec(),
-                        });
+        if !in_pin3d_source {
+            if is_hud {
+                let is_pill_or_box = match &node.content {
+                    ResolvedContent::Rect { fill, stroke, .. }
+                    | ResolvedContent::Group { fill, stroke, .. } => fill.is_some() || stroke.is_some(),
+                    _ => false,
+                };
+                if is_pill_or_box {
+                    if let Some(r) = rect {
+                        if r.width * r.height < canvas_area * 0.65 && r.width > 10.0 && r.height > 10.0 {
+                            hud_blockers.push(HudBlocker {
+                                node,
+                                ancestors: ancestors.to_vec(),
+                            });
+                        }
                     }
                 }
-            }
-        } else {
-            if node.pointer.ends_with("/bar_color") {
-                stage_targets.push(StageTargetItem {
-                    node,
-                    kind: "window bar",
-                    ancestors: ancestors.to_vec(),
-                    stage_offset,
-                    stage_dur,
-                    camera,
-                });
-            } else if node.id.contains("_ring_") && matches!(node.content, ResolvedContent::Ellipse { .. }) {
-                stage_targets.push(StageTargetItem {
-                    node,
-                    kind: "click",
-                    ancestors: ancestors.to_vec(),
-                    stage_offset,
-                    stage_dur,
-                    camera,
-                });
+            } else {
+                if node.pointer.ends_with("/bar_color") {
+                    stage_targets.push(StageTargetItem {
+                        node,
+                        kind: "window bar",
+                        ancestors: ancestors.to_vec(),
+                        stage_offset,
+                        stage_dur,
+                        camera,
+                    });
+                } else if node.id.contains("_ring_") && matches!(node.content, ResolvedContent::Ellipse { .. }) {
+                    stage_targets.push(StageTargetItem {
+                        node,
+                        kind: "click",
+                        ancestors: ancestors.to_vec(),
+                        stage_offset,
+                        stage_dur,
+                        camera,
+                    });
+                }
             }
         }
 
@@ -577,7 +627,7 @@ fn audit_sibling_geometry<'a>(
                     stage_dur,
                     camera,
                 });
-                if !is_hud && !*skim && !node.pointer.ends_with("/title") {
+                if !in_pin3d_source && !is_hud && !*skim && !node.pointer.ends_with("/title") {
                     stage_targets.push(StageTargetItem {
                         node,
                         kind: "text",
@@ -709,7 +759,7 @@ fn audit_sibling_geometry<'a>(
                                 break;
                             }
 
-                            if !*skim && !clipped && node.mask.is_none() {
+                            if !in_pin3d_source && !*skim && !clipped && node.mask.is_none() {
                                 let in_canvas = !ink.is_out_of_bounds(cw, ch);
                                 let near_edge = ink.x < margin_x
                                     || ink.right() > cw - margin_x
@@ -796,7 +846,7 @@ fn audit_sibling_geometry<'a>(
                         }
                     }
 
-                    if !*skim && !is_hud {
+                    if !in_pin3d_source && !*skim && !is_hud {
                         if let Some(cam) = camera {
                             let samples = sample_window_times(node.time_in, node.time_out, stage_dur);
                             for &st in &samples {
@@ -897,6 +947,9 @@ fn audit_sibling_geometry<'a>(
                     children,
                     scene,
                     layout,
+                    pin3d_sources,
+                    in_pin3d_source,
+                    false,
                     canvas_area,
                     stage_offset,
                     stage_dur,

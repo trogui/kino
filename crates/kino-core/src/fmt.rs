@@ -261,7 +261,7 @@ pub fn scene_schema_topic(topic: Option<&str>) -> Result<Value> {
             res["gpu_ops"] = json!({
                 "generators": ["shader", "feedback", "noise", "checker", "marble", "starfield", "gradient", "solid"],
                 "particles_and_sim": ["particles", "swarm", "fluid", "instances"],
-                "three_d": ["raymarch", "mesh", "light", "camera", "render3d", "pin3d"],
+                "three_d": ["render3d", "mesh", "light", "camera", "pin3d", "raymarch"],
                 "nature": ["sky", "clouds", "stars", "fire", "smoke", "rain", "snowfall", "water"],
                 "illustrated": ["toon", "relight", "light_pool", "cast_shadow", "moon", "milky_way", "aurora", "torch", "embers", "ripples", "splashes", "lightning", "mist", "steam", "rig"],
                 "compositing_and_fx": ["glass_pane", "film_look", "displace", "tile", "color_matrix", "composite", "clip_camera", "lottie", "block"],

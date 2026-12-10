@@ -23,6 +23,7 @@ pub fn compile_to_ultrafast_with_sources(
         stage_duration: scene.canvas.duration,
         nodes: Map::new(),
         compiled_ids: BTreeMap::new(),
+        raw_gpu_ids: BTreeMap::new(),
         node_sources: BTreeMap::new(),
         current_source: None,
         pending_inputs: Vec::new(),
@@ -38,9 +39,10 @@ struct Compiler<'a> {
     stage_duration: f64,
     nodes: Map<String, Value>,
     compiled_ids: BTreeMap<String, String>,
+    raw_gpu_ids: BTreeMap<String, String>,
     node_sources: BTreeMap<String, (String, String)>,
     current_source: Option<(String, String)>,
-    pending_inputs: Vec<(String, String, String)>,
+    pending_inputs: Vec<(String, String, String, bool)>,
     seq: usize,
 }
 
@@ -144,8 +146,16 @@ impl<'a> Compiler<'a> {
         }
 
         let pending = std::mem::take(&mut self.pending_inputs);
-        for (uf_id, port, kino_target) in pending {
-            if let Some(resolved_id) = self.compiled_ids.get(&kino_target).cloned() {
+        for (uf_id, port, kino_target, prefer_raw_gpu) in pending {
+            let resolved = if prefer_raw_gpu {
+                self.raw_gpu_ids
+                    .get(&kino_target)
+                    .or_else(|| self.compiled_ids.get(&kino_target))
+                    .cloned()
+            } else {
+                self.compiled_ids.get(&kino_target).cloned()
+            };
+            if let Some(resolved_id) = resolved {
                 if let Some(node_obj) = self.nodes.get_mut(&uf_id).and_then(Value::as_object_mut) {
                     if let Some(inputs_obj) =
                         node_obj.get_mut("inputs").and_then(Value::as_object_mut)
@@ -1510,6 +1520,9 @@ impl<'a> Compiler<'a> {
             ResolvedContent::Gpu { op, params, inputs } => {
                 let id = self.fresh(&node.id);
                 let mut compiled_params = params.clone();
+                for val in compiled_params.values_mut() {
+                    translate_gpu_param_eases(val);
+                }
                 if matches!(op.as_str(), "shader" | "feedback") {
                     inject_slang_srgb_preamble(&mut compiled_params, "code");
                 } else if op == "raymarch" {
@@ -1519,13 +1532,34 @@ impl<'a> Compiler<'a> {
                 if !inputs.is_empty() {
                     let mut mapped = Map::new();
                     for (port, target) in inputs {
+                        let prefer_raw_gpu = op == "pin3d" && port == "scene";
                         let resolved_target = if target == "$backdrop" {
                             backdrop_ref.to_string()
+                        } else if prefer_raw_gpu {
+                            if let Some(cid) = self
+                                .raw_gpu_ids
+                                .get(target)
+                                .or_else(|| self.compiled_ids.get(target))
+                            {
+                                cid.clone()
+                            } else {
+                                self.pending_inputs.push((
+                                    id.clone(),
+                                    port.clone(),
+                                    target.clone(),
+                                    true,
+                                ));
+                                target.clone()
+                            }
                         } else if let Some(cid) = self.compiled_ids.get(target) {
                             cid.clone()
                         } else {
-                            self.pending_inputs
-                                .push((id.clone(), port.clone(), target.clone()));
+                            self.pending_inputs.push((
+                                id.clone(),
+                                port.clone(),
+                                target.clone(),
+                                false,
+                            ));
                             target.clone()
                         };
                         mapped.insert(port.clone(), Value::String(resolved_target));
@@ -1534,6 +1568,7 @@ impl<'a> Compiler<'a> {
                 } else if matches!(op.as_str(), "glass_pane" | "film_look") {
                     node_obj["inputs"] = json!({ "source": backdrop_ref });
                 }
+                self.raw_gpu_ids.insert(node.id.clone(), id.clone());
                 self.insert(id, node_obj)
             }
         };
@@ -2587,6 +2622,64 @@ fn compile_25d_corners(
     json!({ "keys": keys })
 }
 
+fn translate_gpu_ease_value(v: &mut Value) {
+    if let Some(s) = v.as_str() {
+        if let Ok(ease) = serde_json::from_value::<Ease>(Value::String(s.to_string())) {
+            *v = ease_to_uf(&ease);
+        }
+    } else if v.as_object().is_some_and(|o| o.contains_key("steps")) {
+        if let Ok(ease) = serde_json::from_value::<Ease>(v.clone()) {
+            *v = ease_to_uf(&ease);
+        }
+    }
+}
+
+fn translate_gpu_param_eases(val: &mut Value) {
+    match val {
+        Value::Object(map) => {
+            let is_keys_obj = map.get("keys").is_some_and(Value::is_array)
+                && map
+                    .keys()
+                    .all(|k| matches!(k.as_str(), "keys" | "interp" | "repeat" | "space"));
+            if is_keys_obj {
+                if let Some(Value::Array(keys)) = map.get_mut("keys") {
+                    for key in keys {
+                        match key {
+                            Value::Object(kobj) => {
+                                if let Some(e) = kobj.get_mut("ease") {
+                                    translate_gpu_ease_value(e);
+                                }
+                                if let Some(e) = kobj.get_mut("ease_in") {
+                                    translate_gpu_ease_value(e);
+                                }
+                            }
+                            Value::Array(tuple) => {
+                                if let Some(e) = tuple.get_mut(2) {
+                                    translate_gpu_ease_value(e);
+                                }
+                                if let Some(e) = tuple.get_mut(3) {
+                                    translate_gpu_ease_value(e);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            } else {
+                for v in map.values_mut() {
+                    translate_gpu_param_eases(v);
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                translate_gpu_param_eases(item);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn ease_to_uf(ease: &Ease) -> Value {
     match ease {
         Ease::Named(n) => match n {
@@ -3556,5 +3649,83 @@ mod tests {
         let cap_nodes: Vec<_> = nodes.iter().filter(|(_, v)| v["op"] == "captions").collect();
         assert_eq!(cap_nodes.len(), 2);
         assert_eq!(sources.get(cap_nodes[0].0), Some(&("cap".to_string(), "/nodes/1".to_string())));
+    }
+
+    #[test]
+    fn gpu_params_translate_kino_eases_and_pin3d_scene_uses_unwrapped_render3d_id() {
+        let raw = r##"{
+            "canvas": { "width": 1920, "height": 1080, "duration": 4 },
+            "markers": { "lock": 1.5 },
+            "nodes": [
+                {
+                    "id": "cam",
+                    "type": "gpu",
+                    "op": "camera",
+                    "hidden": true,
+                    "params": {
+                        "orbit": [
+                            { "t": 0, "v": [35, 22, 6], "ease": "heavy_settle" },
+                            { "t": "@lock", "v": [10, 12, 5] }
+                        ]
+                    }
+                },
+                {
+                    "id": "box_mesh",
+                    "type": "gpu",
+                    "op": "mesh",
+                    "hidden": true,
+                    "params": {
+                        "primitive": "cube",
+                        "position": {
+                            "keys": [
+                                [0, [0, 2, 0], "snappy"],
+                                ["@lock", [0, 0, 0], "strike"]
+                            ]
+                        }
+                    }
+                },
+                {
+                    "id": "scene3d",
+                    "type": "gpu",
+                    "op": "render3d",
+                    "inputs": { "camera": "cam", "m": "box_mesh" },
+                    "effects": [{ "type": "bloom", "intensity": 0.4 }],
+                    "opacity": 0.95
+                },
+                {
+                    "id": "badge",
+                    "type": "text",
+                    "hidden": true,
+                    "text": "PIN",
+                    "size": 24,
+                    "color": "#ffffff"
+                },
+                {
+                    "id": "pin",
+                    "type": "gpu",
+                    "op": "pin3d",
+                    "inputs": { "source": "badge", "scene": "scene3d" },
+                    "params": { "at": [0, 0, 0] }
+                }
+            ]
+        }"##;
+        let resolved = resolve_scene(&parse_scene(raw).unwrap()).unwrap();
+        let uf = compile_to_ultrafast(&resolved);
+        let nodes = uf["nodes"].as_object().unwrap();
+
+        let cam_node = nodes.values().find(|n| n["op"] == "camera").unwrap();
+        let orbit_keys = cam_node["params"]["orbit"]["keys"].as_array().unwrap();
+        assert_eq!(orbit_keys[0]["ease"], json!({ "bezier": [0.45, 0.0, 0.0, 1.0] }));
+        assert_eq!(orbit_keys[1]["t"].as_f64(), Some(1.5));
+
+        let mesh_node = nodes.values().find(|n| n["op"] == "mesh").unwrap();
+        let pos_keys = mesh_node["params"]["position"]["keys"].as_array().unwrap();
+        assert_eq!(pos_keys[0][2], json!({ "bezier": [0.16, 1.0, 0.3, 1.0] }));
+        assert_eq!(pos_keys[1][0].as_f64(), Some(1.5));
+        assert_eq!(pos_keys[1][2], json!("strike"));
+
+        let (r3d_id, _) = nodes.iter().find(|(_, n)| n["op"] == "render3d").unwrap();
+        let pin_node = nodes.values().find(|n| n["op"] == "pin3d").unwrap();
+        assert_eq!(pin_node["inputs"]["scene"].as_str(), Some(r3d_id.as_str()));
     }
 }

@@ -3279,9 +3279,15 @@ impl<'a> ExpandCtx<'a> {
             }
             NodeContent::Gpu { op, params, inputs } => {
                 self.requires_gpu = true;
+                let resolved_params = resolve_gpu_params(
+                    params,
+                    local,
+                    time_offset,
+                    &format!("{pointer}/params"),
+                )?;
                 ResolvedContent::Gpu {
                     op: op.clone(),
-                    params: params.clone(),
+                    params: resolved_params,
                     inputs: inputs.clone(),
                 }
             }
@@ -3334,6 +3340,164 @@ impl<'a> ExpandCtx<'a> {
             content,
         });
         Ok(())
+    }
+}
+
+fn resolve_gpu_params(
+    params: &BTreeMap<String, Value>,
+    markers: &MarkerTable,
+    time_offset: f64,
+    pointer: &str,
+) -> Result<BTreeMap<String, Value>, ExpandError> {
+    let mut out = BTreeMap::new();
+    for (k, v) in params {
+        let resolved = resolve_gpu_value(v, markers, time_offset, &format!("{pointer}/{k}"))?;
+        out.insert(k.clone(), resolved);
+    }
+    Ok(out)
+}
+
+fn is_kino_keyframe_array(arr: &[Value]) -> bool {
+    !arr.is_empty()
+        && arr.iter().all(|item| {
+            item.as_object().is_some_and(|obj| {
+                obj.contains_key("t")
+                    && obj.contains_key("v")
+                    && obj
+                        .keys()
+                        .all(|k| matches!(k.as_str(), "t" | "v" | "ease" | "ease_in"))
+            })
+        })
+}
+
+fn is_uf_keys_object(obj: &serde_json::Map<String, Value>) -> bool {
+    obj.get("keys")
+        .and_then(Value::as_array)
+        .is_some_and(|keys| !keys.is_empty())
+        && obj
+            .keys()
+            .all(|k| matches!(k.as_str(), "keys" | "interp" | "repeat" | "space"))
+}
+
+fn resolve_gpu_time(
+    t_val: &Value,
+    markers: &MarkerTable,
+    time_offset: f64,
+    pointer: &str,
+    strict: bool,
+) -> Result<Value, ExpandError> {
+    if let Some(num) = t_val.as_f64() {
+        return Ok(serde_json::json!(num + time_offset));
+    }
+    if let Some(raw) = t_val.as_str() {
+        let trimmed = raw.trim();
+        let must_resolve = strict || trimmed.contains('@');
+        match markers.eval_shifted(&TimeSpec::Expr(trimmed.to_string()), time_offset) {
+            Ok(secs) => return Ok(serde_json::json!(secs)),
+            Err(err) if must_resolve => {
+                return Err(ExpandError::Time {
+                    pointer: pointer.to_string(),
+                    err,
+                });
+            }
+            Err(_) => return Ok(t_val.clone()),
+        }
+    }
+    if strict {
+        return Err(ExpandError::Time {
+            pointer: pointer.to_string(),
+            err: TimeError::InvalidExpr(t_val.to_string()),
+        });
+    }
+    Ok(t_val.clone())
+}
+
+fn resolve_gpu_value(
+    val: &Value,
+    markers: &MarkerTable,
+    time_offset: f64,
+    pointer: &str,
+) -> Result<Value, ExpandError> {
+    match val {
+        Value::Array(arr) if is_kino_keyframe_array(arr) => {
+            let mut keys = Vec::with_capacity(arr.len());
+            for (idx, item) in arr.iter().enumerate() {
+                let mut obj = item.as_object().cloned().unwrap_or_default();
+                if let Some(t_val) = obj.get("t").cloned() {
+                    let resolved_t = resolve_gpu_time(
+                        &t_val,
+                        markers,
+                        time_offset,
+                        &format!("{pointer}/{idx}/t"),
+                        true,
+                    )?;
+                    obj.insert("t".to_string(), resolved_t);
+                }
+                keys.push(Value::Object(obj));
+            }
+            Ok(serde_json::json!({ "keys": keys }))
+        }
+        Value::Array(arr) => {
+            let mut out = Vec::with_capacity(arr.len());
+            for (idx, item) in arr.iter().enumerate() {
+                out.push(resolve_gpu_value(
+                    item,
+                    markers,
+                    time_offset,
+                    &format!("{pointer}/{idx}"),
+                )?);
+            }
+            Ok(Value::Array(out))
+        }
+        Value::Object(map) if is_uf_keys_object(map) => {
+            let mut out = map.clone();
+            if let Some(Value::Array(keys)) = map.get("keys") {
+                let mut resolved_keys = Vec::with_capacity(keys.len());
+                for (idx, item) in keys.iter().enumerate() {
+                    match item {
+                        Value::Object(kobj) if kobj.contains_key("t") => {
+                            let mut next = kobj.clone();
+                            if let Some(t_val) = kobj.get("t") {
+                                let resolved_t = resolve_gpu_time(
+                                    t_val,
+                                    markers,
+                                    time_offset,
+                                    &format!("{pointer}/keys/{idx}/t"),
+                                    false,
+                                )?;
+                                next.insert("t".to_string(), resolved_t);
+                            }
+                            resolved_keys.push(Value::Object(next));
+                        }
+                        Value::Array(tuple) if (2..=4).contains(&tuple.len()) => {
+                            let mut next = tuple.clone();
+                            next[0] = resolve_gpu_time(
+                                &tuple[0],
+                                markers,
+                                time_offset,
+                                &format!("{pointer}/keys/{idx}/0"),
+                                false,
+                            )?;
+                            resolved_keys.push(Value::Array(next));
+                        }
+                        other => resolved_keys.push(other.clone()),
+                    }
+                }
+                out.insert("keys".to_string(), Value::Array(resolved_keys));
+            }
+            Ok(Value::Object(out))
+        }
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                out.insert(
+                    k.clone(),
+                    resolve_gpu_value(v, markers, time_offset, &format!("{pointer}/{k}"))?,
+                );
+            }
+            Ok(Value::Object(out))
+        }
+        other => Ok(other.clone()),
     }
 }
 

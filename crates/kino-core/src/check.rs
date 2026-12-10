@@ -198,6 +198,7 @@ pub fn check_scene_for_path(
     }
 
     let layout = compute_layout(&resolved);
+    let pin3d_sources = collect_pin3d_sources(&resolved);
     let bg_rgb = resolved.canvas.background.as_ref().and_then(fill_primary_rgb);
     let mut seen_ids = HashSet::new();
     let empty_anc: Vec<(&ResolvedTransform, RectBox)> = Vec::new();
@@ -208,6 +209,8 @@ pub fn check_scene_for_path(
         resolved.canvas.duration,
         resolved.camera.as_ref(),
         &layout,
+        &pin3d_sources,
+        false,
         bg_rgb,
         false,
         base_dir,
@@ -267,6 +270,8 @@ pub fn check_scene_for_path(
             shot.duration,
             shot.camera.as_ref(),
             &layout,
+            &pin3d_sources,
+            false,
             shot_bg,
             false,
             base_dir,
@@ -284,6 +289,8 @@ pub fn check_scene_for_path(
             resolved.canvas.duration,
             None,
             &layout,
+            &pin3d_sources,
+            false,
             None,
             false,
             base_dir,
@@ -294,8 +301,8 @@ pub fn check_scene_for_path(
         );
     }
 
-    lint_text_reading_times(&resolved, &mut diagnostics);
-    crate::geometry_check::lint_visual_geometry(&resolved, &layout, &mut diagnostics);
+    lint_text_reading_times(&resolved, &pin3d_sources, &mut diagnostics);
+    crate::geometry_check::lint_visual_geometry(&resolved, &layout, &pin3d_sources, &mut diagnostics);
 
     let rhythm = analyze_rhythm_with_layout(&resolved, &layout);
     for v in &rhythm.wcag_flash_violations {
@@ -497,6 +504,32 @@ fn lint_camera(
     lint_effects_anims(&cam.effects, base_ptr, cam_id, base_dir, diagnostics);
 }
 
+pub(crate) fn collect_pin3d_sources(scene: &ResolvedScene) -> HashSet<String> {
+    fn walk(nodes: &[ResolvedNode], out: &mut HashSet<String>) {
+        for n in nodes {
+            if n.hidden {
+                continue;
+            }
+            match &n.content {
+                ResolvedContent::Gpu { op, inputs, .. } if op == "pin3d" => {
+                    if let Some(src) = inputs.get("source") {
+                        out.insert(src.clone());
+                    }
+                }
+                ResolvedContent::Group { children, .. } => walk(children, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = HashSet::new();
+    walk(&scene.nodes, &mut out);
+    for shot in &scene.shots {
+        walk(&shot.nodes, &mut out);
+    }
+    walk(&scene.hud, &mut out);
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn lint_siblings<'a>(
     nodes: &'a [ResolvedNode],
@@ -504,6 +537,8 @@ fn lint_siblings<'a>(
     stage_duration: f64,
     stage_camera: Option<&ResolvedCamera>,
     layout: &LayoutMap,
+    pin3d_sources: &HashSet<String>,
+    in_pin3d_source: bool,
     inherited_bg: Option<[f64; 3]>,
     clipped: bool,
     base_dir: Option<&Path>,
@@ -514,21 +549,25 @@ fn lint_siblings<'a>(
 ) {
     let mut backdrops: Vec<(RectBox, f64, f64, SiblingBackdrop)> = Vec::new();
     for node in nodes {
-        if node.hidden {
+        let is_pin3d_root = node.hidden && pin3d_sources.contains(&node.id);
+        if node.hidden && !is_pin3d_root {
             continue;
         }
-        let mut effective_bg = inherited_bg;
-        if let Some(r) = layout.boxes.get(&node.id).copied() {
-            for (br, bt_in, bt_out, kind) in backdrops.iter().rev() {
-                if *bt_in <= node.time_in + 1e-4
-                    && *bt_out >= node.time_out - 1e-4
-                    && rect_covers(*br, r)
-                {
-                    effective_bg = match kind {
-                        SiblingBackdrop::Color(rgb) => Some(*rgb),
-                        SiblingBackdrop::DynamicGpu => None,
-                    };
-                    break;
+        let node_in_pin3d = in_pin3d_source || is_pin3d_root;
+        let mut effective_bg = if is_pin3d_root { None } else { inherited_bg };
+        if !is_pin3d_root {
+            if let Some(r) = layout.boxes.get(&node.id).copied() {
+                for (br, bt_in, bt_out, kind) in backdrops.iter().rev() {
+                    if *bt_in <= node.time_in + 1e-4
+                        && *bt_out >= node.time_out - 1e-4
+                        && rect_covers(*br, r)
+                    {
+                        effective_bg = match kind {
+                            SiblingBackdrop::Color(rgb) => Some(*rgb),
+                            SiblingBackdrop::DynamicGpu => None,
+                        };
+                        break;
+                    }
                 }
             }
         }
@@ -538,6 +577,8 @@ fn lint_siblings<'a>(
             stage_duration,
             stage_camera,
             layout,
+            pin3d_sources,
+            node_in_pin3d,
             effective_bg,
             clipped,
             base_dir,
@@ -546,6 +587,9 @@ fn lint_siblings<'a>(
             seen_ids,
             out,
         );
+        if is_pin3d_root {
+            continue;
+        }
         let backdrop_rect = match (&node.content, layout.boxes.get(&node.id).copied()) {
             (ResolvedContent::Path { d, stroke, .. }, Some(r)) => {
                 let sw = stroke.as_ref().map(|s| s.width).unwrap_or(0.0);
@@ -598,6 +642,8 @@ fn lint_node<'a>(
     stage_duration: f64,
     stage_camera: Option<&ResolvedCamera>,
     layout: &LayoutMap,
+    pin3d_sources: &HashSet<String>,
+    in_pin3d_source: bool,
     inherited_bg: Option<[f64; 3]>,
     clipped: bool,
     base_dir: Option<&Path>,
@@ -696,7 +742,7 @@ fn lint_node<'a>(
         _ => rect,
     };
     if let Some(r) = eff_rect {
-        if r.width > 0.0 && r.height > 0.0 && !is_clipped {
+        if r.width > 0.0 && r.height > 0.0 && !is_clipped && !in_pin3d_source {
             let is_text = matches!(node.content, ResolvedContent::Text { .. });
             let is_leaf = !matches!(node.content, ResolvedContent::Group { .. } | ResolvedContent::Gpu { .. });
             if !is_text && is_leaf && node.depth.is_none() && stage_camera.is_none() {
@@ -1012,6 +1058,8 @@ fn lint_node<'a>(
                 stage_duration,
                 stage_camera,
                 layout,
+                pin3d_sources,
+                in_pin3d_source,
                 next_bg,
                 is_clipped || *clip,
                 base_dir,
@@ -1020,6 +1068,46 @@ fn lint_node<'a>(
                 seen_ids,
                 out,
             );
+        }
+        ResolvedContent::Gpu { op, params, .. } => {
+            if op == "raymarch" {
+                if params.contains_key("motion_blur") {
+                    out.push(Diagnostic {
+                        severity: Severity::Warning,
+                        code: "unsupported_gpu_param".to_string(),
+                        message: format!(
+                            "raymarch node `{}` sets `motion_blur`, which ultrafast does not support on `raymarch` and ignores",
+                            node.id
+                        ),
+                        json_pointer: format!("{}/params/motion_blur", node.pointer),
+                        node_id: Some(node.id.clone()),
+                        time: Some(node.time_in),
+                        fix_hint: Some(
+                            "Remove `motion_blur` from `raymarch` params; to keep raymarch fast, omit `canvas.motion_blur` (or set `shutter: 0`) or use rasterized `render3d`."
+                                .to_string(),
+                        ),
+                    });
+                }
+                if let Some(mb) = &scene.canvas.motion_blur {
+                    if mb.shutter > 0.0 && mb.samples > 1 {
+                        out.push(Diagnostic {
+                            severity: Severity::Warning,
+                            code: "raymarch_with_motion_blur".to_string(),
+                            message: format!(
+                                "raymarch node `{}` inherits `canvas.motion_blur` ({} samples), which multiplies raymarch render time ~5-8x",
+                                node.id, mb.samples
+                            ),
+                            json_pointer: "/canvas/motion_blur".to_string(),
+                            node_id: Some(node.id.clone()),
+                            time: Some(node.time_in),
+                            fix_hint: Some(
+                                "Omit `canvas.motion_blur` (or set `shutter: 0`) when using `raymarch`, or switch to rasterized `render3d` + `mesh`."
+                                    .to_string(),
+                            ),
+                        });
+                    }
+                }
+            }
         }
         _ => {}
     }
@@ -1160,10 +1248,12 @@ fn collect_text_reading_spans<'a>(
     nodes: &'a [ResolvedNode],
     stage_offset: f64,
     stage_duration: f64,
+    pin3d_sources: &HashSet<String>,
     out: &mut Vec<TextReadingSpan<'a>>,
 ) {
     for node in nodes {
-        if node.hidden || node.time_in >= node.time_out {
+        let is_pin3d_root = node.hidden && pin3d_sources.contains(&node.id);
+        if (node.hidden && !is_pin3d_root) || node.time_in >= node.time_out {
             continue;
         }
         match &node.content {
@@ -1194,20 +1284,24 @@ fn collect_text_reading_spans<'a>(
                 });
             }
             ResolvedContent::Group { children, .. } => {
-                collect_text_reading_spans(children, stage_offset, stage_duration, out);
+                collect_text_reading_spans(children, stage_offset, stage_duration, pin3d_sources, out);
             }
             _ => {}
         }
     }
 }
 
-fn lint_text_reading_times(scene: &ResolvedScene, out: &mut Vec<Diagnostic>) {
+fn lint_text_reading_times(
+    scene: &ResolvedScene,
+    pin3d_sources: &HashSet<String>,
+    out: &mut Vec<Diagnostic>,
+) {
     let mut spans = Vec::new();
-    collect_text_reading_spans(&scene.nodes, 0.0, scene.canvas.duration, &mut spans);
+    collect_text_reading_spans(&scene.nodes, 0.0, scene.canvas.duration, pin3d_sources, &mut spans);
     for shot in &scene.shots {
-        collect_text_reading_spans(&shot.nodes, shot.start, shot.duration, &mut spans);
+        collect_text_reading_spans(&shot.nodes, shot.start, shot.duration, pin3d_sources, &mut spans);
     }
-    collect_text_reading_spans(&scene.hud, 0.0, scene.canvas.duration, &mut spans);
+    collect_text_reading_spans(&scene.hud, 0.0, scene.canvas.duration, pin3d_sources, &mut spans);
     spans.sort_by(|a, b| {
         a.norm_text
             .cmp(&b.norm_text)
@@ -1936,6 +2030,27 @@ fn has_placeholder(s: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn has_template_placeholder(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i + 4 <= bytes.len() {
+        if bytes[i] == b'{' && bytes[i + 1] == b'{' {
+            if let Some(end_rel) = s[i + 2..].find("}}") {
+                let inner = s[i + 2..i + 2 + end_rel].trim();
+                if !inner.is_empty()
+                    && inner
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+                {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 fn fill_strings(fill: &FillSpec) -> Vec<&str> {
     match fill {
         FillSpec::Color(c) => vec![c.as_str()],
@@ -2070,7 +2185,31 @@ fn lint_placeholders(node: &ResolvedNode, out: &mut Vec<Diagnostic>) {
                 }
             }
         }
-        ResolvedContent::Gpu { .. } => {}
+        ResolvedContent::Gpu { params, .. } => {
+            fn walk_gpu_strings<'a>(v: &'a serde_json::Value, out: &mut Vec<(&'static str, &'a str)>) {
+                match v {
+                    serde_json::Value::String(s) => {
+                        if has_template_placeholder(s) {
+                            out.push(("params", s.as_str()));
+                        }
+                    }
+                    serde_json::Value::Array(arr) => {
+                        for item in arr {
+                            walk_gpu_strings(item, out);
+                        }
+                    }
+                    serde_json::Value::Object(map) => {
+                        for val in map.values() {
+                            walk_gpu_strings(val, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for val in params.values() {
+                walk_gpu_strings(val, &mut fields);
+            }
+        }
     }
     for eff in &node.effects {
         match eff {

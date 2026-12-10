@@ -466,12 +466,23 @@ pub(crate) fn schema_topic_for_cli(topic: Option<&str>) -> Result<serde_json::Va
         }
         let backend = UltrafastBackend::discover();
         let detail = backend.op_detail(op)?;
-        return Ok(serde_json::json!({
+        let kino_notes: Option<&str> = match op {
+            "mesh" => Some("`primitive: \"path\"` auto-centers each SVG path at (0,0,0) individually; offset multi-part marks by each path's SVG bbox center relative to the viewBox center divided by `units` (SVG Y-down -> 3D Y-up). Animated params accept kino keyframes, `@markers`, and kino named eases."),
+            "render3d" => Some("Default 3D path (fast GPU rasterization). Wire a procedural equirectangular `shader` or image to `inputs.environment` for realistic metallic specular reflections. `pin3d.inputs.scene` automatically resolves to the raw unwrapped `render3d` node even if `effects` or `opacity` are applied."),
+            "pin3d" => Some("Pins a `hidden: true` 2D kino node (`inputs.source`) to a 3D world point of a `render3d` node (`inputs.scene`). `kino check` validates typography and internal layout inside `pin3d` sources automatically."),
+            "raymarch" => Some("Reserve for sculptural SDF / glossy reflection hero shots. `raymarch` has NO `motion_blur` param and inherits `canvas.motion_blur` (~8x slower): omit `canvas.motion_blur` (or set `shutter: 0`). `kino` injects `srgb()`/`srgb3()` and expands `srgb(\"#HEX\")`. Common Slang signatures: `sdBox(float3 p, float3 b, float r)`, `fbm3(float3 p, int oct)`. `pin3d` does not attach to `raymarch`."),
+            _ => None,
+        };
+        let mut res = serde_json::json!({
             "topic": format!("gpu:{op}"),
             "op": op,
-            "usage": "Use inside a `{\"type\": \"gpu\", \"op\": \"...\", \"params\": {...}, \"inputs\": {...}}` node. Wire another node's id or `\"$backdrop\"` to an input port.",
+            "usage": "Use inside a `{\"type\": \"gpu\", \"op\": \"...\", \"params\": {...}, \"inputs\": {...}}` node. Wire another node's id or `\"$backdrop\"` to an input port. Animated params accept kino keyframes, `@markers`, and kino eases.",
             "spec": detail,
-        }));
+        });
+        if let Some(notes) = kino_notes {
+            res["kino_notes"] = serde_json::json!(notes);
+        }
+        return Ok(res);
     }
     let mut val = scene_schema_topic(topic)?;
     if matches!(lower.as_str(), "gpu" | "node:gpu") {

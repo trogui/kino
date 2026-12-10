@@ -1,6 +1,7 @@
-use crate::compile::{compile_to_ultrafast, compile_to_ultrafast_with_sources};
+use crate::compile::compile_to_ultrafast_with_sources;
 use anyhow::{anyhow, Context, Result};
 use kino_core::{
+    scene::{ResolvedContent, ResolvedNode},
     Backend, BackendInfo, FrameOptions, RenderOptions, RenderResult, ResolvedScene, SheetOptions,
 };
 use serde::Deserialize;
@@ -164,11 +165,6 @@ impl UltrafastBackend {
         ))
     }
 
-    fn write_temp_doc(&self, scene: &ResolvedScene, base_dir: &Path) -> Result<TempDoc> {
-        let compiled = compile_to_ultrafast(scene);
-        self.write_temp_value(&compiled, base_dir)
-    }
-
     fn write_temp_doc_with_sources(
         &self,
         scene: &ResolvedScene,
@@ -255,7 +251,7 @@ impl Backend for UltrafastBackend {
         opts: &FrameOptions,
     ) -> Result<RenderResult> {
         let bin = self.require_binary()?;
-        let doc = self.write_temp_doc(scene, &opts.base_dir)?;
+        let (doc, sources) = self.write_temp_doc_with_sources(scene, &opts.base_dir)?;
         let started = Instant::now();
 
         let build_cmd = || {
@@ -276,6 +272,11 @@ impl Backend for UltrafastBackend {
         };
 
         let (output, recovered) = run_png_command(build_cmd, out, "uf render")?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if let Some(err_msg) = extract_slang_stderr_error(&stderr, &sources) {
+            let _ = std::fs::remove_file(out);
+            return Err(anyhow!("{err_msg}"));
+        }
         let elapsed_ms = started.elapsed().as_millis() as u64;
         let mut detail = String::from_utf8_lossy(&output.stdout).trim().to_string();
         if recovered {
@@ -300,7 +301,10 @@ impl Backend for UltrafastBackend {
         opts: &SheetOptions,
     ) -> Result<RenderResult> {
         let bin = self.require_binary()?;
-        let doc = self.write_temp_doc(scene, &opts.base_dir)?;
+        let (doc, sources) = self.write_temp_doc_with_sources(scene, &opts.base_dir)?;
+        if scene_has_slang_gpu(scene) {
+            check_doc_slang_errors(bin, &doc.path, &sources)?;
+        }
         let started = Instant::now();
 
         let build_cmd = || {
@@ -323,6 +327,11 @@ impl Backend for UltrafastBackend {
         };
 
         let (output, recovered) = run_png_command(build_cmd, out, "uf sheet")?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if let Some(err_msg) = extract_slang_stderr_error(&stderr, &sources) {
+            let _ = std::fs::remove_file(out);
+            return Err(anyhow!("{err_msg}"));
+        }
         let elapsed_ms = started.elapsed().as_millis() as u64;
         let mut detail = String::from_utf8_lossy(&output.stdout).trim().to_string();
         if recovered {
@@ -347,7 +356,10 @@ impl Backend for UltrafastBackend {
         opts: &RenderOptions,
     ) -> Result<RenderResult> {
         let bin = self.require_binary()?;
-        let doc = self.write_temp_doc(scene, &opts.base_dir)?;
+        let (doc, sources) = self.write_temp_doc_with_sources(scene, &opts.base_dir)?;
+        if scene_has_slang_gpu(scene) {
+            check_doc_slang_errors(bin, &doc.path, &sources)?;
+        }
         let started = Instant::now();
 
         let eff_fps = opts.fps.unwrap_or(scene.canvas.fps);
@@ -475,6 +487,12 @@ impl Backend for UltrafastBackend {
                 ""
             };
             return Err(anyhow!("uf export failed ({status_desc}): {detail}{hint}"));
+        }
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if let Some(err_msg) = extract_slang_stderr_error(&stderr, &sources) {
+            let _ = std::fs::remove_file(out);
+            return Err(anyhow!("{err_msg}"));
         }
 
         Ok(RenderResult {
@@ -1102,6 +1120,90 @@ pub(crate) fn is_valid_png(path: &Path) -> bool {
     saw_ihdr && saw_idat && saw_iend
 }
 
+fn nodes_have_slang_gpu(nodes: &[ResolvedNode]) -> bool {
+    nodes.iter().any(|n| match &n.content {
+        ResolvedContent::Gpu { op, .. } => {
+            matches!(op.as_str(), "shader" | "feedback" | "raymarch")
+        }
+        ResolvedContent::Group { children, .. } => nodes_have_slang_gpu(children),
+        _ => false,
+    })
+}
+
+fn scene_has_slang_gpu(scene: &ResolvedScene) -> bool {
+    nodes_have_slang_gpu(&scene.nodes)
+        || scene.shots.iter().any(|s| nodes_have_slang_gpu(&s.nodes))
+        || nodes_have_slang_gpu(&scene.hud)
+}
+
+fn remap_uf_node_ids(text: &str, sources: &BTreeMap<String, (String, String)>) -> String {
+    let mut out = text.to_string();
+    for (uf_id, (kino_id, ptr)) in sources {
+        let needle = format!("`{uf_id}`");
+        if out.contains(&needle) {
+            out = out.replace(&needle, &format!("`{kino_id}` ({ptr})"));
+        }
+    }
+    out
+}
+
+fn extract_slang_stderr_error(
+    stderr: &str,
+    sources: &BTreeMap<String, (String, String)>,
+) -> Option<String> {
+    let marker_idx = stderr.find("slang compile failed:")?;
+    let line_start = stderr[..marker_idx]
+        .rfind('\n')
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let snippet = stderr[line_start..].trim();
+    Some(format!(
+        "shader compile failed:\n{}",
+        remap_uf_node_ids(snippet, sources)
+    ))
+}
+
+fn check_doc_slang_errors(
+    bin: &Path,
+    doc_path: &Path,
+    sources: &BTreeMap<String, (String, String)>,
+) -> Result<()> {
+    let output = Command::new(bin)
+        .arg("check")
+        .arg(doc_path)
+        .output()
+        .context("failed to invoke uf check before render")?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let Ok(parsed) = serde_json::from_str::<UfCheckReport>(stdout.trim()) else {
+        return Ok(());
+    };
+    let slang_errors: Vec<String> = parsed
+        .issues
+        .into_iter()
+        .filter(|i| {
+            i.severity.eq_ignore_ascii_case("error")
+                && i.message.to_ascii_lowercase().contains("slang")
+        })
+        .map(|i| {
+            let loc = i
+                .node
+                .as_deref()
+                .and_then(|uf_id| sources.get(uf_id))
+                .map(|(kino_id, ptr)| format!("node `{kino_id}` ({ptr}): "))
+                .or_else(|| i.node.as_deref().map(|n| format!("node `{n}`: ")))
+                .unwrap_or_default();
+            format!("{loc}{}", i.message.trim())
+        })
+        .collect();
+    if slang_errors.is_empty() {
+        return Ok(());
+    }
+    Err(anyhow!(
+        "shader compile failed:\n{}",
+        slang_errors.join("\n")
+    ))
+}
+
 fn run_png_command<F>(
     build_cmd: F,
     out: &Path,
@@ -1246,5 +1348,39 @@ mod tests {
         assert_eq!(default_sheet_columns(6), 3);
         assert_eq!(default_sheet_columns(9), 3);
         assert_eq!(default_sheet_columns(12), 4);
+    }
+
+    #[test]
+    fn slang_stderr_detector_remaps_node_ids_and_detects_slang_nodes() {
+        let mut sources = BTreeMap::new();
+        sources.insert(
+            "comp_rm_2".to_string(),
+            ("hero_rm".to_string(), "/nodes/0".to_string()),
+        );
+        let stderr = "  30/30 frames\nwarning: node `comp_rm_2`: slang compile failed:\nerror[E30015]: undefined identifier 'nope'\n";
+        let err = extract_slang_stderr_error(stderr, &sources).unwrap();
+        assert!(err.contains("`hero_rm` (/nodes/0)"), "{err}");
+        assert!(err.contains("undefined identifier 'nope'"), "{err}");
+        assert!(extract_slang_stderr_error("30/30 frames\n", &sources).is_none());
+
+        let scene_rm = kino_core::resolve_scene(
+            &kino_core::parse_scene(
+                r##"{ "canvas": { "width": 320, "height": 180, "duration": 1 },
+                      "nodes": [{ "id": "rm", "type": "gpu", "op": "raymarch", "params": { "scene": "" } }] }"##,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(scene_has_slang_gpu(&scene_rm));
+
+        let scene_2d = kino_core::resolve_scene(
+            &kino_core::parse_scene(
+                r##"{ "canvas": { "width": 320, "height": 180, "duration": 1 },
+                      "nodes": [{ "id": "r", "type": "rect", "box": { "width": 100, "height": 100 }, "fill": "#ffffff" }] }"##,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(!scene_has_slang_gpu(&scene_2d));
     }
 }
