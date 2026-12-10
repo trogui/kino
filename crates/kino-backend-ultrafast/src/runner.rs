@@ -11,6 +11,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub const ULTRAFAST_VERSION: &str = "0.3.0";
 pub const ULTRAFAST_REPO: &str = "ultrafastmov/ultrafast";
+pub const KINO_RELEASE_REPO: &str = "trogui/kino";
+pub const KINO_VERSION: &str = env!("CARGO_PKG_VERSION");
+const WINDOWS_FFMPEG_VERSION: &str = "8.1";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct UfCheckIssue {
@@ -443,6 +446,14 @@ pub fn kino_cache_dir() -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
+    if cfg!(windows) {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let trimmed = local.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("kino");
+            }
+        }
+    }
     if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
         let trimmed = xdg.trim();
         if !trimmed.is_empty() {
@@ -455,6 +466,12 @@ pub fn kino_cache_dir() -> PathBuf {
             return PathBuf::from(trimmed).join(".cache").join("kino");
         }
     }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let trimmed = profile.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join(".cache").join("kino");
+        }
+    }
     std::env::temp_dir().join("kino-cache")
 }
 
@@ -462,8 +479,16 @@ pub fn cached_ultrafast_dir() -> PathBuf {
     kino_cache_dir().join("ultrafast").join(ULTRAFAST_VERSION)
 }
 
+fn uf_binary_names() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &["uf.exe", "ultrafast.exe", "uf", "ultrafast"]
+    } else {
+        &["uf", "ultrafast"]
+    }
+}
+
 fn cached_ultrafast_binary(dir: &Path) -> Option<PathBuf> {
-    for name in ["uf", "ultrafast"] {
+    for name in uf_binary_names() {
         let p = dir.join(name);
         if p.is_file() {
             return Some(p);
@@ -482,7 +507,7 @@ fn find_uf_binary() -> Option<PathBuf> {
 
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            for name in ["uf", "ultrafast"] {
+            for name in uf_binary_names() {
                 let candidate = dir.join(name);
                 if candidate.is_file() {
                     return Some(candidate);
@@ -510,6 +535,21 @@ fn find_uf_binary() -> Option<PathBuf> {
         }
     }
 
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let profile = PathBuf::from(profile);
+        for rel in [
+            "ultrafast/ultrafast.exe",
+            "ultrafast/uf.exe",
+            ".ultrafast/ultrafast.exe",
+            ".ultrafast/uf.exe",
+        ] {
+            let candidate = profile.join(rel);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
     if let Some(cached) = cached_ultrafast_binary(&cached_ultrafast_dir()) {
         return Some(cached);
     }
@@ -517,16 +557,29 @@ fn find_uf_binary() -> Option<PathBuf> {
     None
 }
 
-fn ultrafast_asset_for_target(target: &str) -> Option<(&'static str, &'static str)> {
+struct UltrafastReleaseSpec {
+    target: &'static str,
+    ext: &'static str,
+    pinned_sha256: Option<&'static str>,
+}
+
+fn ultrafast_asset_for_target(target: &str) -> Option<UltrafastReleaseSpec> {
     match target {
-        "aarch64-apple-darwin" => Some((
-            "aarch64-apple-darwin",
-            "6d5ae19a9eac709243d9aa54e3eb8750dc0bab55cc2db5b161e83acd93c5cea8",
-        )),
-        "x86_64-unknown-linux-gnu" => Some((
-            "x86_64-unknown-linux-gnu",
-            "a7b101f5bce4f2c5ba35bbe75f6b5ef5a303f5f9569cada1976ed67a90e210f4",
-        )),
+        "aarch64-apple-darwin" => Some(UltrafastReleaseSpec {
+            target: "aarch64-apple-darwin",
+            ext: "tar.gz",
+            pinned_sha256: Some("6d5ae19a9eac709243d9aa54e3eb8750dc0bab55cc2db5b161e83acd93c5cea8"),
+        }),
+        "x86_64-unknown-linux-gnu" => Some(UltrafastReleaseSpec {
+            target: "x86_64-unknown-linux-gnu",
+            ext: "tar.gz",
+            pinned_sha256: Some("a7b101f5bce4f2c5ba35bbe75f6b5ef5a303f5f9569cada1976ed67a90e210f4"),
+        }),
+        "x86_64-pc-windows-gnu" => Some(UltrafastReleaseSpec {
+            target: "x86_64-pc-windows-gnu",
+            ext: "zip",
+            pinned_sha256: None,
+        }),
         _ => None,
     }
 }
@@ -568,7 +621,7 @@ pub fn platform_support_for(os: &str, arch: &str, rosetta: bool) -> PlatformSupp
             arch: arch.to_string(),
             supported: true,
             target: Some("x86_64-unknown-linux-gnu".to_string()),
-            note: "Linux x86_64 (requires a Vulkan GPU driver and ffmpeg for video exports)".to_string(),
+            note: "Linux x86_64 (requires a Vulkan GPU driver and ffmpeg; note: WSL2 lacks NVIDIA Vulkan drivers — use native Windows kino.exe for GPU)".to_string(),
         },
         ("linux", "aarch64") => PlatformSupport {
             os: os.to_string(),
@@ -577,12 +630,19 @@ pub fn platform_support_for(os: &str, arch: &str, rosetta: bool) -> PlatformSupp
             target: None,
             note: "Linux arm64 has no prebuilt ultrafast binary (requires a Vulkan GPU, ffmpeg, and building ultrafast from source or setting KINO_UF_BIN).".to_string(),
         },
+        ("windows", "x86_64") => PlatformSupport {
+            os: os.to_string(),
+            arch: arch.to_string(),
+            supported: true,
+            target: Some("x86_64-pc-windows-gnu".to_string()),
+            note: "Windows x86_64 (experimental: requires a Vulkan GPU driver; NVENC hardware encode on NVIDIA)".to_string(),
+        },
         ("windows", _) => PlatformSupport {
             os: os.to_string(),
             arch: arch.to_string(),
             supported: false,
             target: None,
-            note: "native Windows is not supported for GPU rendering. Run kino inside WSL2 with a Vulkan/NVIDIA GPU (treated as Linux x86_64).".to_string(),
+            note: "Windows arm64 has no prebuilt Vulkan/ultrafast binary; Windows x86_64 with a Vulkan GPU is required.".to_string(),
         },
         _ => PlatformSupport {
             os: os.to_string(),
@@ -590,7 +650,7 @@ pub fn platform_support_for(os: &str, arch: &str, rosetta: bool) -> PlatformSupp
             supported: false,
             target: None,
             note: format!(
-                "unsupported platform {os}/{arch} for GPU rendering. Supported platforms: macOS Apple Silicon (arm64) and Linux x86_64 with a Vulkan GPU (or WSL2 on Windows)."
+                "unsupported platform {os}/{arch} for GPU rendering. Supported platforms: macOS Apple Silicon (arm64), Linux x86_64 with a Vulkan GPU, and Windows x86_64 (experimental) with a Vulkan GPU."
             ),
         },
     }
@@ -610,14 +670,14 @@ pub fn check_platform_support() -> PlatformSupport {
     platform_support_for(std::env::consts::OS, std::env::consts::ARCH, rosetta)
 }
 
-fn current_ultrafast_target() -> Result<(&'static str, &'static str)> {
+fn current_ultrafast_target() -> Result<UltrafastReleaseSpec> {
     let support = check_platform_support();
     let target = support
         .target
         .as_deref()
         .ok_or_else(|| anyhow!("{}", support.note))?;
     ultrafast_asset_for_target(target)
-        .ok_or_else(|| anyhow!("no pinned ultrafast release asset for target `{target}`"))
+        .ok_or_else(|| anyhow!("no ultrafast release asset configured for target `{target}`"))
 }
 
 struct TempDirGuard {
@@ -631,7 +691,8 @@ impl Drop for TempDirGuard {
 }
 
 fn download_file(url: &str, dest: &Path) -> Result<()> {
-    let curl = Command::new("curl")
+    let curl_bin = if cfg!(windows) { "curl.exe" } else { "curl" };
+    let curl = Command::new(curl_bin)
         .args(["--proto", "=https", "--tlsv1.2", "-fsSL", "--retry", "3", "-o"])
         .arg(dest)
         .arg(url)
@@ -642,6 +703,23 @@ fn download_file(url: &str, dest: &Path) -> Result<()> {
         }
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(anyhow!("curl download failed for {url}: {err}"));
+    }
+    if cfg!(windows) {
+        let ps = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Invoke-WebRequest -UseBasicParsing -Uri $args[0] -OutFile $args[1]",
+                url,
+            ])
+            .arg(dest)
+            .output()
+            .context("failed to run curl.exe or powershell to download ultrafast")?;
+        if !ps.status.success() {
+            let err = String::from_utf8_lossy(&ps.stderr).trim().to_string();
+            return Err(anyhow!("powershell download failed for {url}: {err}"));
+        }
+        return Ok(());
     }
     let wget = Command::new("wget")
         .args(["-q", "--https-only", "-O"])
@@ -673,28 +751,143 @@ fn sha256_file(path: &Path) -> Result<String> {
             }
         }
     }
-    let out = Command::new("sha256sum")
-        .arg(path)
-        .output()
-        .context("neither `shasum` nor `sha256sum` is available to verify ultrafast download")?;
-    if !out.status.success() {
-        return Err(anyhow!("sha256sum failed for {}", path.display()));
+    if let Ok(out) = Command::new("sha256sum").arg(path).output() {
+        if out.status.success() {
+            if let Some(hex) = parse_sha256_output(&String::from_utf8_lossy(&out.stdout)) {
+                return Ok(hex);
+            }
+        }
     }
-    parse_sha256_output(&String::from_utf8_lossy(&out.stdout))
-        .ok_or_else(|| anyhow!("unexpected sha256 output for {}", path.display()))
+    if cfg!(windows) {
+        let out = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "(Get-FileHash -Algorithm SHA256 -LiteralPath $args[0]).Hash",
+            ])
+            .arg(path)
+            .output()
+            .context("failed to run PowerShell Get-FileHash to verify download")?;
+        if !out.status.success() {
+            return Err(anyhow!("Get-FileHash failed for {}", path.display()));
+        }
+        return parse_sha256_output(&String::from_utf8_lossy(&out.stdout))
+            .ok_or_else(|| anyhow!("unexpected Get-FileHash output for {}", path.display()));
+    }
+    Err(anyhow!(
+        "neither `shasum` nor `sha256sum` is available to verify ultrafast download"
+    ))
+}
+
+fn extract_archive(archive: &Path, dest: &Path, is_zip: bool) -> Result<()> {
+    let tar_flag = if is_zip { "-xf" } else { "-xzf" };
+    if let Ok(out) = Command::new("tar")
+        .arg(tar_flag)
+        .arg(archive)
+        .arg("-C")
+        .arg(dest)
+        .output()
+    {
+        if out.status.success() {
+            return Ok(());
+        }
+        if !is_zip || !cfg!(windows) {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(anyhow!("failed to extract archive {}: {err}", archive.display()));
+        }
+    }
+    if is_zip && cfg!(windows) {
+        let out = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Expand-Archive -LiteralPath $args[0] -DestinationPath $args[1] -Force",
+            ])
+            .arg(archive)
+            .arg(dest)
+            .output()
+            .context("failed to extract zip archive with tar or Expand-Archive")?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(anyhow!("Expand-Archive failed: {err}"));
+        }
+        return Ok(());
+    }
+    Err(anyhow!("failed to extract archive {}", archive.display()))
+}
+
+fn ensure_windows_ffmpeg(install_dir: &Path) {
+    if !cfg!(windows) || env_flag("KINO_NO_AUTO_FFMPEG") {
+        return;
+    }
+    if install_dir.join("ffmpeg.exe").is_file() && install_dir.join("ffprobe.exe").is_file() {
+        return;
+    }
+    if Command::new("ffmpeg").arg("-version").output().map(|o| o.status.success()).unwrap_or(false) {
+        return;
+    }
+    let name = format!("ffmpeg-n{WINDOWS_FFMPEG_VERSION}-latest-win64-gpl-{WINDOWS_FFMPEG_VERSION}");
+    let url = format!("https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/{name}.zip");
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp_dir = install_dir.join(format!(".tmp-ffmpeg-{}-{stamp}", std::process::id()));
+    if std::fs::create_dir_all(&tmp_dir).is_err() {
+        return;
+    }
+    let _guard = TempDirGuard {
+        path: tmp_dir.clone(),
+    };
+    let zip_path = tmp_dir.join("ffmpeg.zip");
+    eprintln!("kino: downloading ffmpeg {WINDOWS_FFMPEG_VERSION} for Windows...");
+    if let Err(e) = download_file(&url, &zip_path) {
+        eprintln!("kino: optional ffmpeg auto-fetch failed ({e}); install ffmpeg manually (e.g. `winget install Gyan.FFmpeg`)");
+        return;
+    }
+    if let Err(e) = extract_archive(&zip_path, &tmp_dir, true) {
+        eprintln!("kino: failed to extract ffmpeg zip ({e})");
+        return;
+    }
+    let bin_dir = tmp_dir.join(&name).join("bin");
+    for exe in ["ffmpeg.exe", "ffprobe.exe"] {
+        let src = bin_dir.join(exe);
+        let dst = install_dir.join(exe);
+        if src.is_file() && !dst.is_file() {
+            let _ = std::fs::copy(&src, &dst);
+        }
+    }
 }
 
 fn fetch_and_install_ultrafast() -> Result<PathBuf> {
     let install_dir = cached_ultrafast_dir();
     if let Some(existing) = cached_ultrafast_binary(&install_dir) {
+        ensure_windows_ffmpeg(&install_dir);
         return Ok(existing);
     }
 
-    let (target, expected_sha) = current_ultrafast_target()?;
+    let spec = current_ultrafast_target()?;
+    let target = spec.target;
+    let ext = spec.ext;
+    let is_zip = ext == "zip";
     let archive_stem = format!("ultrafast-{ULTRAFAST_VERSION}-{target}");
-    let url = format!(
-        "https://github.com/{ULTRAFAST_REPO}/releases/download/v{ULTRAFAST_VERSION}/{archive_stem}.tar.gz"
-    );
+    let url = if target == "x86_64-pc-windows-gnu" {
+        if let Ok(custom) = std::env::var("KINO_ULTRAFAST_WIN_URL") {
+            custom.trim().to_string()
+        } else {
+            let repo = std::env::var("KINO_RELEASE_REPO")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| KINO_RELEASE_REPO.to_string());
+            format!(
+                "https://github.com/{repo}/releases/download/v{KINO_VERSION}/{archive_stem}.{ext}"
+            )
+        }
+    } else {
+        format!(
+            "https://github.com/{ULTRAFAST_REPO}/releases/download/v{ULTRAFAST_VERSION}/{archive_stem}.{ext}"
+        )
+    };
 
     let parent = install_dir
         .parent()
@@ -716,27 +909,28 @@ fn fetch_and_install_ultrafast() -> Result<PathBuf> {
         "kino: ultrafast not found; downloading v{ULTRAFAST_VERSION} ({target}) to {}...",
         install_dir.display()
     );
-    let archive = tmp_dir.join(format!("{archive_stem}.tar.gz"));
+    let archive = tmp_dir.join(format!("{archive_stem}.{ext}"));
     download_file(&url, &archive)?;
+
+    let expected_sha = if let Some(pinned) = spec.pinned_sha256 {
+        pinned.to_string()
+    } else {
+        let sha_path = tmp_dir.join(format!("{archive_stem}.{ext}.sha256"));
+        let sha_url = format!("{url}.sha256");
+        download_file(&sha_url, &sha_path)?;
+        let raw = std::fs::read_to_string(&sha_path)?;
+        parse_sha256_output(&raw)
+            .ok_or_else(|| anyhow!("invalid sha256 file downloaded from {sha_url}"))?
+    };
 
     let got_sha = sha256_file(&archive)?;
     if got_sha != expected_sha {
         return Err(anyhow!(
-            "SHA-256 mismatch for {archive_stem}.tar.gz: expected {expected_sha}, got {got_sha}"
+            "SHA-256 mismatch for {archive_stem}.{ext}: expected {expected_sha}, got {got_sha}"
         ));
     }
 
-    let tar_out = Command::new("tar")
-        .arg("-xzf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(&tmp_dir)
-        .output()
-        .context("failed to run `tar` to extract ultrafast archive")?;
-    if !tar_out.status.success() {
-        let err = String::from_utf8_lossy(&tar_out.stderr);
-        return Err(anyhow!("failed to extract ultrafast archive: {err}"));
-    }
+    extract_archive(&archive, &tmp_dir, is_zip)?;
 
     let extracted = tmp_dir.join(&archive_stem);
     if cached_ultrafast_binary(&extracted).is_none() {
@@ -748,6 +942,7 @@ fn fetch_and_install_ultrafast() -> Result<PathBuf> {
 
     if let Err(rename_err) = std::fs::rename(&extracted, &install_dir) {
         if let Some(existing) = cached_ultrafast_binary(&install_dir) {
+            ensure_windows_ffmpeg(&install_dir);
             return Ok(existing);
         }
         return Err(anyhow!(
@@ -755,6 +950,8 @@ fn fetch_and_install_ultrafast() -> Result<PathBuf> {
             install_dir.display()
         ));
     }
+
+    ensure_windows_ffmpeg(&install_dir);
 
     let bin = cached_ultrafast_binary(&install_dir)
         .ok_or_else(|| anyhow!("installed ultrafast directory missing binary"))?;
@@ -890,20 +1087,26 @@ mod tests {
 
     #[test]
     fn resolves_pinned_ultrafast_targets_and_parses_sha256() {
-        let (t_mac, s_mac) = ultrafast_asset_for_target("aarch64-apple-darwin").unwrap();
-        assert_eq!(t_mac, "aarch64-apple-darwin");
-        assert_eq!(s_mac.len(), 64);
+        let mac = ultrafast_asset_for_target("aarch64-apple-darwin").unwrap();
+        assert_eq!(mac.target, "aarch64-apple-darwin");
+        assert_eq!(mac.ext, "tar.gz");
+        assert_eq!(mac.pinned_sha256.unwrap().len(), 64);
 
-        let (t_lin, s_lin) = ultrafast_asset_for_target("x86_64-unknown-linux-gnu").unwrap();
-        assert_eq!(t_lin, "x86_64-unknown-linux-gnu");
-        assert_eq!(s_lin.len(), 64);
+        let lin = ultrafast_asset_for_target("x86_64-unknown-linux-gnu").unwrap();
+        assert_eq!(lin.target, "x86_64-unknown-linux-gnu");
+        assert_eq!(lin.ext, "tar.gz");
+        assert_eq!(lin.pinned_sha256.unwrap().len(), 64);
+
+        let win = ultrafast_asset_for_target("x86_64-pc-windows-gnu").unwrap();
+        assert_eq!(win.target, "x86_64-pc-windows-gnu");
+        assert_eq!(win.ext, "zip");
 
         assert!(ultrafast_asset_for_target("unknown-target").is_none());
 
         let parsed = parse_sha256_output(
             "6D5AE19A9EAC709243D9AA54E3EB8750DC0BAB55CC2DB5B161E83ACD93C5CEA8  ultrafast.tar.gz\n",
         );
-        assert_eq!(parsed.as_deref(), Some(s_mac));
+        assert_eq!(parsed.as_deref(), mac.pinned_sha256);
         assert!(parse_sha256_output("not-a-hash file").is_none());
     }
 
@@ -933,10 +1136,14 @@ mod tests {
         assert!(mac_intel.note.contains("Apple Silicon"));
         assert!(!mac_intel.note.contains("cargo install"));
 
-        let win = platform_support_for("windows", "x86_64", false);
-        assert!(!win.supported);
-        assert!(win.note.contains("WSL2"));
-        assert!(!win.note.contains("cargo install"));
+        let win_x64 = platform_support_for("windows", "x86_64", false);
+        assert!(win_x64.supported);
+        assert_eq!(win_x64.target.as_deref(), Some("x86_64-pc-windows-gnu"));
+        assert!(win_x64.note.contains("Vulkan"));
+
+        let win_arm = platform_support_for("windows", "aarch64", false);
+        assert!(!win_arm.supported);
+        assert!(win_arm.note.contains("x86_64"));
 
         let lin_x64 = platform_support_for("linux", "x86_64", false);
         assert!(lin_x64.supported);

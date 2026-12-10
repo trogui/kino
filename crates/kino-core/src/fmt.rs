@@ -196,6 +196,7 @@ pub fn scene_schema_topic(topic: Option<&str>) -> Result<Value> {
         );
         return Ok(json!({
             "topic": "audio",
+            "notes": "Bus configs sit directly under `mix` by bus name (not `mix.buses`). Example: `\"mix\": { \"loudness\": -14, \"true_peak\": -1.6, \"music\": { \"gain_db\": -2, \"duck\": { \"under\": \"sfx\", \"by\": 3.5, \"attack\": 0.03, \"release\": 0.25 } }, \"sfx\": { \"gain_db\": 0 } }`.",
             "sfx_presets": crate::sfx::SFX_PRESETS,
             "definitions": picked,
         }));

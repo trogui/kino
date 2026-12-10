@@ -25,8 +25,16 @@ jobs:
         include:
           - target: aarch64-apple-darwin
             os: macos-14
+            ext: tar.gz
+            bin: kino
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-22.04
+            ext: tar.gz
+            bin: kino
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            ext: zip
+            bin: kino.exe
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -35,7 +43,7 @@ jobs:
           targets: ${{ matrix.target }}
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }} -p kino-cli
-      - name: Package tarball and checksum
+      - name: Package archive and checksum
         shell: bash
         run: |
           set -euo pipefail
@@ -47,15 +55,21 @@ jobs:
           STEM="kino-${VERSION}-${{ matrix.target }}"
           STAGE="dist/${STEM}"
           mkdir -p "${STAGE}"
-          cp "target/${{ matrix.target }}/release/kino" "${STAGE}/kino"
-          chmod +x "${STAGE}/kino"
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "${STAGE}/${{ matrix.bin }}"
           cp README.md "${STAGE}/README.md"
           cp -R skills "${STAGE}/skills"
-          tar -C dist -czf "dist/${STEM}.tar.gz" "${STEM}"
-          if command -v shasum >/dev/null 2>&1; then
-            (cd dist && shasum -a 256 "${STEM}.tar.gz" > "${STEM}.tar.gz.sha256")
+          if [[ "${{ matrix.ext }}" == "zip" ]]; then
+            powershell -NoProfile -Command "Compress-Archive -Path 'dist/${STEM}' -DestinationPath 'dist/${STEM}.zip' -Force"
+            HASH="$(powershell -NoProfile -Command "(Get-FileHash -Algorithm SHA256 -LiteralPath 'dist/${STEM}.zip').Hash.ToLowerInvariant()")"
+            printf '%s  %s.zip\n' "${HASH}" "${STEM}" > "dist/${STEM}.zip.sha256"
           else
-            (cd dist && sha256sum "${STEM}.tar.gz" > "${STEM}.tar.gz.sha256")
+            chmod +x "${STAGE}/${{ matrix.bin }}"
+            tar -C dist -czf "dist/${STEM}.tar.gz" "${STEM}"
+            if command -v shasum >/dev/null 2>&1; then
+              (cd dist && shasum -a 256 "${STEM}.tar.gz" > "${STEM}.tar.gz.sha256")
+            else
+              (cd dist && sha256sum "${STEM}.tar.gz" > "${STEM}.tar.gz.sha256")
+            fi
           fi
       - uses: actions/upload-artifact@v4
         with:
@@ -63,9 +77,52 @@ jobs:
           path: |
             dist/kino-*.tar.gz
             dist/kino-*.tar.gz.sha256
+            dist/kino-*.zip
+            dist/kino-*.zip.sha256
+
+  build-ultrafast-windows:
+    needs: test
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - name: Install mingw-w64 and zip
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mingw-w64 zip unzip
+      - name: Cross-build ultrafast.exe v0.3.0 with Slang and licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          UF_VERSION="0.3.0"
+          SLANG_VERSION="2026.19"
+          STEM="ultrafast-${UF_VERSION}-x86_64-pc-windows-gnu"
+          git clone --depth 1 --branch "v${UF_VERSION}" https://github.com/ultrafastmov/ultrafast.git uf-src
+          mkdir -p "dist/${STEM}/slang-${SLANG_VERSION}" "dist/${STEM}/licenses"
+          curl -fsSL "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/slang-${SLANG_VERSION}-windows-x86_64.zip" -o slang.zip
+          unzip -q slang.zip -d "dist/${STEM}/slang-${SLANG_VERSION}"
+          export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
+          (cd uf-src && cargo build --release --locked --target x86_64-pc-windows-gnu -p ultrafast)
+          cp "uf-src/target/x86_64-pc-windows-gnu/release/ultrafast.exe" "dist/${STEM}/ultrafast.exe"
+          cp uf-src/LICENSE-MIT uf-src/LICENSE-APACHE "dist/${STEM}/"
+          cp uf-src/examples/assets/fonts/licenses/* "dist/${STEM}/licenses/" 2>/dev/null || true
+          cat > "dist/${STEM}/THIRD-PARTY.md" << 'EOF'
+          Bundled third-party components:
+          - ultrafast v0.3.0 (https://github.com/ultrafastmov/ultrafast), dual-licensed MIT OR Apache-2.0.
+          - Slang 2026.19 (https://github.com/shader-slang/slang), Apache-2.0 WITH LLVM-exception (see slang-2026.19/).
+          - Bundled fonts (Geist, Geist Mono, Instrument Serif, Fraunces, Unbounded), SIL OFL 1.1 (see licenses/).
+          EOF
+          (cd dist && zip -qr "${STEM}.zip" "${STEM}" && sha256sum "${STEM}.zip" > "${STEM}.zip.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ultrafast-windows
+          path: |
+            dist/ultrafast-*.zip
+            dist/ultrafast-*.zip.sha256
 
   release:
-    needs: build
+    needs: [build, build-ultrafast-windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-22.04
     steps:
@@ -81,6 +138,7 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            dist/kino-*.tar.gz
-            dist/kino-*.tar.gz.sha256
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.sha256
             dist/checksums.txt

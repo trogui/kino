@@ -423,11 +423,39 @@ pub fn run_capture(spec_path: &Path, out_override: Option<&Path>) -> Result<Capt
             }
         }
     }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let p = PathBuf::from(appdata).join("npm").join("node_modules");
+        if p.is_dir() {
+            node_paths.push(p.display().to_string());
+        }
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let npx_dir = PathBuf::from(local).join("npm-cache").join("_npx");
+        if let Ok(entries) = std::fs::read_dir(&npx_dir) {
+            let mut found: Vec<(std::time::SystemTime, String)> = Vec::new();
+            for entry in entries.flatten() {
+                let nm = entry.path().join("node_modules");
+                if nm.join("playwright").is_dir() || nm.join("playwright-core").is_dir() {
+                    let mtime = entry
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .unwrap_or(UNIX_EPOCH);
+                    found.push((mtime, nm.display().to_string()));
+                }
+            }
+            found.sort_by(|a, b| b.0.cmp(&a.0));
+            for (_, p) in found {
+                node_paths.push(p);
+            }
+        }
+    }
 
     let mut cmd = Command::new("node");
     cmd.arg(&script_path).arg(&config_path);
     if !node_paths.is_empty() {
-        cmd.env("NODE_PATH", node_paths.join(":"));
+        let joined = std::env::join_paths(node_paths.iter().map(PathBuf::from))
+            .unwrap_or_else(|_| std::ffi::OsString::from(node_paths.join(":")));
+        cmd.env("NODE_PATH", joined);
     }
 
     let output = cmd.output().context("failed to invoke node for kino capture")?;

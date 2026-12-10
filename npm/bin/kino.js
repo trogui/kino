@@ -21,14 +21,17 @@ function isRosettaTranslated() {
 
 function resolveTarget(platform = process.platform, arch = process.arch, rosetta = isRosettaTranslated()) {
   if (platform === "darwin" && (arch === "arm64" || (arch === "x64" && rosetta))) {
-    return "aarch64-apple-darwin";
+    return { target: "aarch64-apple-darwin", ext: "tar.gz", binName: "kino" };
   }
   if (platform === "linux" && arch === "x64") {
-    return "x86_64-unknown-linux-gnu";
+    return { target: "x86_64-unknown-linux-gnu", ext: "tar.gz", binName: "kino" };
+  }
+  if (platform === "win32" && arch === "x64") {
+    return { target: "x86_64-pc-windows-msvc", ext: "zip", binName: "kino.exe" };
   }
   if (platform === "win32") {
     throw new Error(
-      "Native Windows is not supported. Run kino inside WSL2 with a Vulkan/NVIDIA GPU (treated as Linux x86_64)."
+      `Windows ${arch} is not supported. Supported platforms: macOS Apple Silicon (arm64), Linux x86_64 with a Vulkan GPU, and Windows x86_64 (experimental) with a Vulkan GPU.`
     );
   }
   if (platform === "darwin" && arch === "x64") {
@@ -38,17 +41,20 @@ function resolveTarget(platform = process.platform, arch = process.arch, rosetta
   }
   if (platform === "linux" && arch === "arm64") {
     throw new Error(
-      "Linux arm64 has no prebuilt GPU release. Supported prebuilt platforms: macOS Apple Silicon (darwin/arm64) and Linux x86_64 with a Vulkan GPU."
+      "Linux arm64 has no prebuilt GPU release. Supported prebuilt platforms: macOS Apple Silicon (darwin/arm64), Linux x86_64 with a Vulkan GPU, and Windows x86_64 (experimental) with a Vulkan GPU."
     );
   }
   throw new Error(
-    `Unsupported platform ${platform}/${arch}. Supported platforms: macOS Apple Silicon (arm64) and Linux x86_64 with a Vulkan GPU (or WSL2 on Windows).`
+    `Unsupported platform ${platform}/${arch}. Supported platforms: macOS Apple Silicon (arm64), Linux x86_64 with a Vulkan GPU, and Windows x86_64 (experimental) with a Vulkan GPU.`
   );
 }
 
 function cacheDir() {
   if (process.env.KINO_CACHE_DIR && process.env.KINO_CACHE_DIR.trim()) {
     return process.env.KINO_CACHE_DIR.trim();
+  }
+  if (process.platform === "win32" && process.env.LOCALAPPDATA && process.env.LOCALAPPDATA.trim()) {
+    return path.join(process.env.LOCALAPPDATA.trim(), "kino");
   }
   if (process.env.XDG_CACHE_HOME && process.env.XDG_CACHE_HOME.trim()) {
     return path.join(process.env.XDG_CACHE_HOME.trim(), "kino");
@@ -72,21 +78,47 @@ async function fetchBuffer(url) {
   return Buffer.from(await res.arrayBuffer());
 }
 
+function extractArchive(archivePath, tmpDir, ext) {
+  const tarArgs = ext === "zip" ? ["-xf", archivePath, "-C", tmpDir] : ["-xzf", archivePath, "-C", tmpDir];
+  const tar = spawnSync("tar", tarArgs, { encoding: "utf8" });
+  if (tar.status === 0) {
+    return;
+  }
+  if (ext === "zip" && process.platform === "win32") {
+    const ps = spawnSync(
+      "powershell",
+      [
+        "-NoProfile",
+        "-Command",
+        "Expand-Archive -LiteralPath $args[0] -DestinationPath $args[1] -Force",
+        archivePath,
+        tmpDir,
+      ],
+      { encoding: "utf8" }
+    );
+    if (ps.status === 0) {
+      return;
+    }
+    throw new Error(`Expand-Archive failed: ${ps.stderr || ps.stdout}`);
+  }
+  throw new Error(`archive extraction failed: ${tar.stderr || tar.stdout}`);
+}
+
 async function ensureBinary() {
   if (process.env.KINO_BIN && fs.existsSync(process.env.KINO_BIN)) {
     return process.env.KINO_BIN;
   }
 
-  const target = resolveTarget();
+  const { target, ext, binName } = resolveTarget();
   const binDir = path.join(cacheDir(), "bin", `v${VERSION}-${target}`);
-  const binPath = path.join(binDir, "kino");
+  const binPath = path.join(binDir, binName);
   if (fs.existsSync(binPath)) {
     return binPath;
   }
 
   const stem = `kino-${VERSION}-${target}`;
   const baseUrl = `https://github.com/${REPO}/releases/download/v${VERSION}`;
-  const archiveUrl = `${baseUrl}/${stem}.tar.gz`;
+  const archiveUrl = `${baseUrl}/${stem}.${ext}`;
   const shaUrl = `${archiveUrl}.sha256`;
 
   fs.mkdirSync(path.dirname(binDir), { recursive: true });
@@ -103,26 +135,23 @@ async function ensureBinary() {
     const actualSha = crypto.createHash("sha256").update(archiveBuf).digest("hex");
     if (actualSha !== expectedSha) {
       throw new Error(
-        `SHA-256 mismatch for ${stem}.tar.gz: expected ${expectedSha}, got ${actualSha}`
+        `SHA-256 mismatch for ${stem}.${ext}: expected ${expectedSha}, got ${actualSha}`
       );
     }
 
-    const archivePath = path.join(tmpDir, `${stem}.tar.gz`);
+    const archivePath = path.join(tmpDir, `${stem}.${ext}`);
     fs.writeFileSync(archivePath, archiveBuf);
 
-    const tar = spawnSync("tar", ["-xzf", archivePath, "-C", tmpDir], {
-      encoding: "utf8",
-    });
-    if (tar.status !== 0) {
-      throw new Error(`tar extraction failed: ${tar.stderr || tar.stdout}`);
-    }
+    extractArchive(archivePath, tmpDir, ext);
 
     const extractedDir = path.join(tmpDir, stem);
-    const extractedBin = path.join(extractedDir, "kino");
+    const extractedBin = path.join(extractedDir, binName);
     if (!fs.existsSync(extractedBin)) {
-      throw new Error(`Extracted archive missing kino binary at ${extractedBin}`);
+      throw new Error(`Extracted archive missing ${binName} at ${extractedBin}`);
     }
-    fs.chmodSync(extractedBin, 0o755);
+    if (process.platform !== "win32") {
+      fs.chmodSync(extractedBin, 0o755);
+    }
 
     try {
       fs.renameSync(extractedDir, binDir);
@@ -166,7 +195,11 @@ async function main() {
   });
 }
 
-main().catch((err) => {
-  process.stderr.write(`kino: ${err.message}\n`);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    process.stderr.write(`kino: ${err.message}\n`);
+    process.exit(1);
+  });
+} else {
+  module.exports = { resolveTarget, parseSha256, cacheDir };
+}

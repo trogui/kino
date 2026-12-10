@@ -5,9 +5,9 @@ Headless motion and video engine and MCP server for AI agents.
 ## Supported Platforms & Requirements
 
 - **macOS Apple Silicon (`arm64`, M1+):** full support (Metal + VideoToolbox; `ffmpeg` and Node/Playwright only needed for `kino capture`).
-- **Linux `x86_64` with a Vulkan GPU:** supported (requires Vulkan driver + `ffmpeg` for video export; Node/Playwright for `kino capture`).
-- **Windows:** not supported natively — use **WSL2** with a Vulkan/NVIDIA GPU (Linux `x86_64`).
-- **macOS Intel (`x86_64`), Linux `arm64`, and GPU-less servers (VPS/CI):** GPU rendering is not supported yet (no CPU backend yet).
+- **Linux `x86_64` with a Vulkan GPU:** full support (Vulkan + NVENC; requires Vulkan driver + `ffmpeg` for video export; Node/Playwright for `kino capture`).
+- **Windows `x86_64` with a Vulkan GPU:** experimental native support (`kino.exe` + `ultrafast.exe` over Vulkan/NVENC; WSL2 lacks NVIDIA Vulkan drivers so use native Windows for GPU).
+- **macOS Intel (`x86_64`), Linux `arm64`, Windows `arm64`, and GPU-less servers (VPS/CI):** GPU rendering is not supported yet (no CPU backend yet).
 
 ## MCP Quickstart
 

@@ -421,6 +421,17 @@ fn probe_playwright() -> Option<String> {
             }
         }
     }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        roots.push(PathBuf::from(appdata).join("npm").join("node_modules"));
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let npx_dir = PathBuf::from(local).join("npm-cache").join("_npx");
+        if let Ok(entries) = std::fs::read_dir(&npx_dir) {
+            for entry in entries.flatten() {
+                roots.push(entry.path().join("node_modules"));
+            }
+        }
+    }
     for root in roots {
         for pkg in ["playwright", "playwright-core"] {
             let candidate = root.join(pkg);
@@ -461,10 +472,20 @@ fn main() -> Result<()> {
                 }
             }
             let uf_info = uf.info();
-            let ffmpeg = probe_tool_version("ffmpeg", &["-version"]);
-            let ffmpeg_required = cfg!(target_os = "linux");
-            let ffmpeg_note = if ffmpeg_required {
+            let ffmpeg = probe_tool_version("ffmpeg", &["-version"]).or_else(|| {
+                let beside = uf
+                    .binary_path()
+                    .and_then(|p| p.parent())
+                    .map(|d| d.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" }));
+                beside
+                    .filter(|p| p.is_file())
+                    .and_then(|p| probe_tool_version(&p.display().to_string(), &["-version"]))
+            });
+            let ffmpeg_required = cfg!(any(target_os = "linux", target_os = "windows"));
+            let ffmpeg_note = if cfg!(target_os = "linux") {
                 "required on Linux for video exports (and for `kino capture` clips)"
+            } else if cfg!(target_os = "windows") {
+                "required on Windows for video exports (auto-downloaded beside ultrafast.exe, or install via `winget install Gyan.FFmpeg`)"
             } else {
                 "optional on macOS (only needed for `kino capture` live clips)"
             };
@@ -554,7 +575,11 @@ fn main() -> Result<()> {
                 } else if !uf_info.available {
                     println!("\nRun `kino doctor --install` to download ultrafast v{ULTRAFAST_VERSION} automatically.");
                 } else if ffmpeg_required && ffmpeg.is_none() {
-                    println!("\nInstall `ffmpeg` via your package manager to export video on Linux.");
+                    if cfg!(windows) {
+                        println!("\nInstall `ffmpeg` (e.g. `winget install Gyan.FFmpeg`) or re-run `kino doctor --install`.");
+                    } else {
+                        println!("\nInstall `ffmpeg` via your package manager to export video on Linux.");
+                    }
                 }
             }
             if install_error.is_some() {

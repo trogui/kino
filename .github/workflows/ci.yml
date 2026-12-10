@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            bin: target/release/kino
+          - os: macos-14
+            bin: target/release/kino
+          - os: windows-latest
+            bin: target/release/kino.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run workspace unit tests
+        run: cargo test --workspace
+      - name: Build release binary
+        run: cargo build --release --locked -p kino-cli
+      - name: Smoke-test CLI and npm MCP wrapper
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="${{ matrix.bin }}"
+          "$BIN" --version
+          "$BIN" doctor --json
+          "$BIN" schema > /dev/null
+          "$BIN" schema audio > /dev/null
+          "$BIN" check examples/hello_motion.kino.json --no-uf
+          KINO_BIN="$BIN" node npm/bin/kino.js --version
+          node -e '
+            const assert = require("assert");
+            const { execFileSync } = require("child_process");
+            const { resolveTarget } = require("./npm/bin/kino.js");
+            assert.strictEqual(resolveTarget("darwin", "arm64", false).target, "aarch64-apple-darwin");
+            assert.strictEqual(resolveTarget("linux", "x64", false).target, "x86_64-unknown-linux-gnu");
+            assert.strictEqual(resolveTarget("win32", "x64", false).target, "x86_64-pc-windows-msvc");
+            assert.throws(() => resolveTarget("darwin", "x64", false), /Apple Silicon/);
+            assert.throws(() => resolveTarget("linux", "arm64", false), /Linux arm64/);
+            const req = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "ci", version: "1" } } }) + "\n"
+              + JSON.stringify({ jsonrpc: "2.0", id: 2, method: "resources/list", params: {} }) + "\n";
+            const out = execFileSync(process.execPath, ["npm/bin/kino.js", "mcp"], {
+              input: req,
+              encoding: "utf8",
+              env: { ...process.env, KINO_BIN: process.env.KINO_TEST_BIN }
+            });
+            const lines = out.trim().split(/\r?\n/).map(JSON.parse);
+            assert.strictEqual(lines.length, 2);
+            assert.ok(lines[1].result.resources.length >= 20);
+          '
+        env:
+          KINO_TEST_BIN: ${{ matrix.bin }}

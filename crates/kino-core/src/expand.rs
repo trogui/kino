@@ -182,6 +182,14 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
                 extra_audio: Vec::new(),
                 audio_time_base: shot_start,
             };
+            let outgoing_pad = scene
+                .shots
+                .get(sidx + 1)
+                .and_then(|next| next.transition.as_ref())
+                .filter(|tr| tr.kind != crate::scene::TransitionKind::Cut)
+                .map(|tr| tr.duration.unwrap_or(0.5).max(0.0))
+                .unwrap_or(0.0);
+            let node_default_out = shot_dur + outgoing_pad;
             let mut shot_nodes = Vec::new();
             for (nidx, node) in shot.nodes.iter().enumerate() {
                 let nptr = format!("{sptr}/nodes/{nidx}");
@@ -190,7 +198,7 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
                     node,
                     &nptr,
                     0.0,
-                    shot_dur,
+                    node_default_out,
                     0.0,
                     0.0,
                     &mut def_stack,

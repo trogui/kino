@@ -21,9 +21,9 @@ Headless, high-performance motion and video engine built for AI agents.
 | Platform | GPU rendering | Requirements |
 |---|---|---|
 | **macOS Apple Silicon (`arm64`, M1+)** | Full support (Metal + VideoToolbox) | `ultrafast` (auto-downloaded on first render). `ffmpeg` and Node/Playwright only if using `kino capture`. |
-| **Linux `x86_64` with Vulkan GPU** | Supported | Vulkan GPU driver + `ffmpeg` (**required** for video export); Node/Playwright only for `kino capture`. |
-| **Windows** | Not supported natively | Run inside **WSL2** with a Vulkan/NVIDIA GPU (treated as Linux `x86_64`). |
-| **macOS Intel (`x86_64`), Linux `arm64`, GPU-less VPS/CI** | Not supported | GPU required (no CPU backend yet). Only static validation/inspection works without rendering. |
+| **Linux `x86_64` with Vulkan GPU** | Full support (Vulkan + NVENC) | Vulkan GPU driver + `ffmpeg` (**required** for video export); Node/Playwright only for `kino capture`. |
+| **Windows `x86_64` with Vulkan GPU** | Experimental (native `kino.exe`, Vulkan + NVENC) | Vulkan GPU driver (`ultrafast.exe`, Slang, and `ffmpeg.exe` auto-download on first render). *Note: WSL2 does not expose NVIDIA Vulkan drivers and falls back to CPU — run native Windows `kino.exe` for GPU.* |
+| **macOS Intel (`x86_64`), Linux `arm64`, Windows `arm64`, GPU-less VPS/CI** | Not supported | GPU required (no CPU backend yet). Only static validation/inspection works without rendering. |
 
 Run `kino doctor` (or `kino doctor --install`) to inspect your OS/architecture, GPU backend, `ffmpeg`, `node`, and Playwright status.
 

@@ -1513,4 +1513,38 @@ mod tests {
 
         assert!(scene_schema_topic(Some("does_not_exist")).is_err());
     }
+
+    #[test]
+    fn shot_nodes_without_explicit_out_hold_through_outgoing_transition() {
+        let raw = r##"{
+          "canvas": { "width": 1280, "height": 720, "fps": 60, "duration": 6.0 },
+          "shots": [
+            {
+              "id": "s1",
+              "duration": 3.0,
+              "nodes": [
+                { "id": "t_auto", "type": "text", "text": "Hold", "in": 0.4, "size": 48, "box": { "x": 100, "y": 100 } },
+                { "id": "t_explicit", "type": "text", "text": "Early", "in": 0.4, "out": 2.0, "size": 48, "box": { "x": 100, "y": 200 } }
+              ]
+            },
+            {
+              "id": "s2",
+              "duration": 3.0,
+              "transition": { "kind": "push", "duration": 0.5 },
+              "nodes": [
+                { "id": "t2", "type": "text", "text": "Next", "in": 0.2, "size": 48, "box": { "x": 100, "y": 100 } }
+              ]
+            }
+          ]
+        }"##;
+        let resolved = resolve_scene(&parse_scene(raw).unwrap()).unwrap();
+        let s1 = &resolved.shots[0];
+        let t_auto = s1.nodes.iter().find(|n| n.id == "t_auto").unwrap();
+        let t_explicit = s1.nodes.iter().find(|n| n.id == "t_explicit").unwrap();
+        assert!((t_auto.time_out - 3.5).abs() < 1e-6, "got {}", t_auto.time_out);
+        assert!((t_explicit.time_out - 2.0).abs() < 1e-6, "got {}", t_explicit.time_out);
+        let s2 = &resolved.shots[1];
+        let t2 = s2.nodes.iter().find(|n| n.id == "t2").unwrap();
+        assert!((t2.time_out - 3.0).abs() < 1e-6, "got {}", t2.time_out);
+    }
 }

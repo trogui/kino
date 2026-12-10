@@ -160,14 +160,14 @@ fn build_taffy_node(
             match parent_direction {
                 Some(FlexDirection::Column) => {
                     if node.box_spec.height.is_none() {
-                        style.flex_basis = length(0.0);
-                        style.min_size.height = length(0.0);
+                        style.flex_basis = length(0.0_f32);
+                        style.min_size.height = length(0.0_f32);
                     }
                 }
                 _ => {
                     if node.box_spec.width.is_none() {
-                        style.flex_basis = length(0.0);
-                        style.min_size.width = length(0.0);
+                        style.flex_basis = length(0.0_f32);
+                        style.min_size.width = length(0.0_f32);
                     }
                 }
             }
@@ -200,7 +200,7 @@ fn build_taffy_node(
                     DisplayMode::Grid => {
                         style.display = Display::Grid;
                         let cols = l.columns.unwrap_or(2).max(1) as usize;
-                        style.grid_template_columns = vec![fr(1.0); cols];
+                        style.grid_template_columns = vec![fr(1.0_f32); cols];
                         false
                     }
                     DisplayMode::Absolute => {
@@ -352,8 +352,8 @@ fn build_taffy_node(
         | ResolvedContent::Gpu { .. } => {
             if node.fill_parent {
                 style.size = Size {
-                    width: percent(1.0),
-                    height: percent(1.0),
+                    width: percent(1.0_f32),
+                    height: percent(1.0_f32),
                 };
             } else {
                 style.size = Size {
