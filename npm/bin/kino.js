@@ -11,14 +11,38 @@ const pkg = require("../package.json");
 const REPO = process.env.KINO_RELEASE_REPO || "trogui/kino";
 const VERSION = pkg.version;
 
-function resolveTarget() {
-  const { platform, arch } = process;
-  if (platform === "darwin" && arch === "arm64") return "aarch64-apple-darwin";
-  if (platform === "darwin" && arch === "x64") return "x86_64-apple-darwin";
-  if (platform === "linux" && arch === "x64") return "x86_64-unknown-linux-gnu";
-  if (platform === "linux" && arch === "arm64") return "aarch64-unknown-linux-gnu";
+function isRosettaTranslated() {
+  if (process.platform !== "darwin" || process.arch !== "x64") return false;
+  const res = spawnSync("sysctl", ["-n", "sysctl.proc_translated"], {
+    encoding: "utf8",
+  });
+  return res.status === 0 && String(res.stdout || "").trim() === "1";
+}
+
+function resolveTarget(platform = process.platform, arch = process.arch, rosetta = isRosettaTranslated()) {
+  if (platform === "darwin" && (arch === "arm64" || (arch === "x64" && rosetta))) {
+    return "aarch64-apple-darwin";
+  }
+  if (platform === "linux" && arch === "x64") {
+    return "x86_64-unknown-linux-gnu";
+  }
+  if (platform === "win32") {
+    throw new Error(
+      "Native Windows is not supported. Run kino inside WSL2 with a Vulkan/NVIDIA GPU (treated as Linux x86_64)."
+    );
+  }
+  if (platform === "darwin" && arch === "x64") {
+    throw new Error(
+      "macOS Intel (x86_64) is not supported. kino requires Apple Silicon (M1 or later) for GPU rendering."
+    );
+  }
+  if (platform === "linux" && arch === "arm64") {
+    throw new Error(
+      "Linux arm64 has no prebuilt GPU release. Supported prebuilt platforms: macOS Apple Silicon (darwin/arm64) and Linux x86_64 with a Vulkan GPU."
+    );
+  }
   throw new Error(
-    `Unsupported platform ${platform}/${arch}. Build kino from source with Cargo: https://github.com/${REPO}`
+    `Unsupported platform ${platform}/${arch}. Supported platforms: macOS Apple Silicon (arm64) and Linux x86_64 with a Vulkan GPU (or WSL2 on Windows).`
   );
 }
 

@@ -531,36 +531,91 @@ fn ultrafast_asset_for_target(target: &str) -> Option<(&'static str, &'static st
     }
 }
 
-fn current_ultrafast_target() -> Result<(&'static str, &'static str)> {
-    let target = if cfg!(target_os = "macos") {
-        if cfg!(target_arch = "aarch64") {
-            "aarch64-apple-darwin"
-        } else if cfg!(target_arch = "x86_64") {
-            let translated = Command::new("sysctl")
-                .args(["-n", "sysctl.proc_translated"])
-                .output()
-                .ok()
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
-                .unwrap_or(false);
-            if translated {
-                "aarch64-apple-darwin"
-            } else {
-                return Err(anyhow!(
-                    "no prebuilt ultrafast binary for Intel macOS. Build from source (`cargo install ultrafast`) or set KINO_UF_BIN"
-                ));
-            }
-        } else {
-            return Err(anyhow!("unsupported macOS architecture for prebuilt ultrafast"));
-        }
-    } else if cfg!(target_os = "linux") && cfg!(target_arch = "x86_64") {
-        "x86_64-unknown-linux-gnu"
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PlatformSupport {
+    pub os: String,
+    pub arch: String,
+    pub supported: bool,
+    pub target: Option<String>,
+    pub note: String,
+}
+
+pub fn platform_support_for(os: &str, arch: &str, rosetta: bool) -> PlatformSupport {
+    match (os, arch) {
+        ("macos", "aarch64") => PlatformSupport {
+            os: os.to_string(),
+            arch: arch.to_string(),
+            supported: true,
+            target: Some("aarch64-apple-darwin".to_string()),
+            note: "macOS Apple Silicon (Metal + VideoToolbox)".to_string(),
+        },
+        ("macos", "x86_64") if rosetta => PlatformSupport {
+            os: os.to_string(),
+            arch: arch.to_string(),
+            supported: true,
+            target: Some("aarch64-apple-darwin".to_string()),
+            note: "macOS Apple Silicon via Rosetta (Metal + VideoToolbox)".to_string(),
+        },
+        ("macos", "x86_64") => PlatformSupport {
+            os: os.to_string(),
+            arch: arch.to_string(),
+            supported: false,
+            target: None,
+            note: "macOS requires Apple Silicon (M1 or later) for GPU rendering; Intel Macs (x86_64) are not supported.".to_string(),
+        },
+        ("linux", "x86_64") => PlatformSupport {
+            os: os.to_string(),
+            arch: arch.to_string(),
+            supported: true,
+            target: Some("x86_64-unknown-linux-gnu".to_string()),
+            note: "Linux x86_64 (requires a Vulkan GPU driver and ffmpeg for video exports)".to_string(),
+        },
+        ("linux", "aarch64") => PlatformSupport {
+            os: os.to_string(),
+            arch: arch.to_string(),
+            supported: false,
+            target: None,
+            note: "Linux arm64 has no prebuilt ultrafast binary (requires a Vulkan GPU, ffmpeg, and building ultrafast from source or setting KINO_UF_BIN).".to_string(),
+        },
+        ("windows", _) => PlatformSupport {
+            os: os.to_string(),
+            arch: arch.to_string(),
+            supported: false,
+            target: None,
+            note: "native Windows is not supported for GPU rendering. Run kino inside WSL2 with a Vulkan/NVIDIA GPU (treated as Linux x86_64).".to_string(),
+        },
+        _ => PlatformSupport {
+            os: os.to_string(),
+            arch: arch.to_string(),
+            supported: false,
+            target: None,
+            note: format!(
+                "unsupported platform {os}/{arch} for GPU rendering. Supported platforms: macOS Apple Silicon (arm64) and Linux x86_64 with a Vulkan GPU (or WSL2 on Windows)."
+            ),
+        },
+    }
+}
+
+pub fn check_platform_support() -> PlatformSupport {
+    let rosetta = if cfg!(target_os = "macos") && cfg!(target_arch = "x86_64") {
+        Command::new("sysctl")
+            .args(["-n", "sysctl.proc_translated"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
+            .unwrap_or(false)
     } else {
-        return Err(anyhow!(
-            "no prebuilt ultrafast binary for {}/{}. Build from source (`cargo install ultrafast`) or set KINO_UF_BIN",
-            std::env::consts::OS,
-            std::env::consts::ARCH
-        ));
+        false
     };
+    platform_support_for(std::env::consts::OS, std::env::consts::ARCH, rosetta)
+}
+
+fn current_ultrafast_target() -> Result<(&'static str, &'static str)> {
+    let support = check_platform_support();
+    let target = support
+        .target
+        .as_deref()
+        .ok_or_else(|| anyhow!("{}", support.note))?;
     ultrafast_asset_for_target(target)
         .ok_or_else(|| anyhow!("no pinned ultrafast release asset for target `{target}`"))
 }
@@ -861,5 +916,35 @@ mod tests {
         assert!(!backend.is_available());
         let err = backend.require_binary().unwrap_err().to_string();
         assert!(err.contains("kino doctor --install"));
+    }
+
+    #[test]
+    fn platform_support_messages_are_honest_per_os_and_arch() {
+        let mac_arm = platform_support_for("macos", "aarch64", false);
+        assert!(mac_arm.supported);
+        assert_eq!(mac_arm.target.as_deref(), Some("aarch64-apple-darwin"));
+
+        let mac_rosetta = platform_support_for("macos", "x86_64", true);
+        assert!(mac_rosetta.supported);
+        assert_eq!(mac_rosetta.target.as_deref(), Some("aarch64-apple-darwin"));
+
+        let mac_intel = platform_support_for("macos", "x86_64", false);
+        assert!(!mac_intel.supported);
+        assert!(mac_intel.note.contains("Apple Silicon"));
+        assert!(!mac_intel.note.contains("cargo install"));
+
+        let win = platform_support_for("windows", "x86_64", false);
+        assert!(!win.supported);
+        assert!(win.note.contains("WSL2"));
+        assert!(!win.note.contains("cargo install"));
+
+        let lin_x64 = platform_support_for("linux", "x86_64", false);
+        assert!(lin_x64.supported);
+        assert_eq!(lin_x64.target.as_deref(), Some("x86_64-unknown-linux-gnu"));
+
+        let lin_arm = platform_support_for("linux", "aarch64", false);
+        assert!(!lin_arm.supported);
+        assert!(lin_arm.note.contains("Vulkan"));
+        assert!(lin_arm.note.contains("KINO_UF_BIN"));
     }
 }

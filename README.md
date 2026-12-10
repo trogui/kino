@@ -14,6 +14,19 @@ Headless, high-performance motion and video engine built for AI agents.
 - **Layer 1 — Engine, CLI & MCP (`crates/kino-core`, `crates/kino-backend-ultrafast`, `crates/kino-cli`):** pure Rust IR, `taffy` layout, `@marker` timing, `defs`/`use`/`repeat` expansion, static + temporal checks, rhythm metrics, and pluggable render backends (GPU via `ultrafast` today; CPU fallback planned on the same `Backend` trait).
 - **Layer 2 — Agent Craft Pack (`skills/kino-craft/`):** composable direction lenses (`swiss-editorial`, `analog-print`, `technical-brutalist`, `essay-atmospheric`, `tactile-elastic`) and anti-slop 3-phase production workflow.
 
+## Supported Platforms & Requirements
+
+`kino` renders frames and video on a local GPU via `ultrafast` (no CPU render backend yet). Static checks (`kino check`, `kino inspect`, `kino schema`) work without a GPU, while `frame`, `sheet`, `compare`, `loop`, and `render` require a supported GPU:
+
+| Platform | GPU rendering | Requirements |
+|---|---|---|
+| **macOS Apple Silicon (`arm64`, M1+)** | Full support (Metal + VideoToolbox) | `ultrafast` (auto-downloaded on first render). `ffmpeg` and Node/Playwright only if using `kino capture`. |
+| **Linux `x86_64` with Vulkan GPU** | Supported | Vulkan GPU driver + `ffmpeg` (**required** for video export); Node/Playwright only for `kino capture`. |
+| **Windows** | Not supported natively | Run inside **WSL2** with a Vulkan/NVIDIA GPU (treated as Linux `x86_64`). |
+| **macOS Intel (`x86_64`), Linux `arm64`, GPU-less VPS/CI** | Not supported | GPU required (no CPU backend yet). Only static validation/inspection works without rendering. |
+
+Run `kino doctor` (or `kino doctor --install`) to inspect your OS/architecture, GPU backend, `ffmpeg`, `node`, and Playwright status.
+
 ## Install (MCP + Skill + CLI)
 
 ### MCP server (includes embedded `kino-craft` skill via MCP resources)

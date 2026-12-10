@@ -2,6 +2,13 @@
 
 Headless motion and video engine and MCP server for AI agents.
 
+## Supported Platforms & Requirements
+
+- **macOS Apple Silicon (`arm64`, M1+):** full support (Metal + VideoToolbox; `ffmpeg` and Node/Playwright only needed for `kino capture`).
+- **Linux `x86_64` with a Vulkan GPU:** supported (requires Vulkan driver + `ffmpeg` for video export; Node/Playwright for `kino capture`).
+- **Windows:** not supported natively — use **WSL2** with a Vulkan/NVIDIA GPU (Linux `x86_64`).
+- **macOS Intel (`x86_64`), Linux `arm64`, and GPU-less servers (VPS/CI):** GPU rendering is not supported yet (no CPU backend yet).
+
 ## MCP Quickstart
 
 Add `kino` to any MCP client (Claude Code, Codex, Cursor, Claude Desktop, VS Code):
