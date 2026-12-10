@@ -14,7 +14,7 @@ jobs:
         include:
           - os: ubuntu-22.04
             bin: target/release/kino
-          - os: macos-14
+          - os: macos-latest
             bin: target/release/kino
           - os: windows-latest
             bin: target/release/kino.exe
