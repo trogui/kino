@@ -1303,4 +1303,169 @@ mod tests {
             "camera pan drifted prematurely while cursor was still: p0={p0:?} p_mid={p_mid:?}"
         );
     }
+
+    #[test]
+    fn visual_geometry_detectors_catch_overflows_overlaps_and_camera_crops() {
+        let raw = r##"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 6.0, "background": "#0B0E14" },
+          "shots": [
+            {
+              "id": "s1",
+              "duration": 3.0,
+              "camera": { "zoom": 2.0 },
+              "nodes": [
+                {
+                  "id": "cropped_txt",
+                  "type": "text",
+                  "text": "Far corner headline",
+                  "size": 48,
+                  "color": "#FFFFFF",
+                  "out": 2.65,
+                  "box": { "x": 40, "y": 40, "width": 500 }
+                },
+                {
+                  "id": "tall_overflow",
+                  "type": "text",
+                  "text": "One two three four five six seven eight nine ten",
+                  "size": 44,
+                  "color": "#FFFFFF",
+                  "box": { "x": 700, "y": 400, "width": 260, "height": 40 }
+                },
+                {
+                  "id": "ov_a",
+                  "type": "text",
+                  "text": "Collision Alpha",
+                  "size": 48,
+                  "color": "#FFFFFF",
+                  "box": { "x": 700, "y": 500, "width": 400 }
+                },
+                {
+                  "id": "ov_b",
+                  "type": "text",
+                  "text": "Collision Beta",
+                  "size": 48,
+                  "color": "#FFFFFF",
+                  "box": { "x": 710, "y": 505, "width": 400 }
+                },
+                {
+                  "id": "small_box",
+                  "type": "group",
+                  "fill": "#1F2937",
+                  "box": { "x": 1200, "y": 500, "width": 120, "height": 60 },
+                  "children": [
+                    {
+                      "id": "wide_child",
+                      "type": "text",
+                      "text": "Way too wide for its card",
+                      "size": 32,
+                      "color": "#FFFFFF",
+                      "box": { "x": 0, "y": 10, "width": 500 }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "s2",
+              "duration": 3.0,
+              "transition": { "kind": "push", "duration": 0.5 },
+              "nodes": [
+                {
+                  "id": "win",
+                  "type": "window_frame",
+                  "title": "replays.lifeorb.io",
+                  "box": { "x": 100, "y": 40, "width": 1720, "height": 980 },
+                  "children": []
+                }
+              ]
+            }
+          ],
+          "hud": [
+            {
+              "id": "pill_bg",
+              "type": "rect",
+              "in": 3.0,
+              "out": 6.0,
+              "fill": "#0D0814EE",
+              "radius": 50,
+              "box": { "x": 660, "y": 24, "width": 600, "height": 96 }
+            },
+            {
+              "id": "pill_txt",
+              "type": "text",
+              "in": 3.0,
+              "out": 6.0,
+              "text": "Know your matchups. Fix your entire team fast.",
+              "font": "ultrafast:sans",
+              "size": 52,
+              "weight": 800,
+              "align": "center",
+              "color": "#FFFFFF",
+              "box": { "x": 0, "y": 44, "width": 1920 }
+            }
+          ]
+        }"##;
+        let scene = parse_scene(raw).unwrap();
+        let rep = check_scene(&scene);
+        let codes: Vec<&str> = rep.diagnostics.iter().map(|d| d.code.as_str()).collect();
+        for expected in [
+            "text_overflows_backdrop",
+            "hud_overlaps_content",
+            "text_overlap",
+            "text_height_overflow",
+            "child_overflows_container",
+            "camera_crops_text",
+            "early_exit_before_transition",
+        ] {
+            assert!(
+                codes.contains(&expected),
+                "expected diagnostic `{expected}`, got {codes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pointer_and_follow_respect_video_trim_in_and_speed() {
+        let raw = r##"{
+          "canvas": { "width": 1280, "height": 720, "fps": 60, "duration": 4.0 },
+          "events": {
+            "clip": {
+              "video": "demo.mp4",
+              "viewport": [1280, 720],
+              "waypoints": [
+                { "t": 0.0, "pos": [100, 100] },
+                { "t": 1.0, "pos": [500, 300] },
+                { "t": 3.0, "pos": [900, 500] }
+              ],
+              "clicks": [
+                { "t": 0.5, "pos": [300, 200] },
+                { "t": 2.0, "pos": [700, 400] }
+              ],
+              "keys": [
+                { "t": 0.4, "key": "x" },
+                { "t": 2.2, "key": "a" }
+              ]
+            }
+          },
+          "nodes": [
+            { "id": "vid", "type": "video", "src": "demo.mp4", "trim_in": 1.0, "speed": 2.0, "box": { "x": 0, "y": 0, "width": 1280, "height": 720 } },
+            { "id": "ptr", "type": "pointer", "events": "clip", "click_sfx": "click_soft", "key_sfx": "key_tap" }
+          ]
+        }"##;
+        let resolved = resolve_scene(&parse_scene(raw).unwrap()).unwrap();
+        let clicks: Vec<&crate::scene::ResolvedAudioTrack> = resolved
+            .audio
+            .iter()
+            .filter(|a| a.src == "sfx:click_soft")
+            .collect();
+        assert_eq!(clicks.len(), 1);
+        assert!((clicks[0].time_in - (0.5 - 0.015)).abs() < 0.01, "got {}", clicks[0].time_in);
+        let keys: Vec<&crate::scene::ResolvedAudioTrack> = resolved
+            .audio
+            .iter()
+            .filter(|a| a.src == "sfx:key_tap")
+            .collect();
+        assert_eq!(keys.len(), 1);
+        assert!((keys[0].time_in - (0.6 - 0.01)).abs() < 0.01, "got {}", keys[0].time_in);
+    }
 }

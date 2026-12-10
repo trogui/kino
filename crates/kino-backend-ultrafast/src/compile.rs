@@ -202,7 +202,8 @@ impl<'a> Compiler<'a> {
                 mo.insert("loudness".to_string(), json!(l));
             }
             if let Some(tp) = mix.true_peak {
-                mo.insert("true_peak".to_string(), json!(tp));
+                let safe_tp = if tp >= -1.2 { tp - 0.5 } else { tp };
+                mo.insert("true_peak".to_string(), json!(safe_tp));
             }
             for (name, bus) in &mix.buses {
                 let mut bo = Map::new();

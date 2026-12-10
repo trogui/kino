@@ -1,5 +1,6 @@
 use crate::layout::{
-    apply_transform_to_box, compute_layout, strip_text_markup, text_ink_box, LayoutMap, RectBox,
+    apply_transform_to_box, compute_layout, strip_text_markup, text_measured_ink_box, LayoutMap,
+    RectBox,
 };
 use crate::scene::{ResolvedContent, ResolvedNode, ResolvedScene, ResolvedTransform};
 use serde::{Deserialize, Serialize};
@@ -156,12 +157,48 @@ fn collect_inspected<'a>(
     let mut visual_box = apply_transform_to_box(layout_box, node.transform.as_ref(), t);
     let mut ink_box = match &node.content {
         ResolvedContent::Text {
-            size, line_height, ..
-        } => apply_transform_to_box(
-            text_ink_box(layout_box, *size, *line_height),
-            node.transform.as_ref(),
-            t,
-        ),
+            text,
+            font,
+            size,
+            weight,
+            line_height,
+            tracking,
+            align,
+            number,
+            decimals,
+            prefix,
+            suffix,
+            ..
+        } => {
+            let sample_text = if let Some(num) = number {
+                let v = num.eval(t);
+                let prec = decimals.unwrap_or(0) as usize;
+                format!(
+                    "{}{:.prec$}{}",
+                    prefix.as_deref().unwrap_or(""),
+                    v,
+                    suffix.as_deref().unwrap_or("")
+                )
+            } else {
+                text.clone()
+            };
+            let w_val = weight.as_ref().map(|a| a.eval(t)).unwrap_or(400.0);
+            let tr_val = tracking.as_ref().map(|a| a.eval(t)).unwrap_or(0.0);
+            apply_transform_to_box(
+                text_measured_ink_box(
+                    layout_box,
+                    &sample_text,
+                    font.as_deref(),
+                    *size,
+                    w_val,
+                    *line_height,
+                    tr_val,
+                    *align,
+                ),
+                node.transform.as_ref(),
+                t,
+            )
+        }
         _ => visual_box,
     };
     for &(anc_tr, anc_rect) in ancestors.iter().rev() {

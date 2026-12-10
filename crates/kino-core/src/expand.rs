@@ -488,7 +488,14 @@ fn map_event_pos_to_rect(
     }
 }
 
-fn find_clip_video_rect(
+struct ClipVideoInfo {
+    rect: [f64; 4],
+    fit: crate::scene::ImageFit,
+    trim_in: f64,
+    speed: f64,
+}
+
+fn find_clip_video_info(
     nodes: &[Node],
     scene: &Scene,
     clip: &crate::scene::ClipEvents,
@@ -496,7 +503,7 @@ fn find_clip_video_rect(
     offset_y: f64,
     parent_w: f64,
     parent_h: f64,
-) -> Option<([f64; 4], crate::scene::ImageFit)> {
+) -> Option<ClipVideoInfo> {
     let want_name = clip
         .video
         .as_deref()
@@ -507,14 +514,25 @@ fn find_clip_video_rect(
         let x = offset_x + bx.and_then(|b| b.x).unwrap_or(0.0);
         let y = offset_y + bx.and_then(|b| b.y).unwrap_or(0.0);
         match &n.content {
-            NodeContent::Video { src, fit, .. } => {
+            NodeContent::Video {
+                src,
+                fit,
+                trim_in,
+                speed,
+                ..
+            } => {
                 let src_name = std::path::Path::new(src)
                     .file_name()
                     .and_then(|s| s.to_str());
                 if want_name.is_none() || want_name == src_name {
                     let w = bx.and_then(|b| b.width).unwrap_or(parent_w);
                     let h = bx.and_then(|b| b.height).unwrap_or(parent_h);
-                    return Some(([x, y, w, h], *fit));
+                    return Some(ClipVideoInfo {
+                        rect: [x, y, w, h],
+                        fit: *fit,
+                        trim_in: (*trim_in).max(0.0),
+                        speed: if *speed > 1e-4 { *speed } else { 1.0 },
+                    });
                 }
             }
             NodeContent::WindowFrame {
@@ -543,7 +561,7 @@ fn find_clip_video_rect(
                 } else {
                     0.0
                 };
-                if let Some(found) = find_clip_video_rect(
+                if let Some(found) = find_clip_video_info(
                     children,
                     scene,
                     clip,
@@ -558,7 +576,7 @@ fn find_clip_video_rect(
             NodeContent::Group { children, .. } => {
                 let w = bx.and_then(|b| b.width).unwrap_or(parent_w);
                 let h = bx.and_then(|b| b.height).unwrap_or(parent_h);
-                if let Some(found) = find_clip_video_rect(children, scene, clip, x, y, w, h) {
+                if let Some(found) = find_clip_video_info(children, scene, clip, x, y, w, h) {
                     return Some(found);
                 }
             }
@@ -573,18 +591,8 @@ fn resolve_event_mapper(
     scene: &Scene,
     clip: &crate::scene::ClipEvents,
     explicit_box: Option<&BoxSpec>,
-) -> Option<([f64; 4], crate::scene::ImageFit)> {
-    if let Some(b) = explicit_box {
-        if let (Some(w), Some(h)) = (b.width, b.height) {
-            if w > 1.0 && h > 1.0 {
-                return Some((
-                    [b.x.unwrap_or(0.0), b.y.unwrap_or(0.0), w, h],
-                    crate::scene::ImageFit::Contain,
-                ));
-            }
-        }
-    }
-    find_clip_video_rect(
+) -> (Option<([f64; 4], crate::scene::ImageFit)>, f64, f64) {
+    let vid = find_clip_video_info(
         stage_nodes,
         scene,
         clip,
@@ -592,18 +600,40 @@ fn resolve_event_mapper(
         0.0,
         scene.canvas.width as f64,
         scene.canvas.height as f64,
-    )
+    );
+    let (trim_in, speed) = vid
+        .as_ref()
+        .map(|v| (v.trim_in, v.speed))
+        .unwrap_or((0.0, 1.0));
+    if let Some(b) = explicit_box {
+        if let (Some(w), Some(h)) = (b.width, b.height) {
+            if w > 1.0 && h > 1.0 {
+                return (
+                    Some((
+                        [b.x.unwrap_or(0.0), b.y.unwrap_or(0.0), w, h],
+                        crate::scene::ImageFit::Contain,
+                    )),
+                    trim_in,
+                    speed,
+                );
+            }
+        }
+    }
+    (vid.map(|v| (v.rect, v.fit)), trim_in, speed)
 }
 
 fn resolve_clip_waypoints(
     waypoints: &[crate::scene::EventWaypoint],
     time_in: f64,
+    trim_in: f64,
+    speed: f64,
     fallback: [f64; 2],
     map_pt: impl Fn([f64; 2]) -> [f64; 2],
 ) -> ResolvedAnim<[f64; 2]> {
     if waypoints.is_empty() {
         return ResolvedAnim::Static(fallback);
     }
+    let inv_speed = 1.0 / speed.max(1e-4);
     if waypoints.len() == 1 {
         return ResolvedAnim::Static(map_pt(waypoints[0].pos));
     }
@@ -625,11 +655,31 @@ fn resolve_clip_waypoints(
                 }
             }
         };
-        keys.push(ResolvedKeyframe {
-            t: time_in + w.t,
-            v: p,
-            ease,
-        });
+        let t = time_in + (w.t - trim_in) * inv_speed;
+        keys.push(ResolvedKeyframe { t, v: p, ease });
+    }
+    if trim_in > 1e-6 {
+        let eval_anim = ResolvedAnim::Keys(keys.clone());
+        let mut trimmed: Vec<ResolvedKeyframe<[f64; 2]>> = Vec::with_capacity(keys.len());
+        let first_after = keys.iter().position(|k| k.t > time_in + 1e-5);
+        if let Some(idx) = first_after {
+            let start_ease = if idx > 0 {
+                keys[idx - 1].ease.clone()
+            } else {
+                Ease::Named(NamedEase::Linear)
+            };
+            trimmed.push(ResolvedKeyframe {
+                t: time_in,
+                v: eval_anim.eval(time_in),
+                ease: start_ease,
+            });
+            trimmed.extend(keys.into_iter().skip(idx));
+            if trimmed.len() == 1 {
+                return ResolvedAnim::Static(trimmed[0].v);
+            }
+            return ResolvedAnim::Keys(trimmed);
+        }
+        return ResolvedAnim::Static(eval_anim.eval(time_in));
     }
     ResolvedAnim::Keys(keys)
 }
@@ -689,7 +739,8 @@ fn resolve_follow_source(
                     pointer: pointer.to_string(),
                     message: format!("unknown events clip `{ev_name}` referenced by pointer `{}`", fl.pointer),
                 })?;
-                let mapper = resolve_event_mapper(scope_nodes, scene, clip, pnode.box_spec.as_ref());
+                let (mapper, trim_in, speed) =
+                    resolve_event_mapper(scope_nodes, scene, clip, pnode.box_spec.as_ref());
                 let vp = clip.viewport.unwrap_or([scene.canvas.width, scene.canvas.height]);
                 let map_pt = |pt: [f64; 2]| match mapper {
                     Some((rect, fit)) => map_event_pos_to_rect(pt, vp, rect, fit),
@@ -698,10 +749,17 @@ fn resolve_follow_source(
                 let pos_anim = resolve_clip_waypoints(
                     &clip.waypoints,
                     p_in,
+                    trim_in,
+                    speed,
                     [scene.canvas.width as f64 * 0.5, scene.canvas.height as f64 * 0.5],
                     map_pt,
                 );
-                let ctimes: Vec<f64> = clip.clicks.iter().map(|c| p_in + c.t).collect();
+                let ctimes: Vec<f64> = clip
+                    .clicks
+                    .iter()
+                    .filter(|c| c.t >= trim_in - 1e-4)
+                    .map(|c| p_in + (c.t - trim_in) / speed)
+                    .collect();
                 return Ok((pos_anim, ctimes));
             }
             let pos_anim = if !waypoints.is_empty() {
@@ -755,7 +813,7 @@ fn resolve_follow_source(
         }
     }
     if let Some(clip) = scene.events.get(&fl.pointer) {
-        let mapper = resolve_event_mapper(scope_nodes, scene, clip, None);
+        let (mapper, trim_in, speed) = resolve_event_mapper(scope_nodes, scene, clip, None);
         let vp = clip.viewport.unwrap_or([scene.canvas.width, scene.canvas.height]);
         let map_pt = |pt: [f64; 2]| match mapper {
             Some((rect, fit)) => map_event_pos_to_rect(pt, vp, rect, fit),
@@ -764,10 +822,17 @@ fn resolve_follow_source(
         let pos_anim = resolve_clip_waypoints(
             &clip.waypoints,
             0.0,
+            trim_in,
+            speed,
             [scene.canvas.width as f64 * 0.5, scene.canvas.height as f64 * 0.5],
             map_pt,
         );
-        let ctimes: Vec<f64> = clip.clicks.iter().map(|c| c.t).collect();
+        let ctimes: Vec<f64> = clip
+            .clicks
+            .iter()
+            .filter(|c| c.t >= trim_in - 1e-4)
+            .map(|c| (c.t - trim_in) / speed)
+            .collect();
         return Ok((pos_anim, ctimes));
     }
     Err(ExpandError::TemplateError {
@@ -1527,6 +1592,14 @@ impl<'a> ExpandCtx<'a> {
                     None
                 };
 
+                let (event_trim_in, event_speed) = if let Some(ev) = clip_events {
+                    let (_, ti, sp) =
+                        resolve_event_mapper(self.stage_nodes, self.scene, ev, node.box_spec.as_ref());
+                    (ti, sp)
+                } else {
+                    (0.0, 1.0)
+                };
+
                 let pos_anim: ResolvedAnim<[f64; 2]> = if !waypoints.is_empty() {
                     let mut ks = Vec::with_capacity(waypoints.len());
                     for (wi, wp) in waypoints.iter().enumerate() {
@@ -1560,7 +1633,7 @@ impl<'a> ExpandCtx<'a> {
                         ResolvedAnim::Keys(ks)
                     }
                 } else if let Some(ev) = clip_events {
-                    let mapper =
+                    let (mapper, trim_in, speed) =
                         resolve_event_mapper(self.stage_nodes, self.scene, ev, node.box_spec.as_ref());
                     let vp = ev
                         .viewport
@@ -1569,7 +1642,7 @@ impl<'a> ExpandCtx<'a> {
                         Some((rect, fit)) => map_event_pos_to_rect(pt, vp, rect, fit),
                         None => pt,
                     };
-                    resolve_clip_waypoints(&ev.waypoints, time_in, [0.0, 0.0], map_pt)
+                    resolve_clip_waypoints(&ev.waypoints, time_in, trim_in, speed, [0.0, 0.0], map_pt)
                 } else if let Some(p) = position {
                     p.resolve(local, time_offset).map_err(|err| ExpandError::Time {
                         pointer: format!("{pointer}/position"),
@@ -1600,8 +1673,11 @@ impl<'a> ExpandCtx<'a> {
                 if clicks.is_empty() {
                     if let Some(ev) = clip_events {
                         for ec in &ev.clicks {
+                            if ec.t < event_trim_in - 1e-4 {
+                                continue;
+                            }
                             click_times.push((
-                                time_in + ec.t,
+                                time_in + (ec.t - event_trim_in) / event_speed,
                                 "#2F6FE0".to_string(),
                                 size * 1.4,
                                 0.42,
@@ -1649,11 +1725,18 @@ impl<'a> ExpandCtx<'a> {
                         }
                     })?;
                     for (ki, ek) in ev.keys.iter().enumerate() {
+                        if ek.t < event_trim_in - 1e-4 {
+                            continue;
+                        }
                         self.extra_audio.push(ResolvedAudioTrack {
                             id: format!("{id}_key_sfx_{ki}"),
                             src: format!("sfx:{canonical}"),
                             bus: Some("sfx".to_string()),
-                            time_in: (self.audio_time_base + time_in + ek.t - 0.01).max(0.0),
+                            time_in: (self.audio_time_base
+                                + time_in
+                                + (ek.t - event_trim_in) / event_speed
+                                - 0.01)
+                                .max(0.0),
                             duration: None,
                             trim_in: 0.0,
                             volume: ResolvedAnim::Static(0.45),
@@ -1686,8 +1769,12 @@ impl<'a> ExpandCtx<'a> {
                 if drags.is_empty() {
                     if let Some(ev) = clip_events {
                         for ed in &ev.drags {
-                            if ed.to > ed.from {
-                                drag_ranges.push((time_in + ed.from, time_in + ed.to));
+                            if ed.to > ed.from && ed.to > event_trim_in {
+                                let t0 = time_in + ((ed.from - event_trim_in).max(0.0)) / event_speed;
+                                let t1 = time_in + (ed.to - event_trim_in) / event_speed;
+                                if t1 > t0 {
+                                    drag_ranges.push((t0, t1));
+                                }
                             }
                         }
                     }

@@ -1,6 +1,6 @@
 use crate::scene::{
     Align, DisplayMode, FlexDirection, Justify, ResolvedContent, ResolvedNode, ResolvedScene,
-    ResolvedTransform,
+    ResolvedTransform, TextAlign,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -687,6 +687,41 @@ pub fn text_ink_box(layout_box: RectBox, size: f64, line_height: f64) -> RectBox
         y: layout_box.y + trim,
         width: layout_box.width,
         height: (layout_box.height - 2.0 * trim).max(0.0),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn text_measured_ink_box(
+    layout_box: RectBox,
+    text: &str,
+    font: Option<&str>,
+    size: f64,
+    weight: f64,
+    line_height: f64,
+    tracking: f64,
+    align: TextAlign,
+) -> RectBox {
+    let wrap_w = if layout_box.width > 1.0 {
+        layout_box.width
+    } else {
+        1e6
+    };
+    let (est_w, est_h) =
+        estimate_text_bounds_for_font(text, font, size, line_height, wrap_w, tracking, weight);
+    let ink_w = if est_w > 0.5 { est_w } else { layout_box.width };
+    let x = match align {
+        TextAlign::Left => layout_box.x,
+        TextAlign::Center => layout_box.x + (layout_box.width - ink_w) * 0.5,
+        TextAlign::Right => layout_box.right() - ink_w,
+    };
+    let leading = ((line_height - 1.0) * size * 0.5).max(0.0);
+    let raw_h = est_h.max(size);
+    let trim = leading.min((raw_h * 0.5 - 1.0).max(0.0));
+    RectBox {
+        x,
+        y: layout_box.y + trim,
+        width: ink_w,
+        height: (raw_h - 2.0 * trim).max(size * 0.6),
     }
 }
 

@@ -959,14 +959,20 @@ for (const clip of (spec.clips || [])) {
           }
           case 'type': {
             if (step.selector) {
-              const target = await cSelCenter(step.selector);
-              if (target) {
-                await stepMoveTo(target, 280);
-                const clickT = r3(virtualT);
-                await cPage.click(step.selector);
-                clicks.push({ t: clickT, pos: [cursor[0], cursor[1]], target: step.selector });
-                if (step.clear) await cPage.fill(step.selector, '');
+              const alreadyFocused = await cPage.evaluate((sel) => {
+                const el = document.querySelector(sel);
+                return !!el && (document.activeElement === el || el.contains(document.activeElement));
+              }, step.selector).catch(() => false);
+              if (!alreadyFocused) {
+                const target = await cSelCenter(step.selector);
+                if (target) {
+                  await stepMoveTo(target, 280);
+                  const clickT = r3(virtualT);
+                  await cPage.click(step.selector);
+                  clicks.push({ t: clickT, pos: [cursor[0], cursor[1]], target: step.selector });
+                }
               }
+              if (step.clear) await cPage.fill(step.selector, '');
             }
             const delay = Math.max(16, step.delay_ms ?? 45);
             for (const ch of step.text) {
@@ -1145,14 +1151,20 @@ for (const clip of (spec.clips || [])) {
           }
           case 'type': {
             if (step.selector) {
-              const target = await cSelCenter(step.selector);
-              if (target) {
-                await smoothMove(target, 280);
-                const clickT = r3(nowSec());
-                await cPage.click(step.selector);
-                clicks.push({ t: clickT, pos: [cursor[0], cursor[1]], target: step.selector });
-                if (step.clear) await cPage.fill(step.selector, '');
+              const alreadyFocused = await cPage.evaluate((sel) => {
+                const el = document.querySelector(sel);
+                return !!el && (document.activeElement === el || el.contains(document.activeElement));
+              }, step.selector).catch(() => false);
+              if (!alreadyFocused) {
+                const target = await cSelCenter(step.selector);
+                if (target) {
+                  await smoothMove(target, 280);
+                  const clickT = r3(nowSec());
+                  await cPage.click(step.selector);
+                  clicks.push({ t: clickT, pos: [cursor[0], cursor[1]], target: step.selector });
+                }
               }
+              if (step.clear) await cPage.fill(step.selector, '');
             }
             const delay = Math.max(12, step.delay_ms ?? 45);
             for (const ch of step.text) {
