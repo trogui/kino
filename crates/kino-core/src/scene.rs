@@ -34,6 +34,22 @@ pub struct SceneMeta {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum TargetsFileSpec {
+    Single(String),
+    Multiple(Vec<String>),
+}
+
+impl TargetsFileSpec {
+    pub fn paths(&self) -> Vec<&str> {
+        match self {
+            Self::Single(s) => vec![s.as_str()],
+            Self::Multiple(v) => v.iter().map(String::as_str).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Scene {
     #[serde(default = "default_version")]
     pub version: String,
@@ -51,7 +67,7 @@ pub struct Scene {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub targets: BTreeMap<String, [f64; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub targets_file: Option<String>,
+    pub targets_file: Option<TargetsFileSpec>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub defs: BTreeMap<String, Value>,
     #[serde(default)]
@@ -137,9 +153,17 @@ pub struct CameraFrameKey {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub padding: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inset: Option<[f64; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_zoom: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ease: Option<Ease>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PointerDrag {
+    pub from: TimeSpec,
+    pub to: TimeSpec,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -824,6 +848,8 @@ pub enum NodeContent {
         waypoints: Vec<PointerWaypoint>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         clicks: Vec<PointerClick>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        drags: Vec<PointerDrag>,
         #[serde(default = "default_true")]
         constant_screen_size: bool,
     },

@@ -217,30 +217,32 @@ pub(crate) fn load_scene(path: &Path) -> Result<Scene> {
         .with_context(|| format!("failed to parse kino scene {}", path.display()))?;
     if let Some(tf) = scene.targets_file.clone() {
         let base = parent_dir(path);
-        let tpath = if Path::new(&tf).is_absolute() {
-            PathBuf::from(&tf)
-        } else {
-            base.join(&tf)
-        };
-        let raw_t = std::fs::read_to_string(&tpath)
-            .with_context(|| format!("failed to read targets_file {}", tpath.display()))?;
-        let val: serde_json::Value = serde_json::from_str(&raw_t)
-            .with_context(|| format!("failed to parse targets_file {}", tpath.display()))?;
-        let map = val
-            .get("boxes")
-            .and_then(serde_json::Value::as_object)
-            .or_else(|| val.as_object());
-        if let Some(obj) = map {
-            for (k, v) in obj {
-                if let Some(arr) = v.as_array() {
-                    if arr.len() == 4 {
-                        if let (Some(x), Some(y), Some(w), Some(h)) = (
-                            arr[0].as_f64(),
-                            arr[1].as_f64(),
-                            arr[2].as_f64(),
-                            arr[3].as_f64(),
-                        ) {
-                            scene.targets.entry(k.clone()).or_insert([x, y, w, h]);
+        for rel in tf.paths() {
+            let tpath = if Path::new(rel).is_absolute() {
+                PathBuf::from(rel)
+            } else {
+                base.join(rel)
+            };
+            let raw_t = std::fs::read_to_string(&tpath)
+                .with_context(|| format!("failed to read targets_file {}", tpath.display()))?;
+            let val: serde_json::Value = serde_json::from_str(&raw_t)
+                .with_context(|| format!("failed to parse targets_file {}", tpath.display()))?;
+            let map = val
+                .get("boxes")
+                .and_then(serde_json::Value::as_object)
+                .or_else(|| val.as_object());
+            if let Some(obj) = map {
+                for (k, v) in obj {
+                    if let Some(arr) = v.as_array() {
+                        if arr.len() == 4 {
+                            if let (Some(x), Some(y), Some(w), Some(h)) = (
+                                arr[0].as_f64(),
+                                arr[1].as_f64(),
+                                arr[2].as_f64(),
+                                arr[3].as_f64(),
+                            ) {
+                                scene.targets.entry(k.clone()).or_insert([x, y, w, h]);
+                            }
                         }
                     }
                 }
@@ -662,6 +664,9 @@ fn main() -> Result<()> {
                     rep.blocked_writes,
                     rep.elapsed_ms
                 );
+                for missing in &rep.missing_selectors {
+                    eprintln!("warn: selector matched nothing: {missing}");
+                }
             }
         }
         Commands::Loop {

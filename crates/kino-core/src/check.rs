@@ -134,12 +134,6 @@ pub fn check_scene_for_path(
     let layout = compute_layout(&resolved);
     let bg_rgb = resolved.canvas.background.as_ref().and_then(fill_primary_rgb);
     let base_dir = scene_path.and_then(|p| p.parent());
-    let cam_max_zoom = resolved
-        .camera
-        .as_ref()
-        .and_then(|c| c.zoom.as_ref())
-        .map(|z| max_anim_f64(z, resolved.canvas.duration))
-        .unwrap_or(1.0);
     let mut seen_ids = HashSet::new();
 
     lint_siblings(
@@ -149,7 +143,7 @@ pub fn check_scene_for_path(
         bg_rgb,
         false,
         base_dir,
-        cam_max_zoom,
+        1.0,
         &mut seen_ids,
         &mut diagnostics,
     );
@@ -546,13 +540,21 @@ fn lint_node(
                     dir.join(src)
                 };
                 if let Some((nat_w, nat_h)) = read_image_dimensions(&img_path) {
+                    let t0 = node.time_in.max(0.0);
+                    let t1 = node.time_out.min(scene.canvas.duration);
+                    let cam_z = scene
+                        .camera
+                        .as_ref()
+                        .and_then(|c| c.zoom.as_ref())
+                        .map(|z| max_anim_f64_window(z, t0, t1))
+                        .unwrap_or(1.0);
                     let node_s = node
                         .transform
                         .as_ref()
                         .and_then(|t| t.scale.as_ref())
-                        .map(|s| max_anim_vec2_component(s, scene.canvas.duration))
+                        .map(|s| max_anim_vec2_window(s, t0, t1))
                         .unwrap_or(1.0);
-                    let eff_scale = parent_scale * node_s;
+                    let eff_scale = cam_z * parent_scale * node_s;
                     let req_w = r.width * eff_scale;
                     let req_h = r.height * eff_scale;
                     let ratio_w = req_w / (nat_w.max(1) as f64);
@@ -579,11 +581,13 @@ fn lint_node(
             }
         }
         ResolvedContent::Group { children, clip, .. } => {
+            let t0 = node.time_in.max(0.0);
+            let t1 = node.time_out.min(scene.canvas.duration);
             let group_s = node
                 .transform
                 .as_ref()
                 .and_then(|t| t.scale.as_ref())
-                .map(|s| max_anim_vec2_component(s, scene.canvas.duration))
+                .map(|s| max_anim_vec2_window(s, t0, t1))
                 .unwrap_or(1.0);
             lint_siblings(
                 children,
@@ -1094,13 +1098,14 @@ pub fn check_rect_overlap(a: RectBox, b: RectBox) -> bool {
     a.intersects(&b)
 }
 
-fn max_anim_f64(anim: &ResolvedAnim<f64>, duration: f64) -> f64 {
+fn max_anim_f64_window(anim: &ResolvedAnim<f64>, t0: f64, t1: f64) -> f64 {
     match anim {
         ResolvedAnim::Static(v) => v.abs(),
-        ResolvedAnim::Keys(ks) => {
-            let mut m = ks.iter().map(|k| k.v.abs()).fold(1.0_f64, f64::max);
-            for i in 0..=16 {
-                let t = duration * (i as f64 / 16.0);
+        ResolvedAnim::Keys(_) => {
+            let end = t1.max(t0);
+            let mut m = anim.eval(t0).abs();
+            for i in 1..=16 {
+                let t = t0 + (end - t0) * (i as f64 / 16.0);
                 m = m.max(anim.eval(t).abs());
             }
             m
@@ -1108,16 +1113,15 @@ fn max_anim_f64(anim: &ResolvedAnim<f64>, duration: f64) -> f64 {
     }
 }
 
-fn max_anim_vec2_component(anim: &ResolvedAnim<[f64; 2]>, duration: f64) -> f64 {
+fn max_anim_vec2_window(anim: &ResolvedAnim<[f64; 2]>, t0: f64, t1: f64) -> f64 {
     match anim {
         ResolvedAnim::Static([x, y]) => x.abs().max(y.abs()),
-        ResolvedAnim::Keys(ks) => {
-            let mut m = ks
-                .iter()
-                .map(|k| k.v[0].abs().max(k.v[1].abs()))
-                .fold(1.0_f64, f64::max);
-            for i in 0..=16 {
-                let t = duration * (i as f64 / 16.0);
+        ResolvedAnim::Keys(_) => {
+            let end = t1.max(t0);
+            let [x0, y0] = anim.eval(t0);
+            let mut m = x0.abs().max(y0.abs());
+            for i in 1..=16 {
+                let t = t0 + (end - t0) * (i as f64 / 16.0);
                 let [x, y] = anim.eval(t);
                 m = m.max(x.abs().max(y.abs()));
             }

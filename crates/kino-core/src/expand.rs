@@ -127,12 +127,17 @@ fn resolve_camera(
                 })?;
                 let [x, y, w, h] = resolve_target_rect(&fk.target, scene, &format!("{ptr}/target"))?;
                 let pad = fk.padding.unwrap_or(80.0);
+                let [it, ir, ib, il] = fk.inset.unwrap_or([0.0, 0.0, 0.0, 0.0]);
+                let avail_w = (cw - il - ir).max(64.0);
+                let avail_h = (ch - it - ib).max(64.0);
                 let max_z = fk.max_zoom.unwrap_or(6.0);
-                let zx = cw / (w.max(1.0) + 2.0 * pad);
-                let zy = ch / (h.max(1.0) + 2.0 * pad);
+                let zx = avail_w / (w.max(1.0) + 2.0 * pad);
+                let zy = avail_h / (h.max(1.0) + 2.0 * pad);
                 let z = zx.min(zy).clamp(0.2, max_z);
-                let px = (x + w * 0.5) - cw * 0.5;
-                let py = (y + h * 0.5) - ch * 0.5;
+                let view_cx = il + avail_w * 0.5;
+                let view_cy = it + avail_h * 0.5;
+                let px = (x + w * 0.5) - cw * 0.5 - (view_cx - cw * 0.5) / z;
+                let py = (y + h * 0.5) - ch * 0.5 - (view_cy - ch * 0.5) / z;
                 let ease = fk
                     .ease
                     .clone()
@@ -711,6 +716,7 @@ impl<'a> ExpandCtx<'a> {
                 position,
                 waypoints,
                 clicks,
+                drags,
                 constant_screen_size,
             } => {
                 let pos_anim: ResolvedAnim<[f64; 2]> = if !waypoints.is_empty() {
@@ -772,12 +778,48 @@ impl<'a> ExpandCtx<'a> {
                     ));
                 }
 
+                let mut drag_ranges: Vec<(f64, f64)> = Vec::new();
+                for (di, dr) in drags.iter().enumerate() {
+                    let t0 = local.eval_shifted(&dr.from, time_offset).map_err(|err| {
+                        ExpandError::Time {
+                            pointer: format!("{pointer}/drags/{di}/from"),
+                            err,
+                        }
+                    })?;
+                    let t1 = local.eval_shifted(&dr.to, time_offset).map_err(|err| {
+                        ExpandError::Time {
+                            pointer: format!("{pointer}/drags/{di}/to"),
+                            err,
+                        }
+                    })?;
+                    if t1 > t0 {
+                        drag_ranges.push((t0, t1));
+                    }
+                }
+
                 let mut scale_keys: Vec<ResolvedKeyframe<[f64; 2]>> = Vec::new();
                 let mut sample_ts: Vec<f64> = vec![time_in, time_out];
                 if *constant_screen_size {
                     if let Some(ResolvedAnim::Keys(zks)) = &self.camera_zoom {
-                        for zk in zks {
-                            sample_ts.push(zk.t);
+                        let step = 1.0 / 30.0;
+                        for pair in zks.windows(2) {
+                            let t0 = pair[0].t.clamp(time_in, time_out);
+                            let t1 = pair[1].t.clamp(time_in, time_out);
+                            if t1 <= t0 {
+                                continue;
+                            }
+                            sample_ts.push(t0);
+                            if matches!(pair[0].ease, Ease::Named(NamedEase::Hold)) {
+                                if t1 - t0 > 0.002 {
+                                    sample_ts.push((t1 - 0.001).max(t0));
+                                }
+                            } else if (pair[1].v - pair[0].v).abs() > 1e-4 {
+                                let n = ((t1 - t0) / step).ceil().max(2.0) as usize;
+                                for i in 1..n {
+                                    sample_ts.push(t0 + (t1 - t0) * (i as f64 / n as f64));
+                                }
+                            }
+                            sample_ts.push(t1);
                         }
                     }
                 }
@@ -786,6 +828,12 @@ impl<'a> ExpandCtx<'a> {
                     sample_ts.push(ct);
                     sample_ts.push((ct + 0.09).min(time_out));
                     sample_ts.push((ct + 0.18).min(time_out));
+                }
+                for &(dt0, dt1) in &drag_ranges {
+                    sample_ts.push((dt0 - 0.04).max(time_in));
+                    sample_ts.push(dt0.clamp(time_in, time_out));
+                    sample_ts.push(dt1.clamp(time_in, time_out));
+                    sample_ts.push((dt1 + 0.08).min(time_out));
                 }
                 sample_ts.sort_by(|a, b| a.total_cmp(b));
                 sample_ts.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
@@ -805,11 +853,16 @@ impl<'a> ExpandCtx<'a> {
                             press = 0.84;
                         }
                     }
+                    for &(dt0, dt1) in &drag_ranges {
+                        if t >= dt0 - 1e-4 && t <= dt1 + 1e-4 {
+                            press = 0.84;
+                        }
+                    }
                     let s = inv_z * press;
                     scale_keys.push(ResolvedKeyframe {
                         t,
                         v: [s, s],
-                        ease: Ease::Named(NamedEase::OutQuad),
+                        ease: Ease::Named(NamedEase::Linear),
                     });
                 }
 

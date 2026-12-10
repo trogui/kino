@@ -860,4 +860,35 @@ mod tests {
             other => panic!("expected spotlight gpu shader, got {other:?}"),
         }
     }
+
+    #[test]
+    fn pointer_keeps_constant_size_during_camera_hold_and_supports_drag_press() {
+        let raw = r##"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 6.0 },
+          "camera": {
+            "zoom": [
+              { "t": 0.0, "v": 2.0, "ease": "hold" },
+              { "t": 3.0, "v": 1.0, "ease": "linear" },
+              { "t": 6.0, "v": 1.0 }
+            ]
+          },
+          "nodes": [
+            {
+              "id": "ptr",
+              "type": "pointer",
+              "position": [500, 500],
+              "drags": [{ "from": 4.0, "to": 5.0 }]
+            }
+          ]
+        }"##;
+        let resolved = resolve_scene(&parse_scene(raw).unwrap()).unwrap();
+        let glyph = find(&resolved.nodes, "ptr_glyph").unwrap();
+        let scale = glyph.transform.as_ref().unwrap().scale.as_ref().unwrap();
+        let [s_hold, _] = scale.eval(1.5);
+        assert!((s_hold - 0.5).abs() < 1e-3, "expected 0.5 during zoom=2 hold, got {s_hold}");
+        let [s_drag, _] = scale.eval(4.5);
+        assert!((s_drag - 0.84).abs() < 1e-3, "expected 0.84 during drag, got {s_drag}");
+        let [s_after, _] = scale.eval(5.5);
+        assert!((s_after - 1.0).abs() < 1e-3, "expected 1.0 after drag, got {s_after}");
+    }
 }

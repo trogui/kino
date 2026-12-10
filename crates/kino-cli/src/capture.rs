@@ -29,6 +29,20 @@ pub struct CaptureSpec {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CaptureDrag {
+    pub from: [f64; 2],
+    pub to: [f64; 2],
+    #[serde(default = "default_drag_steps")]
+    pub steps: u32,
+    #[serde(default)]
+    pub frames_dir: Option<String>,
+}
+
+fn default_drag_steps() -> u32 {
+    30
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CaptureShot {
     pub name: String,
     #[serde(default)]
@@ -37,6 +51,8 @@ pub struct CaptureShot {
     pub click: Option<String>,
     #[serde(default)]
     pub hover: Option<String>,
+    #[serde(default)]
+    pub drag: Option<CaptureDrag>,
     #[serde(default)]
     pub wait_for: Option<String>,
     #[serde(default)]
@@ -54,6 +70,8 @@ pub struct CaptureReport {
     pub shots: Vec<String>,
     pub box_count: usize,
     pub blocked_writes: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_selectors: Vec<String>,
     pub elapsed_ms: u64,
 }
 
@@ -128,15 +146,37 @@ pub fn run_capture(spec_path: &Path, out_override: Option<&Path>) -> Result<Capt
             node_paths.push(pw);
         }
     }
+    let mut cur = base_dir
+        .canonicalize()
+        .unwrap_or_else(|_| base_dir.to_path_buf());
+    for _ in 0..6 {
+        let nm = cur.join("node_modules");
+        if nm.is_dir() {
+            node_paths.push(nm.display().to_string());
+        }
+        if !cur.pop() {
+            break;
+        }
+    }
     if let Ok(home) = std::env::var("HOME") {
         let candidates = [
             format!("{home}/.npm-global/lib/node_modules"),
+            format!("{home}/.pnpm-global/5/node_modules"),
             "/opt/homebrew/lib/node_modules".to_string(),
             "/usr/local/lib/node_modules".to_string(),
         ];
         for c in candidates {
             if Path::new(&c).is_dir() {
                 node_paths.push(c);
+            }
+        }
+        let npx_dir = PathBuf::from(&home).join(".npm/_npx");
+        if let Ok(entries) = std::fs::read_dir(&npx_dir) {
+            for entry in entries.flatten() {
+                let nm = entry.path().join("node_modules");
+                if nm.join("playwright").is_dir() || nm.join("playwright-core").is_dir() {
+                    node_paths.push(nm.display().to_string());
+                }
             }
         }
     }
@@ -230,6 +270,7 @@ await applyHide(spec.hide);
 
 const boxes = {};
 const shots = [];
+const missingSelectors = [];
 const shotList = spec.shots && spec.shots.length > 0 ? spec.shots : [{ name: 'capture', selectors: {} }];
 
 for (const shot of shotList) {
@@ -246,6 +287,24 @@ for (const shot of shotList) {
   }
   if (shot.click) {
     await page.click(shot.click);
+  }
+  if (shot.drag) {
+    const { from, to, steps = 30, frames_dir } = shot.drag;
+    const fdir = frames_dir ? path.join(out_dir, frames_dir) : null;
+    if (fdir) fs.mkdirSync(fdir, { recursive: true });
+    await page.mouse.move(from[0], from[1]);
+    await page.mouse.down();
+    for (let i = 0; i <= steps; i++) {
+      const u = steps > 0 ? i / steps : 1;
+      const x = from[0] + (to[0] - from[0]) * u;
+      const y = from[1] + (to[1] - from[1]) * u;
+      await page.mouse.move(x, y);
+      if (fdir) {
+        const fp = path.join(fdir, `frame_${String(i).padStart(4, '0')}.png`);
+        await page.screenshot({ path: fp });
+      }
+    }
+    await page.mouse.up();
   }
   if (shot.wait_ms && shot.wait_ms > 0) {
     await page.waitForTimeout(shot.wait_ms);
@@ -264,7 +323,11 @@ for (const shot of shotList) {
           ];
           boxes[key] = rect;
           boxes[`${shot.name}.${key}`] = rect;
+        } else {
+          missingSelectors.push(`${shot.name}.${key} (${sel}): zero bounding box`);
         }
+      } else {
+        missingSelectors.push(`${shot.name}.${key} (${sel})`);
       }
     }
   }
@@ -283,6 +346,7 @@ process.stdout.write(JSON.stringify({
   shots,
   box_count: Object.keys(boxes).length,
   blocked_writes: blockedWrites,
+  missing_selectors: missingSelectors,
   elapsed_ms: 0,
 }));
 "#;

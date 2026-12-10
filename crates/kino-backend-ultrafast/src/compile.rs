@@ -182,7 +182,12 @@ impl<'a> Compiler<'a> {
                     let mut params = Map::new();
                     params.insert("anchor".to_string(), json!([cx, cy]));
                     let pos = match &cam.pan {
-                        Some(p) => anim_vec2_camera_pan_to_uf(p, [cx, cy]),
+                        Some(p) => anim_vec2_camera_pan_zoom_to_uf(
+                            p,
+                            cam.zoom.as_ref(),
+                            [cx, cy],
+                            self.scene.canvas.duration,
+                        ),
                         None => json!([cx, cy]),
                     };
                     params.insert("position".to_string(), pos);
@@ -1673,11 +1678,97 @@ fn anim_vec2_shifted_to_uf(anim: &ResolvedAnim<[f64; 2]>, base: [f64; 2]) -> Val
     }
 }
 
-fn anim_vec2_camera_pan_to_uf(anim: &ResolvedAnim<[f64; 2]>, center: [f64; 2]) -> Value {
-    match anim {
-        ResolvedAnim::Static([px, py]) => json!([center[0] - px, center[1] - py]),
-        ResolvedAnim::Keys(keys) => {
-            json!({ "keys": expand_stepped_vec2(keys, |[px, py]| [center[0] - px, center[1] - py]) })
+fn anim_vec2_camera_pan_zoom_to_uf(
+    pan: &ResolvedAnim<[f64; 2]>,
+    zoom: Option<&ResolvedAnim<f64>>,
+    center: [f64; 2],
+    duration: f64,
+) -> Value {
+    match zoom {
+        None => match pan {
+            ResolvedAnim::Static([px, py]) => json!([center[0] - px, center[1] - py]),
+            ResolvedAnim::Keys(keys) => {
+                json!({ "keys": expand_stepped_vec2(keys, |[px, py]| [center[0] - px, center[1] - py]) })
+            }
+        },
+        Some(ResolvedAnim::Static(z)) => {
+            let z = *z;
+            match pan {
+                ResolvedAnim::Static([px, py]) => json!([center[0] - px * z, center[1] - py * z]),
+                ResolvedAnim::Keys(keys) => {
+                    json!({ "keys": expand_stepped_vec2(keys, |[px, py]| [center[0] - px * z, center[1] - py * z]) })
+                }
+            }
+        }
+        Some(zoom_anim) => {
+            let mut key_times: Vec<f64> = vec![0.0, duration];
+            if let ResolvedAnim::Keys(pks) = pan {
+                for k in pks {
+                    key_times.push(k.t);
+                }
+            }
+            if let ResolvedAnim::Keys(zks) = zoom_anim {
+                for k in zks {
+                    key_times.push(k.t);
+                }
+            }
+            key_times.sort_by(|a, b| a.total_cmp(b));
+            key_times.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+
+            let mut samples: Vec<f64> = Vec::new();
+            let step = 1.0 / 30.0;
+            for pair in key_times.windows(2) {
+                let t0 = pair[0];
+                let t1 = pair[1];
+                if t1 <= t0 {
+                    continue;
+                }
+                let p0 = pan.eval(t0);
+                let z0 = zoom_anim.eval(t0);
+                let p1 = pan.eval(t1);
+                let z1 = zoom_anim.eval(t1);
+                let tm = (t0 + t1) * 0.5;
+                let pm = pan.eval(tm);
+                let zm = zoom_anim.eval(tm);
+                let pos0 = [center[0] - p0[0] * z0, center[1] - p0[1] * z0];
+                let pos1 = [center[0] - p1[0] * z1, center[1] - p1[1] * z1];
+                let posm = [center[0] - pm[0] * zm, center[1] - pm[1] * zm];
+                let diff = (pos1[0] - pos0[0])
+                    .abs()
+                    .max((pos1[1] - pos0[1]).abs())
+                    .max((posm[0] - pos0[0]).abs())
+                    .max((posm[1] - pos0[1]).abs());
+                samples.push(t0);
+                if diff > 0.25 && (t1 - t0) > step {
+                    let is_hold_seg = (posm[0] - pos0[0]).abs() < 1e-4
+                        && (posm[1] - pos0[1]).abs() < 1e-4
+                        && (pos1[0] - pos0[0]).abs() > 0.25;
+                    if is_hold_seg {
+                        samples.push((t1 - 0.001).max(t0));
+                    } else {
+                        let n = ((t1 - t0) / step).ceil() as usize;
+                        for i in 1..n {
+                            samples.push(t0 + (t1 - t0) * (i as f64 / n as f64));
+                        }
+                    }
+                }
+                samples.push(t1);
+            }
+            samples.sort_by(|a, b| a.total_cmp(b));
+            samples.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+            let keys: Vec<Value> = samples
+                .into_iter()
+                .map(|t| {
+                    let p = pan.eval(t);
+                    let z = zoom_anim.eval(t);
+                    json!({
+                        "t": (t * 10000.0).round() / 10000.0,
+                        "v": [center[0] - p[0] * z, center[1] - p[1] * z],
+                        "ease": "linear"
+                    })
+                })
+                .collect();
+            json!({ "keys": keys })
         }
     }
 }
@@ -1985,5 +2076,36 @@ mod tests {
             .1;
         assert!(remapped["params"].get("start").is_none());
         assert_eq!(remapped["params"]["time"]["keys"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn camera_frame_2d_multiplies_pan_by_zoom_and_respects_inset() {
+        let raw = r##"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 4.0 },
+          "targets": { "orbit": [100, 100, 400, 300] },
+          "camera": {
+            "frame": [
+              { "t": 0.0, "target": "orbit", "padding": 0, "max_zoom": 2.0, "inset": [0, 0, 180, 0] }
+            ]
+          },
+          "nodes": []
+        }"##;
+        let resolved = resolve_scene(&parse_scene(raw).unwrap()).unwrap();
+        let uf = compile_to_ultrafast(&resolved);
+        let cam = uf["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|n| n["op"] == "transform")
+            .unwrap();
+        let pos = cam["params"]["position"].as_array().unwrap();
+        let z = cam["params"]["scale"].as_f64().unwrap();
+        assert!((z - 2.0).abs() < 1e-6);
+        let px = pos[0].as_f64().unwrap();
+        let py = pos[1].as_f64().unwrap();
+        let landed_x = px + z * (300.0 - 960.0);
+        let landed_y = py + z * (250.0 - 540.0);
+        assert!((landed_x - 960.0).abs() < 1e-3, "landed_x={landed_x}");
+        assert!((landed_y - 450.0).abs() < 1e-3, "landed_y={landed_y}");
     }
 }
