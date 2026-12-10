@@ -642,10 +642,76 @@ pub fn text_ink_box(layout_box: RectBox, size: f64, line_height: f64) -> RectBox
     }
 }
 
+pub fn project_25d_corners(rect: RectBox, tr: &ResolvedTransform, t: f64) -> [f64; 8] {
+    let [dx, dy] = tr.translate.as_ref().map(|a| a.eval(t)).unwrap_or([0.0, 0.0]);
+    let [sx, sy] = tr.scale.as_ref().map(|a| a.eval(t)).unwrap_or([1.0, 1.0]);
+    let rz = tr.rotation.as_ref().map(|a| a.eval(t)).unwrap_or(0.0).to_radians();
+    let rx = tr.rotate_x.as_ref().map(|a| a.eval(t)).unwrap_or(0.0).to_radians();
+    let ry = tr.rotate_y.as_ref().map(|a| a.eval(t)).unwrap_or(0.0).to_radians();
+    let dz = tr.z.as_ref().map(|a| a.eval(t)).unwrap_or(0.0);
+    let persp = tr.perspective.unwrap_or(1200.0).max(100.0);
+
+    let ax = rect.x + rect.width * tr.anchor[0];
+    let ay = rect.y + rect.height * tr.anchor[1];
+
+    let corners = [
+        [rect.x, rect.y],
+        [rect.right(), rect.y],
+        [rect.right(), rect.bottom()],
+        [rect.x, rect.bottom()],
+    ];
+
+    let (cz, sz) = (rz.cos(), rz.sin());
+    let (cx_r, sx_r) = (rx.cos(), rx.sin());
+    let (cy_r, sy_r) = (ry.cos(), ry.sin());
+
+    let mut out = [0.0; 8];
+    for (i, [px0, py0]) in corners.into_iter().enumerate() {
+        let lx = (px0 - ax) * sx;
+        let ly = (py0 - ay) * sy;
+
+        let x1 = lx * cz - ly * sz;
+        let y1 = lx * sz + ly * cz;
+
+        let y2 = y1 * cx_r;
+        let z2 = y1 * sx_r;
+
+        let x3 = x1 * cy_r + z2 * sy_r;
+        let y3 = y2;
+        let z3 = -x1 * sy_r + z2 * cy_r + dz;
+
+        let denom = (1.0 - z3 / persp).max(0.05);
+        out[i * 2] = ax + dx + x3 / denom;
+        out[i * 2 + 1] = ay + dy + y3 / denom;
+    }
+    out
+}
+
 pub fn apply_transform_to_box(rect: RectBox, transform: Option<&ResolvedTransform>, t: f64) -> RectBox {
     let Some(tr) = transform else {
         return rect;
     };
+    if tr.has_perspective_3d() {
+        let pts = project_25d_corners(rect, tr, t);
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for i in 0..4 {
+            let x = pts[i * 2];
+            let y = pts[i * 2 + 1];
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+        return RectBox {
+            x: min_x,
+            y: min_y,
+            width: (max_x - min_x).max(0.0),
+            height: (max_y - min_y).max(0.0),
+        };
+    }
     let [dx, dy] = tr.translate.as_ref().map(|a| a.eval(t)).unwrap_or([0.0, 0.0]);
     let [sx, sy] = tr.scale.as_ref().map(|a| a.eval(t)).unwrap_or([1.0, 1.0]);
     let rot_deg = tr.rotation.as_ref().map(|a| a.eval(t)).unwrap_or(0.0);

@@ -41,6 +41,9 @@ pub struct RenderOptions {
     pub size: Option<String>,
     pub fps: Option<f64>,
     pub codec: Option<String>,
+    pub crf: Option<u8>,
+    pub bitrate: Option<String>,
+    pub max_bitrate: Option<String>,
     pub alpha: bool,
     pub base_dir: PathBuf,
 }

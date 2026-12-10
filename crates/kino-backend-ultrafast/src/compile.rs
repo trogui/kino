@@ -1,5 +1,5 @@
 use kino_core::curve::{Ease, NamedEase, ResolvedAnim, ResolvedKeyframe};
-use kino_core::layout::{compute_layout, strip_text_markup, LayoutMap, RectBox};
+use kino_core::layout::{compute_layout, project_25d_corners, strip_text_markup, LayoutMap, RectBox};
 use kino_core::scene::{
     BlendMode, FillSpec, GradientKind, GradientSpec, ImageFit, MaskMode, ResolvedContent,
     ResolvedEffect, ResolvedNode, ResolvedScene, StrokeSpec, TextAlign,
@@ -474,8 +474,14 @@ impl<'a> Compiler<'a> {
             }
             ResolvedContent::Gpu { op, params } => {
                 let id = self.fresh(&node.id);
-                let mut node_obj = json!({ "op": op, "params": params });
-                if op == "glass_pane" {
+                let mut compiled_params = params.clone();
+                if matches!(op.as_str(), "shader" | "feedback") {
+                    inject_slang_srgb_preamble(&mut compiled_params, "code");
+                } else if op == "raymarch" {
+                    inject_slang_srgb_preamble(&mut compiled_params, "scene");
+                }
+                let mut node_obj = json!({ "op": op, "params": compiled_params });
+                if matches!(op.as_str(), "glass_pane" | "film_look") {
                     node_obj["inputs"] = json!({ "source": backdrop_ref });
                 }
                 self.insert(id, node_obj)
@@ -483,33 +489,49 @@ impl<'a> Compiler<'a> {
         };
 
         if let Some(tr) = &node.transform {
-            let ax = rect.x + rect.width * tr.anchor[0];
-            let ay = rect.y + rect.height * tr.anchor[1];
-            let mut params = Map::new();
-            params.insert("anchor".to_string(), json!([ax, ay]));
-            let pos = match &tr.translate {
-                Some(anim) => anim_vec2_shifted_to_uf(anim, [ax, ay]),
-                None => json!([ax, ay]),
-            };
-            params.insert("position".to_string(), pos);
-            if let Some(scale) = &tr.scale {
-                params.insert("scale".to_string(), anim_vec2_to_uf(scale));
+            if tr.has_perspective_3d() && rect.width > 0.5 && rect.height > 0.5 {
+                let corners_val = compile_25d_corners(rect, tr, node.time_in, node.time_out);
+                let cp_id = self.fresh(&format!("{}_cp", node.id));
+                current = self.insert(
+                    cp_id,
+                    json!({
+                        "op": "corner_pin",
+                        "inputs": { "source": current },
+                        "params": {
+                            "source_rect": [rect.x, rect.y, rect.width, rect.height],
+                            "corners": corners_val,
+                        },
+                    }),
+                );
+            } else {
+                let ax = rect.x + rect.width * tr.anchor[0];
+                let ay = rect.y + rect.height * tr.anchor[1];
+                let mut params = Map::new();
+                params.insert("anchor".to_string(), json!([ax, ay]));
+                let pos = match &tr.translate {
+                    Some(anim) => anim_vec2_shifted_to_uf(anim, [ax, ay]),
+                    None => json!([ax, ay]),
+                };
+                params.insert("position".to_string(), pos);
+                if let Some(scale) = &tr.scale {
+                    params.insert("scale".to_string(), anim_vec2_to_uf(scale));
+                }
+                if let Some(rot) = &tr.rotation {
+                    params.insert("rotation".to_string(), anim_f64_to_uf(rot));
+                }
+                if let Some(skew) = &tr.skew {
+                    params.insert("skew".to_string(), anim_f64_to_uf(skew));
+                }
+                let xf_id = self.fresh(&format!("{}_xf", node.id));
+                current = self.insert(
+                    xf_id,
+                    json!({
+                        "op": "transform",
+                        "inputs": { "source": current },
+                        "params": Value::Object(params),
+                    }),
+                );
             }
-            if let Some(rot) = &tr.rotation {
-                params.insert("rotation".to_string(), anim_f64_to_uf(rot));
-            }
-            if let Some(skew) = &tr.skew {
-                params.insert("skew".to_string(), anim_f64_to_uf(skew));
-            }
-            let xf_id = self.fresh(&format!("{}_xf", node.id));
-            current = self.insert(
-                xf_id,
-                json!({
-                    "op": "transform",
-                    "inputs": { "source": current },
-                    "params": Value::Object(params),
-                }),
-            );
         }
 
         if let Some(mask) = &node.mask {
@@ -946,6 +968,96 @@ impl<'a> Compiler<'a> {
     }
 }
 
+fn inject_slang_srgb_preamble(params: &mut std::collections::BTreeMap<String, Value>, key: &str) {
+    let Some(code) = params.get(key).and_then(Value::as_str) else {
+        return;
+    };
+    if code.contains("srgb_ch(") || code.contains("float3 srgb(") || code.contains("float3 srgb3(") {
+        return;
+    }
+    const PREAMBLE: &str = "float srgb_ch(float c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }\nfloat3 srgb3(float3 c) { float3 x = saturate(c); return float3(srgb_ch(x.x), srgb_ch(x.y), srgb_ch(x.z)); }\nfloat3 srgb(float r, float g, float b) { return srgb3(float3(r, g, b)); }\n";
+    params.insert(key.to_string(), Value::String(format!("{PREAMBLE}{code}")));
+}
+
+fn collect_key_times_f64(anim: &Option<ResolvedAnim<f64>>, out: &mut Vec<f64>) {
+    if let Some(ResolvedAnim::Keys(ks)) = anim {
+        for k in ks {
+            out.push(k.t);
+        }
+    }
+}
+
+fn collect_key_times_vec2(anim: &Option<ResolvedAnim<[f64; 2]>>, out: &mut Vec<f64>) {
+    if let Some(ResolvedAnim::Keys(ks)) = anim {
+        for k in ks {
+            out.push(k.t);
+        }
+    }
+}
+
+fn compile_25d_corners(
+    rect: RectBox,
+    tr: &kino_core::scene::ResolvedTransform,
+    time_in: f64,
+    time_out: f64,
+) -> Value {
+    let mut key_times = Vec::new();
+    collect_key_times_vec2(&tr.translate, &mut key_times);
+    collect_key_times_vec2(&tr.scale, &mut key_times);
+    collect_key_times_f64(&tr.rotation, &mut key_times);
+    collect_key_times_f64(&tr.rotate_x, &mut key_times);
+    collect_key_times_f64(&tr.rotate_y, &mut key_times);
+    collect_key_times_f64(&tr.z, &mut key_times);
+
+    if key_times.len() < 2 {
+        return json!(project_25d_corners(rect, tr, time_in));
+    }
+
+    key_times.sort_by(|a, b| a.total_cmp(b));
+    key_times.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+
+    let mut samples: Vec<f64> = Vec::new();
+    let step = 1.0 / 30.0;
+    for pair in key_times.windows(2) {
+        let t0 = pair[0].max(time_in - 0.05);
+        let t1 = pair[1].min(time_out + 0.05);
+        if t1 < t0 {
+            continue;
+        }
+        let c0 = project_25d_corners(rect, tr, t0);
+        let c1 = project_25d_corners(rect, tr, t1);
+        let mid = (t0 + t1) * 0.5;
+        let cm = project_25d_corners(rect, tr, mid);
+        let mut max_diff = 0.0_f64;
+        for i in 0..8 {
+            max_diff = max_diff.max((c1[i] - c0[i]).abs()).max((cm[i] - c0[i]).abs());
+        }
+        samples.push(t0);
+        if max_diff > 0.25 && (t1 - t0) > step {
+            let n = ((t1 - t0) / step).ceil() as usize;
+            for i in 1..n {
+                samples.push(t0 + (t1 - t0) * (i as f64 / n as f64));
+            }
+        }
+        samples.push(t1);
+    }
+
+    samples.sort_by(|a, b| a.total_cmp(b));
+    samples.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+    if samples.is_empty() {
+        return json!(project_25d_corners(rect, tr, time_in));
+    }
+
+    let keys: Vec<Value> = samples
+        .into_iter()
+        .map(|t| {
+            let c = project_25d_corners(rect, tr, t);
+            json!({ "t": (t * 10000.0).round() / 10000.0, "v": c, "ease": "linear" })
+        })
+        .collect();
+    json!({ "keys": keys })
+}
+
 fn ease_to_uf(ease: &Ease) -> Value {
     match ease {
         Ease::Named(n) => match n {
@@ -1271,5 +1383,51 @@ mod tests {
             .1;
         let b_keys = b_op["params"]["opacity"]["keys"].as_array().unwrap();
         assert_eq!(b_keys[0]["ease"], json!({ "spring": [0.72, 2.0] }));
+    }
+
+    #[test]
+    fn injects_slang_srgb_preamble_once_and_compiles_25d_to_corner_pin() {
+        let raw = r##"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 4.0 },
+          "nodes": [
+            {
+              "id": "bg_shader",
+              "type": "gpu",
+              "op": "shader",
+              "params": {
+                "motion_blur": false,
+                "code": "float4 shade(float2 pos, float2 px) { return float4(srgb(0.04, 0.07, 0.1), 1.0); }"
+              }
+            },
+            {
+              "id": "card",
+              "type": "rect",
+              "box": { "x": 460, "y": 240, "width": 1000, "height": 600 },
+              "fill": "#F2F4F8",
+              "transform": {
+                "perspective": 1200,
+                "rotate_y": [
+                  { "t": 0.0, "v": 0.0, "ease": "whip" },
+                  { "t": 1.0, "v": 35.0 }
+                ]
+              }
+            }
+          ]
+        }"##;
+        let resolved = resolve_scene(&parse_scene(raw).unwrap()).unwrap();
+        let uf = compile_to_ultrafast(&resolved);
+        let nodes = uf["nodes"].as_object().unwrap();
+
+        let shader_node = nodes.values().find(|n| n["op"] == "shader").unwrap();
+        let code = shader_node["params"]["code"].as_str().unwrap();
+        assert!(code.contains("float3 srgb("));
+        assert_eq!(code.matches("float3 srgb(").count(), 1);
+        assert_eq!(shader_node["params"]["motion_blur"], json!(false));
+
+        let cp_node = nodes.values().find(|n| n["op"] == "corner_pin").unwrap();
+        assert_eq!(cp_node["params"]["source_rect"], json!([460.0, 240.0, 1000.0, 600.0]));
+        let keys = cp_node["params"]["corners"]["keys"].as_array().unwrap();
+        assert!(keys.len() > 5);
+        assert_eq!(keys[0]["v"].as_array().unwrap().len(), 8);
     }
 }

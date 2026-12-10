@@ -54,4 +54,7 @@ Declare every text layer's role: **`read`** (must be read), **`glance`** (<3 wor
 
 ## 5. 12 Reusable Kinetic Motors (Rule 1-3-1)
 Pick **1** motor per piece (`<= 3` parameter variations + `1` climax rupture):
-`M1 Grid Mitosis` (`taffy` `flex-grow` animated) · `M2 Hinge` (edge-pivoted 2.5D `scaleX = cos θ`) · `M3 Slice & Shift` · `M4 Ink Bleed` (`12fps` noise-threshold mask) · `M5 Global Spring Chain` · `M6 Gravity Attractor` · `M7 Droste` (logarithmic zoom `s0*(s1/s0)^e(t)`) · `M8 Variable Axis Breathing` (`wght`/`wdth` + `taffy` reflow) · `M9 Global Quantization` (dot lattice + Bayer dither) · `M10 Light Reveal` (narrow `screen` specular sweep) · `M11 Draw-On Construction` (`trim_end` stroke then masked fill) · `M12 Path Metamorphosis`.
+`M1 Grid Mitosis` (`taffy` `flex-grow` animated) · `M2 Hinge` (edge-pivoted 2.5D `rotate_x`/`rotate_y` with `perspective`) · `M3 Slice & Shift` · `M4 Ink Bleed` (`12fps` noise-threshold mask) · `M5 Global Spring Chain` · `M6 Gravity Attractor` · `M7 Droste` (logarithmic zoom `s0*(s1/s0)^e(t)`) · `M8 Variable Axis Breathing` (`wght`/`wdth` + `taffy` reflow) · `M9 Global Quantization` (dot lattice + Bayer dither) · `M10 Light Reveal` (narrow `screen` specular sweep) · `M11 Draw-On Construction` (`trim_end` stroke then masked fill) · `M12 Path Metamorphosis`.
+
+## 6. Seamless Loops (Trade-Show / Ambient Playback)
+When the piece plays in a loop, treat the wrap from `t = duration` to `t = 0` as a designed cut or match-move: either return to the exact opening pose (visual parity between `t = 0s` and `t = duration - 1/fps`) or hide the loop seam inside a fast whip/wipe landing on frame 0. Never end on a dead fade-to-black that stalls the wall display.

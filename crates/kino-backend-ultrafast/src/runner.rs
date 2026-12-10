@@ -108,33 +108,38 @@ impl Backend for UltrafastBackend {
         let doc = self.write_temp_doc(scene, &opts.base_dir)?;
         let started = Instant::now();
 
-        let mut cmd = Command::new(bin);
-        cmd.arg("render")
-            .arg(&doc.path)
-            .arg("--at")
-            .arg(format!("{:.6}", opts.at))
-            .arg("--out")
-            .arg(out);
-        if let Some(size) = &opts.size {
-            cmd.arg("--size").arg(size);
-        }
-        if opts.alpha {
-            cmd.arg("--alpha");
-        }
+        let build_cmd = || {
+            let mut cmd = Command::new(bin);
+            cmd.arg("render")
+                .arg(&doc.path)
+                .arg("--at")
+                .arg(format!("{:.6}", opts.at))
+                .arg("--out")
+                .arg(out);
+            if let Some(size) = &opts.size {
+                cmd.arg("--size").arg(size);
+            }
+            if opts.alpha {
+                cmd.arg("--alpha");
+            }
+            cmd
+        };
 
-        let output = cmd.output().context("failed to invoke uf render")?;
+        let (output, recovered) = run_png_command(build_cmd, out, "uf render")?;
         let elapsed_ms = started.elapsed().as_millis() as u64;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            return Err(anyhow!("uf render failed: {stderr}{stdout}"));
+        let mut detail = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if recovered {
+            if !detail.is_empty() {
+                detail.push_str(" ");
+            }
+            detail.push_str("(recovered valid PNG after uf teardown abort)");
         }
 
         Ok(RenderResult {
             output: out.display().to_string(),
             backend: "ultrafast".to_string(),
             elapsed_ms,
-            detail: String::from_utf8_lossy(&output.stdout).trim().to_string(),
+            detail,
         })
     }
 
@@ -148,35 +153,40 @@ impl Backend for UltrafastBackend {
         let doc = self.write_temp_doc(scene, &opts.base_dir)?;
         let started = Instant::now();
 
-        let mut cmd = Command::new(bin);
-        cmd.arg("sheet").arg(&doc.path).arg("--out").arg(out);
-        if let Some(times) = &opts.times {
-            let joined = times
-                .iter()
-                .map(|t| format!("{t:.4}"))
-                .collect::<Vec<_>>()
-                .join(",");
-            cmd.arg("--at").arg(joined);
-        } else {
-            cmd.arg("--count").arg(opts.count.to_string());
-        }
-        if let Some(cols) = opts.columns {
-            cmd.arg("--columns").arg(cols.to_string());
-        }
+        let build_cmd = || {
+            let mut cmd = Command::new(bin);
+            cmd.arg("sheet").arg(&doc.path).arg("--out").arg(out);
+            if let Some(times) = &opts.times {
+                let joined = times
+                    .iter()
+                    .map(|t| format!("{t:.4}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                cmd.arg("--at").arg(joined);
+            } else {
+                cmd.arg("--count").arg(opts.count.to_string());
+            }
+            if let Some(cols) = opts.columns {
+                cmd.arg("--columns").arg(cols.to_string());
+            }
+            cmd
+        };
 
-        let output = cmd.output().context("failed to invoke uf sheet")?;
+        let (output, recovered) = run_png_command(build_cmd, out, "uf sheet")?;
         let elapsed_ms = started.elapsed().as_millis() as u64;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            return Err(anyhow!("uf sheet failed: {stderr}{stdout}"));
+        let mut detail = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if recovered {
+            if !detail.is_empty() {
+                detail.push_str(" ");
+            }
+            detail.push_str("(recovered valid PNG after uf teardown abort)");
         }
 
         Ok(RenderResult {
             output: out.display().to_string(),
             backend: "ultrafast".to_string(),
             elapsed_ms,
-            detail: String::from_utf8_lossy(&output.stdout).trim().to_string(),
+            detail,
         })
     }
 
@@ -204,6 +214,15 @@ impl Backend for UltrafastBackend {
         }
         if let Some(codec) = &opts.codec {
             cmd.arg("--codec").arg(codec);
+        }
+        if let Some(crf) = opts.crf {
+            cmd.arg("--crf").arg(crf.to_string());
+        }
+        if let Some(bitrate) = &opts.bitrate {
+            cmd.arg("--bitrate").arg(bitrate);
+        }
+        if let Some(max_bitrate) = &opts.max_bitrate {
+            cmd.arg("--max-bitrate").arg(max_bitrate);
         }
         if opts.alpha {
             cmd.arg("--alpha");
@@ -277,4 +296,116 @@ fn find_uf_binary() -> Option<PathBuf> {
     }
 
     None
+}
+
+fn is_teardown_abort(status: &std::process::ExitStatus) -> bool {
+    if status.code() == Some(134) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if matches!(status.signal(), Some(6)) {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn is_valid_png(path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    const SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if bytes.len() < 33 || &bytes[0..8] != SIG {
+        return false;
+    }
+    let mut pos = 8usize;
+    let mut saw_ihdr = false;
+    let mut saw_idat = false;
+    let mut saw_iend = false;
+    while pos + 12 <= bytes.len() {
+        let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]) as usize;
+        let kind = &bytes[pos + 4..pos + 8];
+        let next = pos.saturating_add(12).saturating_add(len);
+        if next > bytes.len() {
+            return false;
+        }
+        match kind {
+            b"IHDR" => saw_ihdr = len == 13,
+            b"IDAT" => saw_idat = true,
+            b"IEND" => {
+                saw_iend = len == 0;
+                break;
+            }
+            _ => {}
+        }
+        pos = next;
+    }
+    saw_ihdr && saw_idat && saw_iend
+}
+
+fn run_png_command<F>(
+    build_cmd: F,
+    out: &Path,
+    label: &str,
+) -> Result<(std::process::Output, bool)>
+where
+    F: Fn() -> Command,
+{
+    let mut attempt = 0;
+    loop {
+        let _ = std::fs::remove_file(out);
+        let output = build_cmd()
+            .output()
+            .with_context(|| format!("failed to invoke {label}"))?;
+        if output.status.success() {
+            return Ok((output, false));
+        }
+        if is_teardown_abort(&output.status) && is_valid_png(out) {
+            return Ok((output, true));
+        }
+        if is_teardown_abort(&output.status) && attempt == 0 {
+            attempt += 1;
+            continue;
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        return Err(anyhow!("{label} failed: {stderr}{stdout}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_complete_vs_truncated_png() {
+        let dir = std::env::temp_dir();
+        let good = dir.join(format!("kino_png_ok_{}.png", std::process::id()));
+        let bad = dir.join(format!("kino_png_bad_{}.png", std::process::id()));
+
+        let mut png_bytes = Vec::new();
+        png_bytes.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        png_bytes.extend_from_slice(&13u32.to_be_bytes());
+        png_bytes.extend_from_slice(b"IHDR");
+        png_bytes.extend_from_slice(&[0u8; 13]);
+        png_bytes.extend_from_slice(&[0u8; 4]);
+        png_bytes.extend_from_slice(&1u32.to_be_bytes());
+        png_bytes.extend_from_slice(b"IDAT");
+        png_bytes.extend_from_slice(&[0u8; 1]);
+        png_bytes.extend_from_slice(&[0u8; 4]);
+        png_bytes.extend_from_slice(&0u32.to_be_bytes());
+        png_bytes.extend_from_slice(b"IEND");
+        png_bytes.extend_from_slice(&[0u8; 4]);
+
+        std::fs::write(&good, &png_bytes).unwrap();
+        std::fs::write(&bad, &png_bytes[..png_bytes.len() - 6]).unwrap();
+
+        assert!(is_valid_png(&good));
+        assert!(!is_valid_png(&bad));
+
+        let _ = std::fs::remove_file(&good);
+        let _ = std::fs::remove_file(&bad);
+    }
 }

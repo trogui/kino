@@ -2,7 +2,7 @@ use crate::curve::{Ease, ResolvedAnim};
 use crate::layout::{compute_layout, RectBox};
 use crate::scene::{FillSpec, ResolvedContent, ResolvedNode, ResolvedScene};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnergyBucket {
@@ -46,6 +46,8 @@ pub struct RhythmReport {
     pub arc_declared: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub arc_match: Option<f64>,
+    #[serde(default)]
+    pub shader_driven: bool,
     pub wcag_flash_violations: Vec<FlashViolation>,
     pub energy_curve: Vec<EnergyBucket>,
     pub notes: Vec<String>,
@@ -62,10 +64,16 @@ pub fn analyze_rhythm(scene: &ResolvedScene) -> RhythmReport {
     let mut content_series = vec![0.0_f64; total_frames];
     let mut camera_series = vec![0.0_f64; total_frames];
     let mut flash_events: Vec<f64> = Vec::new();
-    let mut cut_count = 0usize;
+    let mut cut_frames: BTreeSet<isize> = BTreeSet::new();
 
     let mut leaves: Vec<(&ResolvedNode, f64)> = Vec::new();
     collect_weighted_nodes(&scene.nodes, &layout.boxes, canvas_area, &mut leaves);
+    let shader_driven = leaves.iter().any(|(n, _)| {
+        matches!(
+            &n.content,
+            ResolvedContent::Gpu { op, .. } if matches!(op.as_str(), "shader" | "raymarch" | "feedback")
+        )
+    });
 
     for (node, w) in &leaves {
         if *w <= 1e-6 {
@@ -76,7 +84,7 @@ pub fn analyze_rhythm(scene: &ResolvedScene) -> RhythmReport {
             let alpha = node.opacity.eval(node.time_in + dt * 0.5).clamp(0.0, 1.0);
             if alpha > 0.05 {
                 content_series[f_in as usize] += w * alpha * 1.4;
-                cut_count += 1;
+                cut_frames.insert(f_in);
             }
         }
         let f_out = (node.time_out * fps).round() as isize;
@@ -84,8 +92,16 @@ pub fn analyze_rhythm(scene: &ResolvedScene) -> RhythmReport {
             let alpha = node.opacity.eval((node.time_out - dt * 0.5).max(0.0)).clamp(0.0, 1.0);
             if alpha > 0.05 {
                 content_series[f_out as usize] += w * alpha * 1.4;
-                cut_count += 1;
+                cut_frames.insert(f_out);
             }
+        }
+    }
+    let mut cut_count = 0usize;
+    let mut prev_cut: Option<isize> = None;
+    for f in cut_frames {
+        if prev_cut.map(|p| f - p > 1).unwrap_or(true) {
+            cut_count += 1;
+            prev_cut = Some(f);
         }
     }
 
@@ -340,6 +356,9 @@ pub fn analyze_rhythm(scene: &ResolvedScene) -> RhythmReport {
         .map(|arc| score_arc_match(arc, &energy_curve));
 
     let mut notes = Vec::new();
+    if shader_driven {
+        notes.push("Scene uses GPU shaders; static keyframe energy does not measure in-shader motion.".to_string());
+    }
     if !wcag_flash_violations.is_empty() {
         notes.push(format!(
             "WCAG 2.3.1 flash violation: {} 1-second window(s) exceed 3 high-contrast flashes.",
@@ -372,7 +391,7 @@ pub fn analyze_rhythm(scene: &ResolvedScene) -> RhythmReport {
             notes.push("Low crest factor (<1.6): energy is overly uniform; sharpen accents against quiet holds.".to_string());
         }
         if let (Some(arc), Some(score)) = (&arc_declared, arc_match) {
-            if score < 0.45 {
+            if score < 0.45 && !shader_driven {
                 notes.push(format!(
                     "Energy profile weakly matches declared treatment arc `{arc}` (score {:.2}).",
                     score
@@ -417,6 +436,7 @@ pub fn analyze_rhythm(scene: &ResolvedScene) -> RhythmReport {
         slide_syndrome_risk: slide_syndrome_risk.to_string(),
         arc_declared,
         arc_match: arc_match.map(round3),
+        shader_driven,
         wcag_flash_violations,
         energy_curve,
         notes,
@@ -507,6 +527,18 @@ fn node_frame_delta_energy(
         if let Some(a) = &tr.rotation {
             let d = (a.eval(t1) - a.eval(t0)).abs();
             e += vis_w * (d / dt) * 0.08;
+        }
+        if let Some(a) = &tr.rotate_x {
+            let d = (a.eval(t1) - a.eval(t0)).abs();
+            e += vis_w * (d / dt) * 0.08;
+        }
+        if let Some(a) = &tr.rotate_y {
+            let d = (a.eval(t1) - a.eval(t0)).abs();
+            e += vis_w * (d / dt) * 0.08;
+        }
+        if let Some(a) = &tr.z {
+            let d = (a.eval(t1) - a.eval(t0)).abs();
+            e += vis_w * (d / dt) * 0.008;
         }
     }
 
@@ -634,43 +666,74 @@ fn detect_wcag_flashes(events: &[f64]) -> Vec<FlashViolation> {
     violations
 }
 
+fn parse_numeric_arc(arc: &str) -> Option<Vec<f64>> {
+    let vals: Vec<f64> = arc
+        .split(|c: char| !c.is_ascii_digit() && c != '.')
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse::<f64>().ok())
+        .collect();
+    if vals.len() < 2 {
+        return None;
+    }
+    let scale = vals
+        .iter()
+        .copied()
+        .fold(0.0_f64, f64::max)
+        .max(10.0);
+    Some(vals.into_iter().map(|v| (v / scale).clamp(0.0, 1.0)).collect())
+}
+
 fn score_arc_match(arc: &str, curve: &[EnergyBucket]) -> f64 {
     if curve.is_empty() {
         return 0.0;
     }
     let n = curve.len();
-    let target: Vec<f64> = (0..n)
-        .map(|i| {
-            let u = i as f64 / (n.saturating_sub(1).max(1) as f64);
-            match arc.to_ascii_lowercase().as_str() {
-                "crescendo" | "build" => u,
-                "decrescendo" | "settle" => 1.0 - u,
-                "peak_hold" | "front_loaded" => {
-                    if u < 0.35 {
-                        1.0
-                    } else {
-                        0.15
+    let target: Vec<f64> = if let Some(nums) = parse_numeric_arc(arc) {
+        let m = nums.len();
+        (0..n)
+            .map(|i| {
+                let u = i as f64 / (n.saturating_sub(1).max(1) as f64);
+                let pos = u * (m - 1) as f64;
+                let lo = pos.floor() as usize;
+                let hi = (lo + 1).min(m - 1);
+                let frac = pos - lo as f64;
+                nums[lo] + (nums[hi] - nums[lo]) * frac
+            })
+            .collect()
+    } else {
+        (0..n)
+            .map(|i| {
+                let u = i as f64 / (n.saturating_sub(1).max(1) as f64);
+                match arc.to_ascii_lowercase().as_str() {
+                    "crescendo" | "build" => u,
+                    "decrescendo" | "settle" => 1.0 - u,
+                    "peak_hold" | "front_loaded" => {
+                        if u < 0.35 {
+                            1.0
+                        } else {
+                            0.15
+                        }
                     }
-                }
-                "bookend" => {
-                    if u < 0.25 || u > 0.75 {
-                        0.9
-                    } else {
-                        0.2
+                    "bookend" => {
+                        if u < 0.25 || u > 0.75 {
+                            0.9
+                        } else {
+                            0.2
+                        }
                     }
-                }
-                "pulse" | "staccato" => {
-                    if i % 3 == 0 {
-                        0.9
-                    } else {
-                        0.15
+                    "pulse" | "staccato" => {
+                        if i % 3 == 0 {
+                            0.9
+                        } else {
+                            0.15
+                        }
                     }
+                    "calm" | "still" => 0.2,
+                    _ => (std::f64::consts::PI * u).sin(),
                 }
-                "calm" | "still" => 0.2,
-                _ => (std::f64::consts::PI * u).sin(),
-            }
-        })
-        .collect();
+            })
+            .collect()
+    };
 
     let diff_sum: f64 = curve
         .iter()
@@ -707,6 +770,15 @@ fn collect_node_segments(
             collect_f64_segments(a, ease_counts, ease_families, dur_counts, raw_durs, total);
         }
         if let Some(a) = &tr.skew {
+            collect_f64_segments(a, ease_counts, ease_families, dur_counts, raw_durs, total);
+        }
+        if let Some(a) = &tr.rotate_x {
+            collect_f64_segments(a, ease_counts, ease_families, dur_counts, raw_durs, total);
+        }
+        if let Some(a) = &tr.rotate_y {
+            collect_f64_segments(a, ease_counts, ease_families, dur_counts, raw_durs, total);
+        }
+        if let Some(a) = &tr.z {
             collect_f64_segments(a, ease_counts, ease_families, dur_counts, raw_durs, total);
         }
     }

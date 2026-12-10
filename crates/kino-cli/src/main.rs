@@ -6,7 +6,7 @@ use clap::{Parser, Subcommand};
 use compare::{convert_to_greyscale_thumb, render_compare, thumb_render_size};
 use kino_backend_ultrafast::{compile_to_ultrafast, UltrafastBackend};
 use kino_core::{
-    analyze_rhythm, analyze_slop, append_history, check_scene_with_options, diff_scenes,
+    analyze_rhythm, analyze_slop, append_history, check_scene_for_path, diff_scenes,
     fingerprint_scene, format_scene, generate_spark_with_options, history_spark_stats,
     inspect_scene, load_history, resolve_scene, scene_schema, strip_text_nodes, Backend,
     FrameOptions, MarkerTable, RenderOptions, Scene, Severity, SheetOptions, SparkOptions,
@@ -160,6 +160,12 @@ enum Commands {
         fps: Option<f64>,
         #[arg(long)]
         codec: Option<String>,
+        #[arg(long)]
+        crf: Option<u8>,
+        #[arg(long)]
+        bitrate: Option<String>,
+        #[arg(long)]
+        max_bitrate: Option<String>,
         #[arg(long)]
         alpha: bool,
         #[arg(long)]
@@ -401,7 +407,7 @@ fn main() -> Result<()> {
             } else {
                 Some(history.unwrap_or_else(default_history_path))
             };
-            let report = check_scene_with_options(&scene, taste, hpath.as_deref());
+            let report = check_scene_for_path(&scene, taste, hpath.as_deref(), Some(&path));
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else if report.diagnostics.is_empty() {
@@ -713,6 +719,9 @@ fn main() -> Result<()> {
             size,
             fps,
             codec,
+            crf,
+            bitrate,
+            max_bitrate,
             alpha,
             no_history,
             history,
@@ -729,6 +738,9 @@ fn main() -> Result<()> {
                     size,
                     fps,
                     codec,
+                    crf,
+                    bitrate,
+                    max_bitrate,
                     alpha,
                     base_dir: parent_dir(&path),
                 },

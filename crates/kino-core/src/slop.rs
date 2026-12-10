@@ -20,14 +20,15 @@ pub fn analyze_slop(scene: &ResolvedScene) -> SlopReport {
     let rhythm = analyze_rhythm(scene);
     let layout = compute_layout(scene);
 
+    let canvas_area = (scene.canvas.width as f64 * scene.canvas.height as f64).max(1.0);
     let mut stats = SceneScan::default();
     for n in &scene.nodes {
-        scan_node(n, &layout.boxes, &mut stats);
+        scan_node(n, &layout.boxes, canvas_area, &mut stats);
     }
 
     let bg = fp.background_oklab;
     let has_purple_or_cyan = fp.palette_oklab.iter().any(|&c| is_purple_or_cyan(c));
-    if bg.l < 0.22 && has_purple_or_cyan {
+    if bg.l < 0.22 && has_purple_or_cyan && !stats.has_light_surface {
         push_info(
             &mut findings,
             "V1",
@@ -91,9 +92,25 @@ pub fn analyze_slop(scene: &ResolvedScene) -> SlopReport {
         );
     }
 
-    let canvas_area = (scene.canvas.width as f64 * scene.canvas.height as f64).max(1.0);
-    let coverage = (stats.leaf_area / canvas_area).min(2.0);
-    if coverage > 0.92 && stats.leaf_count >= 6 {
+    let mut peak_cov = 0.0_f64;
+    let samples = 16usize;
+    let dur = scene.canvas.duration.max(0.1);
+    let mut covs = Vec::with_capacity(samples);
+    for i in 0..samples {
+        let t = (i as f64 + 0.5) / samples as f64 * dur;
+        let area: f64 = stats
+            .fg_leaves
+            .iter()
+            .filter(|&&(t_in, t_out, _)| t >= t_in && t <= t_out)
+            .map(|&(_, _, a)| a)
+            .sum();
+        let c = (area / canvas_area).min(2.0);
+        peak_cov = peak_cov.max(c);
+        covs.push(c);
+    }
+    covs.sort_by(|a, b| a.total_cmp(b));
+    let p75_cov = covs.get((samples * 3) / 4).copied().unwrap_or(peak_cov);
+    if p75_cov > 0.92 && stats.fg_leaves.len() >= 6 {
         push_info(
             &mut findings,
             "V6",
@@ -276,7 +293,7 @@ pub fn analyze_slop(scene: &ResolvedScene) -> SlopReport {
         }
     }
 
-    if rhythm.longest_hold_s > scene.canvas.duration * 0.55 && scene.canvas.duration >= 4.0 {
+    if !rhythm.shader_driven && rhythm.longest_hold_s > scene.canvas.duration * 0.55 && scene.canvas.duration >= 4.0 {
         push_info(
             &mut findings,
             "R6",
@@ -333,15 +350,17 @@ pub fn analyze_slop(scene: &ResolvedScene) -> SlopReport {
         );
     }
 
-    if let (Some(arc), Some(score)) = (&rhythm.arc_declared, rhythm.arc_match) {
-        if score < 0.45 {
-            push_info(
-                &mut findings,
-                "N6",
-                format!("Declared narrative arc `{arc}` mismatches measured energy curve (score {:.2}).", score),
-                "/meta/treatment/arc",
-                "Reshape keyframe timing to match the declared arc or update `meta.treatment.arc`.",
-            );
+    if !rhythm.shader_driven {
+        if let (Some(arc), Some(score)) = (&rhythm.arc_declared, rhythm.arc_match) {
+            if score < 0.45 {
+                push_info(
+                    &mut findings,
+                    "N6",
+                    format!("Declared narrative arc `{arc}` mismatches measured energy curve (score {:.2}).", score),
+                    "/meta/treatment/arc",
+                    "Reshape keyframe timing to match the declared arc or update `meta.treatment.arc`.",
+                );
+            }
         }
     }
 
@@ -353,7 +372,8 @@ pub fn analyze_slop(scene: &ResolvedScene) -> SlopReport {
 struct SceneScan {
     translucent_dark_cards: usize,
     ambient_glow_ellipses: usize,
-    leaf_area: f64,
+    has_light_surface: bool,
+    fg_leaves: Vec<(f64, f64, f64)>,
     leaf_count: usize,
     blur_or_bloom_count: usize,
     rounded_rects: usize,
@@ -368,6 +388,7 @@ struct SceneScan {
 fn scan_node(
     node: &ResolvedNode,
     boxes: &std::collections::BTreeMap<String, crate::layout::RectBox>,
+    canvas_area: f64,
     stats: &mut SceneScan,
 ) {
     for eff in &node.effects {
@@ -376,11 +397,18 @@ fn scan_node(
         }
     }
 
+    let node_area = boxes
+        .get(&node.id)
+        .map(|b| (b.width * b.height).max(0.0))
+        .unwrap_or(0.0);
+
     if !matches!(node.content, ResolvedContent::Group { .. }) {
         stats.leaf_count += 1;
         stats.entry_times.push(node.time_in);
-        if let Some(b) = boxes.get(&node.id) {
-            stats.leaf_area += (b.width * b.height).max(0.0);
+        let is_backdrop = matches!(node.content, ResolvedContent::Gpu { .. })
+            || node_area >= canvas_area * 0.85;
+        if !is_backdrop && node_area > 0.0 {
+            stats.fg_leaves.push((node.time_in, node.time_out, node_area));
         }
     }
 
@@ -391,16 +419,26 @@ fn scan_node(
             children,
             ..
         } => {
+            if let Some(FillSpec::Color(c)) = fill {
+                if node_area >= canvas_area * 0.25 && hex_to_oklab(c).map(|o| o.l > 0.78).unwrap_or(false) {
+                    stats.has_light_surface = true;
+                }
+            }
             if let (Some(FillSpec::Color(c)), Some(r)) = (fill, radius) {
                 if *r >= 12.0 && is_translucent_dark(c) {
                     stats.translucent_dark_cards += 1;
                 }
             }
             for c in children {
-                scan_node(c, boxes, stats);
+                scan_node(c, boxes, canvas_area, stats);
             }
         }
         ResolvedContent::Rect { fill, radius, .. } => {
+            if let Some(FillSpec::Color(c)) = fill {
+                if node_area >= canvas_area * 0.25 && hex_to_oklab(c).map(|o| o.l > 0.78).unwrap_or(false) {
+                    stats.has_light_surface = true;
+                }
+            }
             let r = radius.unwrap_or(0.0);
             if r >= 10.0 {
                 stats.rounded_rects += 1;

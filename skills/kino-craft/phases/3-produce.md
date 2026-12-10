@@ -40,15 +40,17 @@ Replace `hold` only where motion is physically motivated. **Never** assign one g
 - **Avoid flat clip-art:** Load `reference/material-finish.md` for paper/concrete GPU noise, axonometric `defs`, `multiply` overprint, Slang shaders (`<12 lines`, `resolution: 0.5`), or optical depth when the lens calls for tangibility.
 - **Check typography craft:** Load `reference/motion-grammar.md` if animating variable axes (`opsz`, `GRAD`), glyph staggers (≤12 chars only, ≤0.5s total), or Gerstner/Swiss grids.
 
-## Pass 3 — Pre-Critique Verification
+## Pass 3 — Pre-Critique Verification & Export
 
 ```sh
-kino check scene.kino.json
-kino slop scene.kino.json        # or inspect taste/rhythm warnings
+kino check scene.kino.json --taste
 kino inspect scene.kino.json --rhythm
 kino inspect scene.kino.json --at @anchor
 kino sheet scene.kino.json --frames 9 -o sheet.png
 kino frame scene.kino.json --at @anchor -o anchor.png
 ```
 
-Fix all hard errors (`out_of_bounds`, `keyframe_outside_window`, >3 flashes/s WCAG 2.3.1, broken markers, unresolved `{{vars}}`) before handing off to Phase 4.
+- Fix all hard errors (`out_of_bounds`, `keyframe_outside_window`, >3 flashes/s WCAG 2.3.1, broken markers, unresolved `{{vars}}`) before handing off to Phase 4.
+- If the scene uses GPU shaders (`rhythm.shader_driven == true`), static keyframe energy does not see procedural shader motion — verify pacing directly on a beat sheet (`kino sheet --at 0s,0.5s,1.0s,...` or MCP `kino_preview`).
+- **Seamless loop check (when looping):** compare `t = 0s` and `t = duration - 1/fps` visually (or via `ffmpeg` PSNR) to ensure zero jarring jump at wrap-around.
+- **Bitrate-controlled delivery:** pass `--crf 22` (or `--bitrate 6M --max-bitrate 8M`) to `kino render` / `kino_render` when shipping web or trade-show MP4s so 1080p60 masters stay crisp without 20+ Mbps file bloat.

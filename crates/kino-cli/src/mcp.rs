@@ -4,7 +4,7 @@ use anyhow::{anyhow, Result};
 use base64::Engine;
 use kino_backend_ultrafast::UltrafastBackend;
 use kino_core::{
-    analyze_rhythm, analyze_slop, append_history, check_scene_with_options, diff_scenes,
+    analyze_rhythm, analyze_slop, append_history, check_scene_for_path, diff_scenes,
     fingerprint_scene, generate_spark_with_options, history_spark_stats, inspect_scene,
     load_history, resolve_scene, scene_schema, strip_text_nodes, Backend, FrameOptions,
     RenderOptions, SheetOptions, SparkOptions,
@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct FontInfo {
@@ -131,7 +131,7 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": "kino_check",
-            "description": "Validate scene (+taste).",
+            "description": "Check",
             "inputSchema": {
                 "type": "object",
                 "required": ["scene"],
@@ -143,7 +143,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "kino_inspect",
-            "description": "Boxes at time, rhythm, or diff_with.",
+            "description": "Inspect",
             "inputSchema": {
                 "type": "object",
                 "required": ["scene"],
@@ -158,24 +158,27 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "kino_preview",
-            "description": "PNG frame (at/mute/thumb), sheet (frames), or compare (+distance).",
+            "description": "Preview",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "scene": { "type": "string" },
                     "at": { "type": "string" },
                     "frames": { "type": "integer" },
+                    "cols": { "type": "integer" },
                     "compare": { "type": "array", "items": { "type": "string" } },
                     "size": { "type": "string" },
+                    "out": { "type": "string" },
                     "mute": { "type": "boolean" },
                     "thumb": { "type": "boolean" },
-                    "distance": { "type": "boolean" }
+                    "distance": { "type": "boolean" },
+                    "image": { "type": "boolean" }
                 }
             }
         },
         {
             "name": "kino_render",
-            "description": "Export video/GIF.",
+            "description": "Render",
             "inputSchema": {
                 "type": "object",
                 "required": ["scene", "out"],
@@ -185,13 +188,16 @@ pub fn tool_definitions() -> Value {
                     "quality": { "type": "string" },
                     "codec": { "type": "string" },
                     "size": { "type": "string" },
-                    "fps": { "type": "number" }
+                    "fps": { "type": "number" },
+                    "crf": { "type": "integer" },
+                    "bitrate": { "type": "string" },
+                    "max_bitrate": { "type": "string" }
                 }
             }
         },
         {
             "name": "kino_utils",
-            "description": "schema|spark|fingerprint|slop|fonts|beats|info",
+            "description": "Utils",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
@@ -208,14 +214,15 @@ pub fn tool_definitions() -> Value {
 }
 
 fn call_tool(name: &str, args: &Value) -> Result<Value> {
+    let started = Instant::now();
     match name {
         "kino_check" => {
-            let path = req_str(args, "scene")?;
+            let path = Path::new(req_str(args, "scene")?);
             let taste = args.get("taste").and_then(Value::as_bool).unwrap_or(false);
-            let scene = load_scene(Path::new(path))?;
+            let scene = load_scene(path)?;
             let hpath = default_history_path();
-            let report = check_scene_with_options(&scene, taste, Some(&hpath));
-            text_result(&serde_json::to_string_pretty(&report)?)
+            let report = check_scene_for_path(&scene, taste, Some(&hpath), Some(path));
+            json_result(serde_json::to_value(&report)?, started.elapsed().as_millis() as u64)
         }
         "kino_inspect" => {
             let path = Path::new(req_str(args, "scene")?);
@@ -226,30 +233,43 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                 let other = load_scene(Path::new(other_path))?;
                 let other_res = resolve_scene(&other).map_err(|e| anyhow!("{e}"))?;
                 let report = diff_scenes(&other_res, &resolved);
-                return text_result(&serde_json::to_string_pretty(&report)?);
+                return json_result(serde_json::to_value(&report)?, started.elapsed().as_millis() as u64);
             }
 
             if args.get("rhythm").and_then(Value::as_bool).unwrap_or(false) {
                 let report = analyze_rhythm(&resolved);
-                return text_result(&serde_json::to_string_pretty(&report)?);
+                return json_result(serde_json::to_value(&report)?, started.elapsed().as_millis() as u64);
             }
 
             let at_str = args.get("at").and_then(Value::as_str).unwrap_or("0");
             let t = eval_time(at_str, &scene)?;
             let node = args.get("node").and_then(Value::as_str);
             let report = inspect_scene(&resolved, t, node);
-            text_result(&serde_json::to_string_pretty(&report)?)
+            json_result(serde_json::to_value(&report)?, started.elapsed().as_millis() as u64)
         }
         "kino_preview" => {
             let stamp = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_nanos();
-            let tmp = std::env::temp_dir().join(format!(
-                "kino_mcp_preview_{}_{}.png",
-                std::process::id(),
-                stamp
-            ));
+            let explicit_out = args.get("out").and_then(Value::as_str).map(PathBuf::from);
+            let include_image = args
+                .get("image")
+                .or_else(|| args.get("include_image"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let out_path = explicit_out.clone().unwrap_or_else(|| {
+                std::env::temp_dir().join(format!(
+                    "kino_mcp_preview_{}_{}.png",
+                    std::process::id(),
+                    stamp
+                ))
+            });
+            if let Some(parent) = out_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+            }
 
             let meta_text = if let Some(arr) = args.get("compare").and_then(Value::as_array) {
                 let paths: Vec<PathBuf> = arr
@@ -266,7 +286,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                     .get("distance")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let res = render_compare(&paths, at_str, size, &tmp, distance)?;
+                let res = render_compare(&paths, at_str, size, &out_path, distance)?;
                 serde_json::to_string(&res)?
             } else {
                 let path = Path::new(req_str(args, "scene")?);
@@ -274,26 +294,51 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                 let mut resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
                 let mute = args.get("mute").and_then(Value::as_bool).unwrap_or(false);
                 let thumb = args.get("thumb").and_then(Value::as_bool).unwrap_or(false);
+                let cols = args
+                    .get("cols")
+                    .and_then(Value::as_u64)
+                    .map(|c| c.clamp(1, 16) as usize);
                 if mute {
                     strip_text_nodes(&mut resolved);
                 }
                 let base_dir = parent_dir(path);
                 let backend = UltrafastBackend::discover();
+                let at_raw = args.get("at").and_then(Value::as_str);
 
-                if let Some(frames) = args.get("frames").and_then(Value::as_u64) {
+                if let Some(at_str) = at_raw.filter(|s| s.contains(',')) {
+                    let mut times = Vec::new();
+                    for part in at_str.split(',') {
+                        let p = part.trim();
+                        if !p.is_empty() {
+                            times.push(eval_time(p, &scene)?);
+                        }
+                    }
+                    let count = times.len().max(1);
                     let res = backend.render_sheet(
                         &resolved,
-                        &tmp,
+                        &out_path,
+                        &SheetOptions {
+                            count,
+                            times: Some(times),
+                            columns: cols,
+                            base_dir,
+                        },
+                    )?;
+                    serde_json::to_string(&res)?
+                } else if let Some(frames) = args.get("frames").and_then(Value::as_u64) {
+                    let res = backend.render_sheet(
+                        &resolved,
+                        &out_path,
                         &SheetOptions {
                             count: frames.clamp(1, 64) as usize,
                             times: None,
-                            columns: None,
+                            columns: cols,
                             base_dir,
                         },
                     )?;
                     serde_json::to_string(&res)?
                 } else {
-                    let at_str = args.get("at").and_then(Value::as_str).unwrap_or("0");
+                    let at_str = at_raw.unwrap_or("0");
                     let t = eval_time(at_str, &scene)?;
                     let size = if thumb {
                         thumb_render_size(scene.canvas.width, scene.canvas.height)
@@ -305,7 +350,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                     };
                     let res = backend.render_frame(
                         &resolved,
-                        &tmp,
+                        &out_path,
                         &FrameOptions {
                             at: t,
                             size: Some(size),
@@ -314,21 +359,32 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                         },
                     )?;
                     if thumb {
-                        convert_to_greyscale_thumb(&tmp, 160, 90)?;
+                        convert_to_greyscale_thumb(&out_path, 160, 90)?;
                     }
                     serde_json::to_string(&res)?
                 }
             };
 
-            let bytes = std::fs::read(&tmp)?;
-            let _ = std::fs::remove_file(&tmp);
-            let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-            Ok(json!({
-                "content": [
-                    { "type": "image", "data": encoded, "mimeType": "image/png" },
-                    { "type": "text", "text": meta_text }
-                ]
-            }))
+            let keep_file = explicit_out.is_some() || !include_image;
+            if include_image {
+                let bytes = std::fs::read(&out_path)?;
+                if !keep_file {
+                    let _ = std::fs::remove_file(&out_path);
+                }
+                let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+                Ok(json!({
+                    "content": [
+                        { "type": "image", "data": encoded, "mimeType": "image/png" },
+                        { "type": "text", "text": meta_text }
+                    ]
+                }))
+            } else {
+                Ok(json!({
+                    "content": [
+                        { "type": "text", "text": meta_text }
+                    ]
+                }))
+            }
         }
         "kino_render" => {
             let path = Path::new(req_str(args, "scene")?);
@@ -349,6 +405,15 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                     size: args.get("size").and_then(Value::as_str).map(str::to_string),
                     fps: args.get("fps").and_then(Value::as_f64),
                     codec: args.get("codec").and_then(Value::as_str).map(str::to_string),
+                    crf: args
+                        .get("crf")
+                        .and_then(Value::as_u64)
+                        .and_then(|v| u8::try_from(v).ok()),
+                    bitrate: args.get("bitrate").and_then(Value::as_str).map(str::to_string),
+                    max_bitrate: args
+                        .get("max_bitrate")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
                     alpha: false,
                     base_dir,
                 },
@@ -388,38 +453,56 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                         recent_ids,
                         history_counts,
                     };
-                    text_result(&serde_json::to_string_pretty(&generate_spark_with_options(
-                        &opts,
-                    ))?)
+                    json_result(
+                        serde_json::to_value(&generate_spark_with_options(&opts))?,
+                        started.elapsed().as_millis() as u64,
+                    )
                 }
                 "fingerprint" => {
                     let path = Path::new(req_str(args, "scene")?);
                     let scene = load_scene(path)?;
                     let resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
-                    text_result(&serde_json::to_string_pretty(&fingerprint_scene(&resolved))?)
+                    json_result(
+                        serde_json::to_value(&fingerprint_scene(&resolved))?,
+                        started.elapsed().as_millis() as u64,
+                    )
                 }
                 "slop" => {
                     let path = Path::new(req_str(args, "scene")?);
                     let scene = load_scene(path)?;
                     let resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
-                    text_result(&serde_json::to_string_pretty(&analyze_slop(&resolved))?)
+                    json_result(
+                        serde_json::to_value(&analyze_slop(&resolved))?,
+                        started.elapsed().as_millis() as u64,
+                    )
                 }
                 "beats" => {
                     let audio = req_str(args, "audio")?;
                     let backend = UltrafastBackend::discover();
                     let beats = backend.extract_beats(Path::new(audio))?;
-                    text_result(&serde_json::to_string_pretty(&beats)?)
+                    json_result(beats, started.elapsed().as_millis() as u64)
                 }
                 "fonts" => text_result(&serde_json::to_string(&font_catalog())?),
                 "info" => {
                     let backend = UltrafastBackend::discover();
-                    text_result(&serde_json::to_string_pretty(&backend.info())?)
+                    json_result(
+                        serde_json::to_value(&backend.info())?,
+                        started.elapsed().as_millis() as u64,
+                    )
                 }
                 other => Err(anyhow!("unknown kino_utils action `{other}`")),
             }
         }
         other => Err(anyhow!("unknown tool `{other}`")),
     }
+}
+
+fn json_result(mut val: Value, elapsed_ms: u64) -> Result<Value> {
+    if let Some(obj) = val.as_object_mut() {
+        obj.entry("elapsed_ms".to_string())
+            .or_insert_with(|| json!(elapsed_ms));
+    }
+    text_result(&serde_json::to_string_pretty(&val)?)
 }
 
 fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
@@ -472,5 +555,13 @@ mod tests {
             .find(|f| f.id == "ultrafast:display")
             .unwrap();
         assert_eq!(display.class, "serif");
+    }
+
+    #[test]
+    fn mcp_utils_info_includes_elapsed_ms() {
+        let res = call_tool("kino_utils", &json!({ "action": "info" })).unwrap();
+        let text = res["content"][0]["text"].as_str().unwrap();
+        let parsed: Value = serde_json::from_str(text).unwrap();
+        assert!(parsed.get("elapsed_ms").and_then(Value::as_u64).is_some());
     }
 }

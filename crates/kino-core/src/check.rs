@@ -51,6 +51,15 @@ pub fn check_scene_with_options(
     include_taste: bool,
     history_path: Option<&Path>,
 ) -> CheckReport {
+    check_scene_for_path(scene, include_taste, history_path, None)
+}
+
+pub fn check_scene_for_path(
+    scene: &Scene,
+    include_taste: bool,
+    history_path: Option<&Path>,
+    scene_path: Option<&Path>,
+) -> CheckReport {
     let mut diagnostics = Vec::new();
 
     if scene.canvas.width == 0 || scene.canvas.height == 0 {
@@ -126,16 +135,15 @@ pub fn check_scene_with_options(
     let bg_rgb = resolved.canvas.background.as_ref().and_then(fill_primary_rgb);
     let mut seen_ids = HashSet::new();
 
-    for node in &resolved.nodes {
-        lint_node(
-            node,
-            &resolved,
-            &layout,
-            bg_rgb,
-            &mut seen_ids,
-            &mut diagnostics,
-        );
-    }
+    lint_siblings(
+        &resolved.nodes,
+        &resolved,
+        &layout,
+        bg_rgb,
+        false,
+        &mut seen_ids,
+        &mut diagnostics,
+    );
 
     let rhythm = analyze_rhythm(&resolved);
     for v in &rhythm.wcag_flash_violations {
@@ -166,6 +174,7 @@ pub fn check_scene_with_options(
             let recent_start = history.len().saturating_sub(5);
             if let Some((best_entry, best_dist)) = history[recent_start..]
                 .iter()
+                .filter(|entry| !is_same_scene_lineage(&entry.scene_path, scene_path))
                 .map(|entry| (entry, fingerprint_distance(&fp, &entry.fingerprint)))
                 .min_by(|a, b| a.1.total_cmp(&b.1))
             {
@@ -222,11 +231,110 @@ fn build_report(diagnostics: Vec<Diagnostic>, requires_gpu: bool) -> CheckReport
     }
 }
 
+enum SiblingBackdrop {
+    Color([f64; 3]),
+    DynamicGpu,
+}
+
+fn is_same_scene_lineage(entry_path: &str, current: Option<&Path>) -> bool {
+    let Some(cur) = current else {
+        return false;
+    };
+    let ep = Path::new(entry_path);
+    if ep == cur {
+        return true;
+    }
+    if let (Ok(ca), Ok(cb)) = (std::fs::canonicalize(ep), std::fs::canonicalize(cur)) {
+        if ca == cb {
+            return true;
+        }
+        if ca.parent().is_some() && ca.parent() == cb.parent() {
+            return true;
+        }
+    }
+    ep.file_name().is_some() && ep.file_name() == cur.file_name()
+}
+
+fn rect_covers(outer: RectBox, inner: RectBox) -> bool {
+    let ix0 = outer.x.max(inner.x);
+    let iy0 = outer.y.max(inner.y);
+    let ix1 = outer.right().min(inner.right());
+    let iy1 = outer.bottom().min(inner.bottom());
+    let iw = (ix1 - ix0).max(0.0);
+    let ih = (iy1 - iy0).max(0.0);
+    let inner_area = (inner.width * inner.height).max(1.0);
+    (iw * ih) / inner_area >= 0.85
+}
+
+fn lint_siblings(
+    nodes: &[ResolvedNode],
+    scene: &ResolvedScene,
+    layout: &LayoutMap,
+    inherited_bg: Option<[f64; 3]>,
+    clipped: bool,
+    seen_ids: &mut HashSet<String>,
+    out: &mut Vec<Diagnostic>,
+) {
+    let mut backdrops: Vec<(RectBox, f64, f64, SiblingBackdrop)> = Vec::new();
+    for node in nodes {
+        let mut effective_bg = inherited_bg;
+        if let Some(r) = layout.boxes.get(&node.id).copied() {
+            for (br, bt_in, bt_out, kind) in backdrops.iter().rev() {
+                if *bt_in <= node.time_in + 1e-4
+                    && *bt_out >= node.time_out - 1e-4
+                    && rect_covers(*br, r)
+                {
+                    effective_bg = match kind {
+                        SiblingBackdrop::Color(rgb) => Some(*rgb),
+                        SiblingBackdrop::DynamicGpu => None,
+                    };
+                    break;
+                }
+            }
+        }
+        lint_node(
+            node,
+            scene,
+            layout,
+            effective_bg,
+            clipped,
+            seen_ids,
+            out,
+        );
+        if let Some(r) = layout.boxes.get(&node.id).copied() {
+            let mid = (node.time_in + node.time_out) * 0.5;
+            if node.opacity.eval(mid) >= 0.85 {
+                match &node.content {
+                    ResolvedContent::Gpu { op, .. }
+                        if matches!(op.as_str(), "shader" | "raymarch" | "feedback") =>
+                    {
+                        let full = RectBox {
+                            x: 0.0,
+                            y: 0.0,
+                            width: scene.canvas.width as f64,
+                            height: scene.canvas.height as f64,
+                        };
+                        backdrops.push((full, node.time_in, node.time_out, SiblingBackdrop::DynamicGpu));
+                    }
+                    ResolvedContent::Rect { fill: Some(f), .. }
+                    | ResolvedContent::Group { fill: Some(f), .. } => {
+                        if let Some(rgb) = fill_primary_rgb(f) {
+                            backdrops.push((r, node.time_in, node.time_out, SiblingBackdrop::Color(rgb)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
 fn lint_node(
     node: &ResolvedNode,
     scene: &ResolvedScene,
     layout: &LayoutMap,
     inherited_bg: Option<[f64; 3]>,
+    clipped: bool,
     seen_ids: &mut HashSet<String>,
     out: &mut Vec<Diagnostic>,
 ) {
@@ -283,6 +391,15 @@ fn lint_node(
         if let Some(a) = &tr.translate {
             lint_anim_vec2(a, &format!("{}/transform/translate", node.pointer), &node.id, out);
         }
+        if let Some(a) = &tr.rotate_x {
+            lint_anim_f64(a, &format!("{}/transform/rotate_x", node.pointer), &node.id, out);
+        }
+        if let Some(a) = &tr.rotate_y {
+            lint_anim_f64(a, &format!("{}/transform/rotate_y", node.pointer), &node.id, out);
+        }
+        if let Some(a) = &tr.z {
+            lint_anim_f64(a, &format!("{}/transform/z", node.pointer), &node.id, out);
+        }
     }
 
     lint_keyframe_windows(node, out);
@@ -291,8 +408,9 @@ fn lint_node(
     let rect = layout.boxes.get(&node.id).copied();
     let sample_times = sample_window_times(node.time_in, node.time_out, scene.canvas.duration);
 
+    let is_clipped = clipped || node.mask.is_some();
     if let Some(r) = rect {
-        if r.width > 0.0 && r.height > 0.0 {
+        if r.width > 0.0 && r.height > 0.0 && !is_clipped {
             let mut reported_oob = false;
             for &t in &sample_times {
                 if node.opacity.eval(t) <= 0.05 {
@@ -402,10 +520,16 @@ fn lint_node(
                 }
             }
         }
-        ResolvedContent::Group { children, .. } => {
-            for child in children {
-                lint_node(child, scene, layout, next_bg, seen_ids, out);
-            }
+        ResolvedContent::Group { children, clip, .. } => {
+            lint_siblings(
+                children,
+                scene,
+                layout,
+                next_bg,
+                is_clipped || *clip,
+                seen_ids,
+                out,
+            );
         }
         _ => {}
     }
@@ -613,6 +737,15 @@ fn lint_keyframe_windows(node: &ResolvedNode, out: &mut Vec<Diagnostic>) {
         }
         if let Some(a) = &tr.skew {
             spans.push(("transform/skew".to_string(), key_span(a)));
+        }
+        if let Some(a) = &tr.rotate_x {
+            spans.push(("transform/rotate_x".to_string(), key_span(a)));
+        }
+        if let Some(a) = &tr.rotate_y {
+            spans.push(("transform/rotate_y".to_string(), key_span(a)));
+        }
+        if let Some(a) = &tr.z {
+            spans.push(("transform/z".to_string(), key_span(a)));
         }
     }
     for (i, eff) in node.effects.iter().enumerate() {

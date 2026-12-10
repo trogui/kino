@@ -40,7 +40,7 @@ Verify with `kino fonts` (MCP: `kino_utils {"action":"fonts"}`). Bundled OFL fac
 | `ultrafast:mono` | Geist Mono | mono | 100–900 | telemetry, tabular counters, tracked micro-labels |
 
 - Italic via `*stars*` works only when `em_*` is unset; setting `em_font` renders the accent face upright.
-- If the user provides custom `.ttf`/`.otf` files, declare them in `assets`; never bundle proprietary or non-OFL fonts.
+- For CJK (Japanese/Chinese/Korean) or custom typography, pass a system font path (e.g. `"/System/Library/Fonts/Hiragino Sans GB.ttc"` on macOS) or a project `.ttf`/`.otf` path directly in `font` / `vars`. Never bundle proprietary fonts in the engine.
 
 ## Concise, Iterable Scene Craft (Target 120–240 Lines)
 
@@ -49,7 +49,9 @@ A scene is a compact program, not a 600-line node dump:
 - **`markers` for every structural beat:** `"anchor": "@setup + 1.4s"`; never scatter raw timestamps across 20 nodes.
 - **`defs` + `repeat` + `@in`/`@out`:** if you are about to paste a 4th similar node, factor a `def` with keyframes relative to `@in`/`@out` so `stagger` shifts them cleanly.
 - **`scale: [sx, sy]`** with `anchor` for bar growth, wipes, and area-preserving squash (`sx * sy = 1`), instead of animating layout `box` dimensions.
-- **`kino sheet` top-left overlay:** sheet timestamps paint over the top-left corner of each cell — always verify hero legibility with one clean `kino frame --at @anchor`.
+- **2.5D perspective transforms:** use `transform.rotate_x`, `rotate_y`, `z`, and `perspective` (default `1200`) on any node or `group` — compiled natively to GPU `corner_pin` with animated perspective foreshortening.
+- **Native vector QR codes:** use `{"type": "qr", "value": "{{url}}", "fg": "#0B1219", "bg": "#FFFFFF", "ecc": "M"}` — expands directly to a crisp run-length-merged vector path driven by `vars`, with zero external scripts.
+- **`kino sheet` top-left overlay & MCP previews:** sheet timestamps paint over the top-left corner of each cell — always verify hero legibility with one clean `kino frame --at @anchor`. Via MCP `kino_preview`, pass comma-separated `at: "0s,0.5s,1.0s"` + `cols: 3` for custom beat sheets, `out` to save to disk, and `image: false` to omit base64 payloads when only saving files.
 
 ## Reference Index (Load Only When Needed)
 

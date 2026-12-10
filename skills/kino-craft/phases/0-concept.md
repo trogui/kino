@@ -14,7 +14,8 @@ Never jump from a user brief to a lens or to JSON. The subject's physical world 
 4. **Verbalized Sampling (5 candidates + estimated typicality):** Propose 5 distinct visual ideas and estimate the probability (`0.0–1.0`) that a typical AI agent would propose each one for this brief.
 5. **Kill the mode:**
    - Delete the **top 2 highest-probability** ideas immediately.
-   - Delete any idea built around a literal stock icon (lightbulb, rocket, shield, gear), a dashboard mockup, a 3-column metrics trio, bullet points, or a logo-fade reveal (unless the user explicitly requested it).
+   - Delete any idea built around a literal stock icon (lightbulb, rocket, shield, gear), a dashboard mockup, a 3-column metrics trio, bullet points, disconnected flat 2D schematic diagrams, or a logo-fade reveal (unless the user explicitly requested it).
+   - For physical, industrial, or product subjects, favor a **tactile object or continuous spatial move** (real 2.5D perspective cards, SDF `raymarch` hardware, or one shape physically morphing into the next) over flat PowerPoint-style diagrams.
 6. **Mutate surviving candidates (apply 1 operator if still literal):**
    - *Scale jump:* micro <-> macro (detail becomes the landscape).
    - *Material substitution:* render an abstract process in a physical medium from step 3.

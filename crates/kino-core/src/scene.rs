@@ -340,6 +340,14 @@ pub struct TransformSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skew: Option<Anim<f64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate_x: Option<Anim<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate_y: Option<Anim<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub z: Option<Anim<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perspective: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<[f64; 2]>,
 }
 
@@ -638,11 +646,36 @@ pub enum NodeContent {
         #[serde(default)]
         stagger: f64,
     },
+    Qr {
+        value: String,
+        #[serde(default = "default_qr_fg")]
+        fg: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bg: Option<String>,
+        #[serde(default = "default_qr_quiet_zone")]
+        quiet_zone: u8,
+        #[serde(default = "default_qr_ecc")]
+        ecc: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f64>,
+    },
     Gpu {
         op: String,
         #[serde(default)]
         params: BTreeMap<String, Value>,
     },
+}
+
+fn default_qr_fg() -> String {
+    "#000000".to_string()
+}
+
+fn default_qr_quiet_zone() -> u8 {
+    2
+}
+
+fn default_qr_ecc() -> String {
+    "M".to_string()
 }
 
 fn default_font_size() -> f64 {
@@ -680,7 +713,21 @@ pub struct ResolvedTransform {
     pub scale: Option<ResolvedAnim<[f64; 2]>>,
     pub rotation: Option<ResolvedAnim<f64>>,
     pub skew: Option<ResolvedAnim<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate_x: Option<ResolvedAnim<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate_y: Option<ResolvedAnim<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub z: Option<ResolvedAnim<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perspective: Option<f64>,
     pub anchor: [f64; 2],
+}
+
+impl ResolvedTransform {
+    pub fn has_perspective_3d(&self) -> bool {
+        self.rotate_x.is_some() || self.rotate_y.is_some() || self.z.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

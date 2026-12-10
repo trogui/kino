@@ -387,6 +387,7 @@ impl<'a> ExpandCtx<'a> {
             NodeContent::Text { .. } => "text",
             NodeContent::Image { .. } => "image",
             NodeContent::Video { .. } => "video",
+            NodeContent::Qr { .. } => "qr",
             NodeContent::Gpu { .. } => "gpu",
             NodeContent::Use { .. } | NodeContent::Repeat { .. } => unreachable!(),
         };
@@ -585,6 +586,97 @@ impl<'a> ExpandCtx<'a> {
                 speed: *speed,
                 loop_video: *loop_video,
             },
+            NodeContent::Qr {
+                value,
+                fg,
+                bg,
+                quiet_zone,
+                ecc,
+                radius,
+            } => {
+                let bspec = node.box_spec.clone().unwrap_or_default();
+                let w = bspec.width.unwrap_or(240.0);
+                let h = bspec.height.unwrap_or(240.0);
+                let d = crate::qr::qr_to_svg_path(value, ecc, *quiet_zone, w, h).map_err(|msg| {
+                    ExpandError::TemplateError {
+                        pointer: pointer.to_string(),
+                        message: msg,
+                    }
+                })?;
+                if let Some(bg_color) = bg {
+                    let bg_child = ResolvedNode {
+                        id: format!("{id}_bg"),
+                        pointer: format!("{pointer}/bg"),
+                        time_in,
+                        time_out,
+                        box_spec: BoxSpec {
+                            x: Some(0.0),
+                            y: Some(0.0),
+                            width: Some(w),
+                            height: Some(h),
+                            flex_grow: None,
+                            align_self: None,
+                        },
+                        opacity: ResolvedAnim::Static(1.0),
+                        transform: None,
+                        blend: crate::scene::BlendMode::Normal,
+                        mask: None,
+                        effects: Vec::new(),
+                        content: ResolvedContent::Rect {
+                            fill: Some(crate::scene::FillSpec::Color(bg_color.clone())),
+                            stroke: None,
+                            radius: *radius,
+                        },
+                    };
+                    let fg_child = ResolvedNode {
+                        id: format!("{id}_modules"),
+                        pointer: format!("{pointer}/value"),
+                        time_in,
+                        time_out,
+                        box_spec: BoxSpec {
+                            x: Some(0.0),
+                            y: Some(0.0),
+                            width: Some(w),
+                            height: Some(h),
+                            flex_grow: None,
+                            align_self: None,
+                        },
+                        opacity: ResolvedAnim::Static(1.0),
+                        transform: None,
+                        blend: crate::scene::BlendMode::Normal,
+                        mask: None,
+                        effects: Vec::new(),
+                        content: ResolvedContent::Path {
+                            d,
+                            fill: Some(fg.clone()),
+                            stroke: None,
+                            trim_start: None,
+                            trim_end: None,
+                            cap: None,
+                            join: None,
+                        },
+                    };
+                    ResolvedContent::Group {
+                        layout: None,
+                        fill: None,
+                        stroke: None,
+                        radius: *radius,
+                        glass: None,
+                        clip: false,
+                        children: vec![bg_child, fg_child],
+                    }
+                } else {
+                    ResolvedContent::Path {
+                        d,
+                        fill: Some(fg.clone()),
+                        stroke: None,
+                        trim_start: None,
+                        trim_end: None,
+                        cap: None,
+                        join: None,
+                    }
+                }
+            }
             NodeContent::Gpu { op, params } => {
                 self.requires_gpu = true;
                 ResolvedContent::Gpu {
@@ -667,6 +759,34 @@ fn resolve_transform(
             })?),
             None => None,
         },
+        rotate_x: match &t.rotate_x {
+            Some(a) => Some(a.resolve(markers, time_offset).map_err(|err| {
+                ExpandError::Time {
+                    pointer: format!("{pointer}/transform/rotate_x"),
+                    err,
+                }
+            })?),
+            None => None,
+        },
+        rotate_y: match &t.rotate_y {
+            Some(a) => Some(a.resolve(markers, time_offset).map_err(|err| {
+                ExpandError::Time {
+                    pointer: format!("{pointer}/transform/rotate_y"),
+                    err,
+                }
+            })?),
+            None => None,
+        },
+        z: match &t.z {
+            Some(a) => Some(a.resolve(markers, time_offset).map_err(|err| {
+                ExpandError::Time {
+                    pointer: format!("{pointer}/transform/z"),
+                    err,
+                }
+            })?),
+            None => None,
+        },
+        perspective: t.perspective,
         anchor: t.anchor.unwrap_or([0.5, 0.5]),
     })
 }

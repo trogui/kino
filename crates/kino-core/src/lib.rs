@@ -7,6 +7,7 @@ pub mod fingerprint;
 pub mod fmt;
 pub mod inspect;
 pub mod layout;
+pub mod qr;
 pub mod rhythm;
 pub mod scene;
 pub mod slop;
@@ -16,7 +17,9 @@ pub mod time;
 pub use backend::{
     Backend, BackendInfo, BackendKind, FrameOptions, RenderOptions, RenderResult, SheetOptions,
 };
-pub use check::{check_scene, check_scene_with_options, CheckReport, Diagnostic, Severity};
+pub use check::{
+    check_scene, check_scene_for_path, check_scene_with_options, CheckReport, Diagnostic, Severity,
+};
 pub use curve::{Anim, Ease, Keyframe, NamedEase, ResolvedAnim, ResolvedKeyframe};
 pub use diff::{diff_scenes, DiffReport, NodeDiff};
 pub use expand::{resolve_scene, ExpandError};
@@ -699,5 +702,67 @@ mod tests {
             }
             _ => panic!("expected group"),
         }
+    }
+
+    #[test]
+    fn qr_node_expands_with_vars_and_gpu_backdrop_suppresses_false_contrast() {
+        let raw = r##"{
+          "vars": { "url": "https://twave.io" },
+          "meta": { "treatment": { "arc": "1 0 | 6 3 | 9 5 | 0" } },
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 6.0, "background": "#F2F4F8" },
+          "nodes": [
+            {
+              "id": "shader_bg",
+              "type": "gpu",
+              "op": "shader",
+              "box": { "x": 0, "y": 0, "width": 1920, "height": 1080 },
+              "params": { "code": "float4 shade(float2 pos, float2 px) { return float4(0,0,0,1); }" }
+            },
+            {
+              "id": "hero_white",
+              "type": "text",
+              "text": "Beyond",
+              "size": 96,
+              "color": "#EEF2F7",
+              "box": { "x": 120, "y": 200, "width": 600, "height": 120 }
+            },
+            {
+              "id": "clip_box",
+              "type": "group",
+              "clip": true,
+              "box": { "x": 100, "y": 900, "width": 600, "height": 120 },
+              "children": [
+                {
+                  "id": "slide_text",
+                  "type": "text",
+                  "text": "Masked reveal",
+                  "size": 48,
+                  "color": "#EEF2F7",
+                  "box": { "x": 0, "y": 140, "width": 500, "height": 80 }
+                }
+              ]
+            },
+            {
+              "id": "qr_code",
+              "type": "qr",
+              "value": "{{url}}",
+              "fg": "#0B1219",
+              "bg": "#FFFFFF",
+              "box": { "x": 1500, "y": 720, "width": 240, "height": 240 }
+            }
+          ]
+        }"##;
+        let scene = parse_scene(raw).unwrap();
+        let report = check_scene_for_path(&scene, true, None, None);
+        assert!(report.ok);
+        assert!(!report.diagnostics.iter().any(|d| d.code == "low_contrast"), "{:?}", report.diagnostics);
+        assert!(!report.diagnostics.iter().any(|d| d.code == "out_of_bounds"), "{:?}", report.diagnostics);
+        assert!(!report.diagnostics.iter().any(|d| d.code == "V6"), "{:?}", report.diagnostics);
+
+        let resolved = resolve_scene(&scene).unwrap();
+        let rhythm = analyze_rhythm(&resolved);
+        assert!(rhythm.shader_driven);
+        assert!(rhythm.arc_match.unwrap() > 0.45);
+        assert!(find(&resolved.nodes, "qr_code_modules").is_some());
     }
 }
