@@ -3,7 +3,7 @@ use anyhow::{anyhow, Context, Result};
 use kino_core::{
     Backend, BackendInfo, FrameOptions, RenderOptions, RenderResult, ResolvedScene, SheetOptions,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -14,15 +14,6 @@ pub struct UfCheckIssue {
     pub message: String,
     #[serde(default)]
     pub node: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct VoiceoverResult {
-    pub audio: String,
-    pub words_file: String,
-    pub word_count: usize,
-    pub duration: f64,
-    pub fallback_aligned: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -49,86 +40,6 @@ impl UltrafastBackend {
 
     pub fn is_available(&self) -> bool {
         self.binary.is_some()
-    }
-
-    pub fn generate_voiceover(
-        &self,
-        text: &str,
-        out_wav: &Path,
-        out_words: &Path,
-        voice: Option<&str>,
-        rate: Option<f64>,
-    ) -> Result<VoiceoverResult> {
-        let bin = self.require_binary()?;
-        if let Some(parent) = out_wav.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
-        if let Some(parent) = out_words.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
-        let mut cmd = Command::new(bin);
-        cmd.arg("voiceover")
-            .arg(text)
-            .arg(out_wav)
-            .arg(out_words);
-        if let Some(v) = voice {
-            cmd.arg("--voice").arg(v);
-        }
-        if let Some(r) = rate {
-            let norm = if r > 2.0 {
-                ((r - 90.0) / 180.0).clamp(0.15, 0.85)
-            } else {
-                r.clamp(0.0, 1.0)
-            };
-            cmd.arg("--rate").arg(format!("{norm:.3}"));
-        }
-        let output = cmd.output().context("failed to invoke uf voiceover")?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            return Err(anyhow!("uf voiceover failed: {stderr}{stdout}"));
-        }
-
-        let raw = std::fs::read_to_string(out_words)
-            .with_context(|| format!("failed to read voiceover words file {}", out_words.display()))?;
-        let mut doc: serde_json::Value =
-            serde_json::from_str(&raw).context("failed to parse voiceover words JSON")?;
-        let duration = doc
-            .get("duration")
-            .and_then(|v| v.as_f64())
-            .filter(|&d| d > 0.0)
-            .or_else(|| read_wav_duration(out_wav))
-            .unwrap_or(0.0);
-        let existing_words = doc
-            .get("words")
-            .and_then(|v| v.as_array())
-            .map(|a| a.len())
-            .unwrap_or(0);
-
-        let (word_count, fallback_aligned) = if existing_words == 0 && duration > 0.0 {
-            let aligned = align_words_fallback(text, duration);
-            let count = aligned.len();
-            if let Some(obj) = doc.as_object_mut() {
-                obj.insert("duration".to_string(), serde_json::json!(round3(duration)));
-                obj.insert("words".to_string(), serde_json::Value::Array(aligned));
-            }
-            std::fs::write(out_words, serde_json::to_string_pretty(&doc)?)?;
-            (count, true)
-        } else {
-            (existing_words, false)
-        };
-
-        Ok(VoiceoverResult {
-            audio: out_wav.display().to_string(),
-            words_file: out_words.display().to_string(),
-            word_count,
-            duration: round3(duration),
-            fallback_aligned,
-        })
     }
 
     pub fn check_compiled(&self, scene: &ResolvedScene, base_dir: &Path) -> Result<UfCheckReport> {
@@ -481,70 +392,6 @@ impl Backend for UltrafastBackend {
     }
 }
 
-fn round3(v: f64) -> f64 {
-    (v * 1000.0).round() / 1000.0
-}
-
-fn read_wav_duration(path: &Path) -> Option<f64> {
-    let bytes = std::fs::read(path).ok()?;
-    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        return None;
-    }
-    let byte_rate = u32::from_le_bytes([bytes[28], bytes[29], bytes[30], bytes[31]]) as f64;
-    if byte_rate <= 0.0 {
-        return None;
-    }
-    let mut pos = 12usize;
-    while pos + 8 <= bytes.len() {
-        let id = &bytes[pos..pos + 4];
-        let size = u32::from_le_bytes([bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]]) as usize;
-        if id == b"data" {
-            return Some(size as f64 / byte_rate);
-        }
-        pos = pos.saturating_add(8).saturating_add(size);
-    }
-    None
-}
-
-pub fn align_words_fallback(text: &str, duration: f64) -> Vec<serde_json::Value> {
-    let tokens: Vec<&str> = text.split_whitespace().collect();
-    if tokens.is_empty() || duration <= 0.0 {
-        return Vec::new();
-    }
-    let weights: Vec<(f64, f64)> = tokens
-        .iter()
-        .map(|tok| {
-            let core_chars = tok.chars().filter(|c| c.is_alphanumeric()).count() as f64;
-            let speak_w = core_chars.max(2.0);
-            let pause_w = match tok.chars().last() {
-                Some('.' | '!' | '?') => 4.5,
-                Some(',' | ';' | ':') => 2.2,
-                _ => 0.4,
-            };
-            (speak_w, pause_w)
-        })
-        .collect();
-    let total_w: f64 = weights.iter().map(|(s, p)| s + p).sum::<f64>().max(1.0);
-    let pad_start = (duration * 0.03).min(0.08);
-    let usable = (duration - pad_start - (duration * 0.02).min(0.06)).max(duration * 0.8);
-    let mut cursor = pad_start;
-    let mut out = Vec::with_capacity(tokens.len());
-    for (i, tok) in tokens.iter().enumerate() {
-        let (sw, pw) = weights[i];
-        let speak_dur = usable * (sw / total_w);
-        let pause_dur = usable * (pw / total_w);
-        let start = cursor;
-        let end = (start + speak_dur.max(0.04)).min(duration);
-        out.push(serde_json::json!({
-            "word": tok,
-            "start": round3(start),
-            "end": round3(end),
-        }));
-        cursor = (start + speak_dur + pause_dur).min(duration);
-    }
-    out
-}
-
 fn find_uf_binary() -> Option<PathBuf> {
     if let Ok(env_path) = std::env::var("KINO_UF_BIN") {
         let p = PathBuf::from(env_path);
@@ -708,22 +555,5 @@ mod tests {
 
         let _ = std::fs::remove_file(&good);
         let _ = std::fs::remove_file(&bad);
-    }
-
-    #[test]
-    fn align_words_fallback_generates_monotonic_word_timings() {
-        let words = align_words_fallback("Ship fast, ship clean. Every frame counts!", 3.2);
-        assert_eq!(words.len(), 7);
-        let mut prev_start = -1.0;
-        for w in &words {
-            let s = w["start"].as_f64().unwrap();
-            let e = w["end"].as_f64().unwrap();
-            assert!(s >= prev_start, "non-monotonic start {s} < {prev_start}");
-            assert!(e > s, "empty word span {s}..{e}");
-            assert!(e <= 3.2 + 1e-6);
-            prev_start = s;
-        }
-        assert_eq!(words[0]["word"].as_str(), Some("Ship"));
-        assert_eq!(words[6]["word"].as_str(), Some("counts!"));
     }
 }

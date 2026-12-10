@@ -15,7 +15,7 @@ use kino_backend_ultrafast::{compile_to_ultrafast, UltrafastBackend};
 use kino_core::{
     analyze_rhythm, analyze_slop, append_history, check_scene_for_path, diff_scenes,
     fingerprint_scene, format_scene_raw, generate_spark_with_options, history_spark_stats,
-    inspect_scene, load_history, load_scene_from_path, resolve_scene, scene_schema,
+    inspect_scene, load_history, load_scene_from_path, resolve_scene, scene_schema_topic,
     strip_text_nodes, Backend, CheckReport, Diagnostic, FrameOptions, MarkerTable, RenderOptions,
     Scene, Severity, SheetOptions, SparkOptions, TimeSpec,
 };
@@ -31,15 +31,21 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    #[command(about = "Show render backend and GPU status")]
     Info {
         #[arg(long)]
         json: bool,
     },
-    Schema,
+    #[command(about = "Print compact schema by topic (index, scene, shots, camera, audio, effects, nodes, <node_type>, capture, sfx, all)")]
+    Schema {
+        topic: Option<String>,
+    },
+    #[command(about = "List bundled fonts and advance metrics")]
     Fonts {
         #[arg(long)]
         json: bool,
     },
+    #[command(about = "Generate anti-mean creative constraints for Phase 1 treatment")]
     Spark {
         #[arg(long)]
         seed: Option<u64>,
@@ -58,21 +64,25 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    #[command(hide = true)]
     Fingerprint {
         scene: PathBuf,
         #[arg(long)]
         json: bool,
     },
+    #[command(hide = true)]
     Slop {
         scene: PathBuf,
         #[arg(long)]
         json: bool,
     },
+    #[command(about = "Format and validate a scene JSON file")]
     Fmt {
         scene: PathBuf,
         #[arg(short, long)]
         write: bool,
     },
+    #[command(about = "Validate schema, assets, timing, WCAG flashes, layout & visual overlaps")]
     Check {
         scene: PathBuf,
         #[arg(long)]
@@ -86,6 +96,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    #[command(about = "Inspect boxes at a timestamp, motion rhythm (--rhythm), or pixels (--visual)")]
     Inspect {
         scene: PathBuf,
         #[arg(long, default_value = "0", allow_hyphen_values = true)]
@@ -101,6 +112,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    #[command(about = "Capture live 60 fps browser clips (events.json) and still states (boxes.json)")]
     Capture {
         spec: PathBuf,
         #[arg(short, long)]
@@ -108,6 +120,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    #[command(about = "Verify seamless loop PSNR between start and end frames")]
     Loop {
         scene: PathBuf,
         #[arg(long, default_value = "960x540")]
@@ -117,28 +130,18 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    #[command(about = "Semantic diff between two scene versions")]
     Diff {
         old: PathBuf,
         new: PathBuf,
         #[arg(long)]
         json: bool,
     },
+    #[command(hide = true)]
     Beats {
         audio: PathBuf,
     },
-    Voiceover {
-        text: String,
-        #[arg(short, long)]
-        out: PathBuf,
-        #[arg(long)]
-        words: Option<PathBuf>,
-        #[arg(long)]
-        voice: Option<String>,
-        #[arg(long)]
-        rate: Option<f64>,
-        #[arg(long)]
-        json: bool,
-    },
+    #[command(about = "List or export built-in procedural SFX WAV presets")]
     Sfx {
         #[arg(long)]
         list: bool,
@@ -149,6 +152,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    #[command(about = "Render side-by-side comparison grid across scenes (--distance)")]
     Compare {
         #[arg(required = true, num_args = 2..)]
         scenes: Vec<PathBuf>,
@@ -163,11 +167,13 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    #[command(hide = true)]
     Compile {
         scene: PathBuf,
         #[arg(short, long)]
         out: Option<PathBuf>,
     },
+    #[command(about = "Render a single PNG preview frame (--at, --mute, --thumb)")]
     Frame {
         scene: PathBuf,
         #[arg(long, default_value = "0", allow_hyphen_values = true)]
@@ -187,6 +193,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    #[command(about = "Render a contact sheet grid across timestamps or beats")]
     Sheet {
         scene: PathBuf,
         #[arg(short, long)]
@@ -200,6 +207,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    #[command(about = "Export final MP4/MOV/WebM video and mixed audio")]
     Render {
         scene: PathBuf,
         #[arg(short, long)]
@@ -231,6 +239,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    #[command(about = "Run stdio MCP server")]
     Mcp,
 }
 
@@ -389,8 +398,8 @@ fn main() -> Result<()> {
                 );
             }
         }
-        Commands::Schema => {
-            let schema = scene_schema()?;
+        Commands::Schema { topic } => {
+            let schema = scene_schema_topic(topic.as_deref())?;
             println!("{}", serde_json::to_string_pretty(&schema)?);
         }
         Commands::Fonts { json } => {
@@ -798,37 +807,6 @@ fn main() -> Result<()> {
             let backend = UltrafastBackend::discover();
             let beats = backend.extract_beats(&audio)?;
             println!("{}", serde_json::to_string_pretty(&beats)?);
-        }
-        Commands::Voiceover {
-            text,
-            out,
-            words,
-            voice,
-            rate,
-            json,
-        } => {
-            let words_path = words.unwrap_or_else(|| out.with_extension("words.json"));
-            let backend = UltrafastBackend::discover();
-            let res = backend.generate_voiceover(
-                &text,
-                &out,
-                &words_path,
-                voice.as_deref(),
-                rate,
-            )?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&res)?);
-            } else {
-                let fb = if res.fallback_aligned {
-                    " (fallback aligned)"
-                } else {
-                    ""
-                };
-                println!(
-                    "voiceover -> {} ({:.2}s, {} words -> {}{fb})",
-                    res.audio, res.duration, res.word_count, res.words_file
-                );
-            }
         }
         Commands::Sfx {
             list,

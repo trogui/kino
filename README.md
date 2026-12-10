@@ -6,8 +6,8 @@ Headless, high-performance motion and video engine built for AI agents.
 
 1. **Domain-agnostic:** not locked to fixed templates, SaaS promos, or corporate slides. Brand kits, lenses, and craft packs live above the engine (`skills/`), never as hard constraints inside it.
 2. **Turbo performant:** sub-5ms IR validation and layout inspection, sub-second contact sheets, and 100–200 fps zero-readback GPU rendering on Apple Silicon.
-3. **Full creative freedom:** composable primitives for multi-shot editing (`shots` + transitions + `hud`), vector paths, variable typography, `taffy` Flexbox/Grid layout, live 60 fps browser capture (`kino capture`), `camera.follow` / `camera.frame`, `window_frame`, `captions`, `mix` audio buses/ducking/loudness, built-in procedural SFX (`kino sfx`), voiceover + word timing (`kino voiceover`), GPU shaders, and physics curves (`whip`, `snappy`, `heavy_settle`, `spring`, `on_twos`/`steps`).
-4. **Agent-first ergonomics:** deterministic JSON scene graph with pointer/line diagnostics, compact 5-tool MCP server (`tools/list` < 2 KB, under 500 tokens), semantic diffing, rhythm monotony analysis (`inspect --rhythm`, `inspect --visual`), and multi-frame style comparison (`compare`).
+3. **Full creative freedom:** composable primitives for multi-shot editing (`shots` + transitions + `hud`), vector paths, variable typography, `taffy` Flexbox/Grid layout, live 60 fps browser capture (`kino capture`), `camera.follow` / `camera.frame`, `window_frame`, `captions`, `mix` audio buses/ducking/loudness, built-in procedural SFX (`kino sfx`), GPU shaders, and physics curves (`whip`, `snappy`, `heavy_settle`, `spring`, `on_twos`/`steps`).
+4. **Agent-first ergonomics:** deterministic JSON scene graph with pointer/line diagnostics, topic-filtered schema (`kino schema <topic>`), visual geometry checks (`kino check`), compact 5-tool MCP server (`tools/list` < 2 KB, under 500 tokens), semantic diffing, rhythm monotony analysis (`inspect --rhythm`, `inspect --visual`), and multi-frame style comparison (`compare`).
 
 ## Architecture (2 layers)
 
@@ -20,11 +20,13 @@ Headless, high-performance motion and video engine built for AI agents.
 cargo build --release
 ./target/release/kino info
 ./target/release/kino fonts
+./target/release/kino schema
+./target/release/kino schema capture
+./target/release/kino schema pointer
 ./target/release/kino check examples/hello_motion.kino.json
 ./target/release/kino inspect examples/hello_motion.kino.json --rhythm
 ./target/release/kino sheet examples/hello_motion.kino.json --frames 9 -o out/sheet.png
 ./target/release/kino render examples/hello_motion.kino.json -o out/hello.mp4
-./target/release/kino voiceover "Ship clean product demos." -o out/vo.wav
 ./target/release/kino sfx --list
 ./target/release/kino capture spec.json -o captures/
 ```

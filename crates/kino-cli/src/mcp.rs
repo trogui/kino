@@ -14,7 +14,7 @@ use kino_backend_ultrafast::UltrafastBackend;
 use kino_core::{
     analyze_rhythm, analyze_slop, append_history, diff_scenes, fingerprint_scene,
     generate_spark_with_options, history_spark_stats, inspect_scene, load_history, resolve_scene,
-    scene_schema, strip_text_nodes, Backend, FrameOptions, RenderOptions, SheetOptions,
+    scene_schema_topic, strip_text_nodes, Backend, FrameOptions, RenderOptions, SheetOptions,
     SparkOptions,
 };
 use serde::Serialize;
@@ -231,13 +231,11 @@ pub fn tool_definitions() -> Value {
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": { "type": "string", "enum": ["schema", "spark", "fingerprint", "slop", "fonts", "beats", "capture", "voiceover", "sfx", "info"] },
+                    "action": { "type": "string", "enum": ["schema", "spark", "fingerprint", "slop", "fonts", "beats", "capture", "sfx", "info"] },
+                    "topic": { "type": "string" },
                     "scene": { "type": "string" },
                     "spec": { "type": "string" },
                     "out": { "type": "string" },
-                    "text": { "type": "string" },
-                    "voice": { "type": "string" },
-                    "rate": { "type": "number" },
                     "seed": { "type": "integer" },
                     "duration": { "type": "number" },
                     "has_asset": { "type": "boolean" },
@@ -489,7 +487,8 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
             let action = req_str(args, "action")?;
             match action {
                 "schema" => {
-                    let s = scene_schema()?;
+                    let topic = args.get("topic").and_then(Value::as_str);
+                    let s = scene_schema_topic(topic)?;
                     text_result(&serde_json::to_string(&s)?)
                 }
                 "spark" => {
@@ -556,16 +555,6 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                     let rep = run_capture(spec, out)?;
                     json_result(serde_json::to_value(&rep)?, started.elapsed().as_millis() as u64)
                 }
-                "voiceover" => {
-                    let text = req_str(args, "text")?;
-                    let out = PathBuf::from(req_str(args, "out")?);
-                    let words = out.with_extension("words.json");
-                    let voice = args.get("voice").and_then(Value::as_str);
-                    let rate = args.get("rate").and_then(Value::as_f64);
-                    let backend = UltrafastBackend::discover();
-                    let res = backend.generate_voiceover(text, &out, &words, voice, rate)?;
-                    json_result(serde_json::to_value(&res)?, started.elapsed().as_millis() as u64)
-                }
                 "sfx" => text_result(&serde_json::to_string(&kino_core::SFX_PRESETS)?),
                 "fonts" => text_result(&serde_json::to_string(&font_catalog())?),
                 "info" => {
@@ -612,7 +601,20 @@ mod tests {
         let list = tools.as_array().unwrap();
         assert!(list.len() <= 5);
         let bytes = serde_json::to_string(&tools).unwrap().len();
-        assert!(bytes <= 2000, "tools/list schema grew to {bytes} bytes");
+        assert!(bytes <= 1850, "tools/list schema grew to {bytes} bytes");
+    }
+
+    #[test]
+    fn schema_action_defaults_to_compact_index_and_supports_topics() {
+        let idx = call_tool("kino_utils", &json!({ "action": "schema" })).unwrap();
+        let idx_text = idx["content"][0]["text"].as_str().unwrap();
+        assert!(idx_text.len() < 3500, "index schema too big: {}", idx_text.len());
+        let cap = call_tool("kino_utils", &json!({ "action": "schema", "topic": "capture" })).unwrap();
+        let cap_text = cap["content"][0]["text"].as_str().unwrap();
+        assert!(cap_text.contains("share_state"));
+        let ptr = call_tool("kino_utils", &json!({ "action": "schema", "topic": "pointer" })).unwrap();
+        let ptr_text = ptr["content"][0]["text"].as_str().unwrap();
+        assert!(ptr_text.contains("click_sfx"));
     }
 
     #[test]

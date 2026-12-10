@@ -5,6 +5,7 @@ pub mod diff;
 pub mod expand;
 pub mod fingerprint;
 pub mod fmt;
+pub(crate) mod geometry_check;
 pub mod inspect;
 pub mod layout;
 pub mod qr;
@@ -30,7 +31,7 @@ pub use fingerprint::{
     load_history, oklab_distance, rgb_to_oklab, structural_distance, HistoryEntry, OklabColor,
     SceneFingerprint,
 };
-pub use fmt::{format_scene, format_scene_raw, scene_schema};
+pub use fmt::{format_scene, format_scene_raw, scene_schema, scene_schema_topic, SCHEMA_TOPICS};
 pub use inspect::{inspect_scene, InspectReport, InspectedNode, OverlapPair};
 pub use layout::{bundled_fonts, compute_layout, FontInfo, LayoutMap, RectBox};
 pub use rhythm::{analyze_rhythm, EnergyBucket, FlashViolation, RhythmReport};
@@ -1467,5 +1468,49 @@ mod tests {
             .collect();
         assert_eq!(keys.len(), 1);
         assert!((keys[0].time_in - (0.6 - 0.01)).abs() < 0.01, "got {}", keys[0].time_in);
+    }
+
+    #[test]
+    fn schema_topics_stay_compact_and_cover_nodes_and_capture() {
+        let index = scene_schema_topic(None).unwrap();
+        let index_json = serde_json::to_string(&index).unwrap();
+        assert!(
+            index_json.len() < 4096,
+            "default schema index should stay compact (<4KB), got {} bytes",
+            index_json.len()
+        );
+        assert_eq!(index["topic"], "index");
+        let node_types = index["node_types"].as_array().unwrap();
+        for expected in ["text", "group", "video", "pointer", "window_frame", "captions", "gpu"] {
+            assert!(
+                node_types.iter().any(|v| v.as_str() == Some(expected)),
+                "missing node type `{expected}` in schema index: {node_types:?}"
+            );
+        }
+
+        for topic in ["scene", "shots", "camera", "audio", "effects", "nodes", "capture", "sfx"] {
+            let val = scene_schema_topic(Some(topic)).unwrap();
+            let s = serde_json::to_string(&val).unwrap();
+            assert!(
+                s.len() < 16384,
+                "schema topic `{topic}` should stay compact, got {} bytes",
+                s.len()
+            );
+        }
+
+        let ptr = scene_schema_topic(Some("pointer")).unwrap();
+        assert_eq!(ptr["topic"], "node:pointer");
+        let ptr_s = serde_json::to_string(&ptr).unwrap();
+        assert!(ptr_s.contains("click_sfx"));
+        assert!(ptr_s.contains("events"));
+
+        let wf = scene_schema_topic(Some("node:window_frame")).unwrap();
+        assert_eq!(wf["topic"], "node:window_frame");
+
+        let all = scene_schema_topic(Some("all")).unwrap();
+        assert!(all["definitions"].is_object());
+        assert!(all["x-capture-spec"].is_object());
+
+        assert!(scene_schema_topic(Some("does_not_exist")).is_err());
     }
 }

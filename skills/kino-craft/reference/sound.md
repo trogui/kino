@@ -27,4 +27,4 @@ Anchor structural `markers` directly to measured downbeats and phrase boundaries
 
 ## 4. Voiceover & Procedural SFX Hygiene
 
-- **No robotic OS TTS in final deliverables:** Built-in macOS `say` / `kino voiceover` is strictly for scratch pacing or offline timing mockups. Never ship synthetic OS TTS in a public product video — prefer clean music + subtle procedural SFX (`sfx: "click_soft"`, `"key_tap"`, `"whoosh_fast"`, `"sub_hit"`) + bold on-screen typography, or use a real human recording / neural TTS asset paired with `mix` ducking (`loudness: -14`, `true_peak: -1`).
+- **No robotic OS TTS in deliverables:** Never generate synthetic OS TTS (e.g. macOS `say` or `espeak`) for product videos. Default to clean music + subtle procedural SFX (`sfx: "click_soft"`, `"key_tap"`, `"whoosh_fast"`, `"sub_hit"`) + crisp on-screen typography, or use a real human recording / external neural TTS file with Whisper/SRT/VTT timing for `cues`/`captions` and `mix` ducking (`loudness: -14`, `true_peak: -1`).
