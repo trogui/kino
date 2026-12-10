@@ -556,6 +556,7 @@ impl<'a> Compiler<'a> {
                 trim_in,
                 speed,
                 loop_video,
+                time,
             } => {
                 let fit_str = match fit {
                     ImageFit::Contain => "contain",
@@ -563,21 +564,23 @@ impl<'a> Compiler<'a> {
                     ImageFit::Fill => "fill",
                 };
                 let id = self.fresh(&node.id);
-                self.insert(
-                    id,
-                    json!({
-                        "op": "video",
-                        "params": {
-                            "src": src,
-                            "fit": fit_str,
-                            "rect": [rect.x, rect.y, rect.width, rect.height],
-                            "space": "srgb",
-                            "start": trim_in,
-                            "speed": speed,
-                            "loop": loop_video,
-                        }
-                    }),
-                )
+                let mut params = Map::new();
+                params.insert("src".to_string(), json!(src));
+                params.insert("fit".to_string(), json!(fit_str));
+                params.insert(
+                    "rect".to_string(),
+                    json!([rect.x, rect.y, rect.width, rect.height]),
+                );
+                params.insert("space".to_string(), json!("srgb"));
+                if let Some(t_anim) = time {
+                    params.insert("time".to_string(), anim_f64_to_uf(t_anim));
+                } else {
+                    let effective_start = trim_in - node.time_in * speed;
+                    params.insert("start".to_string(), json!(effective_start));
+                    params.insert("speed".to_string(), json!(speed));
+                    params.insert("loop".to_string(), json!(loop_video));
+                }
+                self.insert(id, json!({ "op": "video", "params": Value::Object(params) }))
             }
             ResolvedContent::Svg { src, .. } => {
                 let id = self.fresh(&node.id);
@@ -1935,5 +1938,52 @@ mod tests {
         assert!(nodes.values().any(|n| n["op"] == "code"));
         assert!(nodes.values().any(|n| n["op"] == "svg"));
         assert!(nodes.values().any(|n| n["op"] == "halftone"));
+    }
+
+    #[test]
+    fn video_respects_in_time_and_supports_time_remapping() {
+        let raw = r##"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 15.0 },
+          "nodes": [
+            {
+              "id": "clip_delayed",
+              "type": "video",
+              "src": "demo.mp4",
+              "in": 6.35,
+              "out": 10.1,
+              "trim_in": 1.0,
+              "speed": 2.0
+            },
+            {
+              "id": "clip_remapped",
+              "type": "video",
+              "src": "demo.mp4",
+              "time": [
+                { "t": 0.0, "v": 0.0, "ease": "linear" },
+                { "t": 2.0, "v": 4.0, "ease": "hold" },
+                { "t": 4.0, "v": 4.0 }
+              ]
+            }
+          ]
+        }"##;
+        let resolved = resolve_scene(&parse_scene(raw).unwrap()).unwrap();
+        let uf = compile_to_ultrafast(&resolved);
+        let nodes = uf["nodes"].as_object().unwrap();
+
+        let delayed = nodes
+            .iter()
+            .find(|(k, _)| k.starts_with("clip_delayed"))
+            .unwrap()
+            .1;
+        let start = delayed["params"]["start"].as_f64().unwrap();
+        assert!((start - (1.0 - 6.35 * 2.0)).abs() < 1e-6, "got start={start}");
+
+        let remapped = nodes
+            .iter()
+            .find(|(k, _)| k.starts_with("clip_remapped"))
+            .unwrap()
+            .1;
+        assert!(remapped["params"].get("start").is_none());
+        assert_eq!(remapped["params"]["time"]["keys"].as_array().unwrap().len(), 3);
     }
 }

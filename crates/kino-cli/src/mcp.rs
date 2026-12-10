@@ -242,7 +242,11 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
             }
 
             if args.get("visual").and_then(Value::as_bool).unwrap_or(false) {
-                let report = analyze_visual_rhythm(&resolved, &parent_dir(path))?;
+                let samples = args
+                    .get("samples")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(36) as usize;
+                let report = analyze_visual_rhythm(&resolved, &parent_dir(path), samples)?;
                 return json_result(serde_json::to_value(&report)?, started.elapsed().as_millis() as u64);
             }
 

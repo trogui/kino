@@ -35,10 +35,14 @@ pub struct VisualRhythmReport {
     pub low_contrast_count: usize,
 }
 
-pub fn analyze_visual_rhythm(scene: &ResolvedScene, base_dir: &Path) -> Result<VisualRhythmReport> {
+pub fn analyze_visual_rhythm(
+    scene: &ResolvedScene,
+    base_dir: &Path,
+    samples: usize,
+) -> Result<VisualRhythmReport> {
     let started = Instant::now();
-    let count = 24usize;
-    let cols = 6usize;
+    let count = samples.clamp(8, 64);
+    let cols = if count <= 24 { 6 } else { 8 };
     let rows = count.div_ceil(cols);
     let dur = scene.canvas.duration.max(0.1);
     let times: Vec<f64> = (0..count)

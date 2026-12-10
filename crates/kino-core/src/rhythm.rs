@@ -67,13 +67,17 @@ pub fn analyze_rhythm(scene: &ResolvedScene) -> RhythmReport {
     let mut cut_frames: BTreeSet<isize> = BTreeSet::new();
 
     let mut leaves: Vec<(&ResolvedNode, f64)> = Vec::new();
-    collect_weighted_nodes(&scene.nodes, &layout.boxes, canvas_area, &mut leaves);
-    let shader_driven = leaves.iter().any(|(n, _)| {
-        matches!(
-            &n.content,
-            ResolvedContent::Gpu { op, .. } if matches!(op.as_str(), "shader" | "raymarch" | "feedback")
-        )
-    });
+    collect_weighted_nodes(&scene.nodes, &layout.boxes, canvas_area, None, &mut leaves);
+    let has_video = leaves
+        .iter()
+        .any(|(n, _)| matches!(n.content, ResolvedContent::Video { .. }));
+    let shader_driven = has_video
+        || leaves.iter().any(|(n, _)| {
+            matches!(
+                &n.content,
+                ResolvedContent::Gpu { op, .. } if matches!(op.as_str(), "shader" | "raymarch" | "feedback")
+            )
+        });
 
     for (node, w) in &leaves {
         if *w <= 1e-6 {
@@ -357,7 +361,11 @@ pub fn analyze_rhythm(scene: &ResolvedScene) -> RhythmReport {
 
     let mut notes = Vec::new();
     if shader_driven {
-        notes.push("Scene uses GPU shaders; static keyframe energy does not measure in-shader motion.".to_string());
+        if has_video {
+            notes.push("Scene uses video/GPU media; static keyframe energy does not measure in-clip motion (use `kino inspect --visual`).".to_string());
+        } else {
+            notes.push("Scene uses GPU shaders; static keyframe energy does not measure in-shader motion (use `kino inspect --visual`).".to_string());
+        }
     }
     if !wcag_flash_violations.is_empty() {
         notes.push(format!(
@@ -463,24 +471,47 @@ pub fn sample_energy_bins(scene: &ResolvedScene, bins: usize) -> Vec<f64> {
         .collect()
 }
 
+fn intersect_rects(a: RectBox, b: RectBox) -> RectBox {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = a.right().min(b.right());
+    let y1 = a.bottom().min(b.bottom());
+    RectBox {
+        x: x0,
+        y: y0,
+        width: (x1 - x0).max(0.0),
+        height: (y1 - y0).max(0.0),
+    }
+}
+
 fn collect_weighted_nodes<'a>(
     nodes: &'a [ResolvedNode],
     boxes: &BTreeMap<String, RectBox>,
     canvas_area: f64,
+    clip_bounds: Option<RectBox>,
     out: &mut Vec<(&'a ResolvedNode, f64)>,
 ) {
     for n in nodes {
-        let area = boxes
-            .get(&n.id)
+        if n.hidden {
+            continue;
+        }
+        let raw_box = boxes.get(&n.id).copied();
+        let eff_box = match (raw_box, clip_bounds) {
+            (Some(b), Some(c)) => Some(intersect_rects(b, c)),
+            (Some(b), None) => Some(b),
+            _ => None,
+        };
+        let area = eff_box
             .map(|b| (b.width * b.height).max(0.0))
             .unwrap_or(0.0);
         let w = (area / canvas_area).clamp(0.0, 1.0).sqrt();
         match &n.content {
-            ResolvedContent::Group { children, fill, glass, .. } => {
+            ResolvedContent::Group { children, fill, glass, clip, .. } => {
                 if fill.is_some() || glass.is_some() || n.transform.is_some() || matches!(n.opacity, ResolvedAnim::Keys(_)) {
                     out.push((n, w));
                 }
-                collect_weighted_nodes(children, boxes, canvas_area, out);
+                let child_clip = if *clip { eff_box } else { clip_bounds };
+                collect_weighted_nodes(children, boxes, canvas_area, child_clip, out);
             }
             _ => {
                 out.push((n, w));

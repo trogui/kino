@@ -200,53 +200,70 @@ impl Backend for UltrafastBackend {
         let doc = self.write_temp_doc(scene, &opts.base_dir)?;
         let started = Instant::now();
 
-        let mut cmd = Command::new(bin);
-        cmd.arg("export")
-            .arg(&doc.path)
-            .arg(out)
-            .arg("--quality")
-            .arg(&opts.quality);
-        if let Some(size) = &opts.size {
-            cmd.arg("--size").arg(size);
-        }
-        if let Some(fps) = opts.fps {
-            cmd.arg("--fps").arg(format!("{fps}"));
-        }
-        if let Some(codec) = &opts.codec {
-            cmd.arg("--codec").arg(codec);
-        }
-        if let Some(crf) = opts.crf {
-            cmd.arg("--crf").arg(crf.to_string());
-        }
-        if let Some(bitrate) = &opts.bitrate {
-            cmd.arg("--bitrate").arg(bitrate);
-        }
-        if let Some(max_bitrate) = &opts.max_bitrate {
-            cmd.arg("--max-bitrate").arg(max_bitrate);
-        }
-        if let Some(workers) = &opts.workers {
-            cmd.arg("--workers").arg(workers);
-        }
-        if opts.keep_parts {
-            cmd.arg("--keep-parts");
-        }
-        if opts.alpha {
-            cmd.arg("--alpha");
+        let build_cmd = |workers_override: Option<&str>, keep_parts_override: bool| {
+            let mut cmd = Command::new(bin);
+            cmd.arg("export")
+                .arg(&doc.path)
+                .arg(out)
+                .arg("--quality")
+                .arg(&opts.quality);
+            if let Some(size) = &opts.size {
+                cmd.arg("--size").arg(size);
+            }
+            if let Some(fps) = opts.fps {
+                cmd.arg("--fps").arg(format!("{fps}"));
+            }
+            if let Some(codec) = &opts.codec {
+                cmd.arg("--codec").arg(codec);
+            }
+            if let Some(crf) = opts.crf {
+                cmd.arg("--crf").arg(crf.to_string());
+            }
+            if let Some(bitrate) = &opts.bitrate {
+                cmd.arg("--bitrate").arg(bitrate);
+            }
+            if let Some(max_bitrate) = &opts.max_bitrate {
+                cmd.arg("--max-bitrate").arg(max_bitrate);
+            }
+            if let Some(workers) = workers_override {
+                cmd.arg("--workers").arg(workers);
+            }
+            if opts.keep_parts || keep_parts_override {
+                cmd.arg("--keep-parts");
+            }
+            if opts.alpha {
+                cmd.arg("--alpha");
+            }
+            cmd
+        };
+
+        let mut output = build_cmd(opts.workers.as_deref(), false)
+            .output()
+            .context("failed to invoke uf export")?;
+        let mut recovered_note = String::new();
+
+        if !output.status.success() && is_teardown_abort(&output.status) && opts.workers.is_some() {
+            output = build_cmd(Some("1"), false)
+                .output()
+                .context("failed to invoke uf export fallback")?;
+            if output.status.success() {
+                recovered_note = " (recovered from multi-worker abort via 1-worker resume)".to_string();
+            }
         }
 
-        let output = cmd.output().context("failed to invoke uf export")?;
         let elapsed_ms = started.elapsed().as_millis() as u64;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let stdout = String::from_utf8_lossy(&output.stdout);
-            return Err(anyhow!("uf export failed: {stderr}{stdout}"));
+            let status_desc = format_exit_status(&output.status);
+            return Err(anyhow!("uf export failed ({status_desc}): {stderr}{stdout}"));
         }
 
         Ok(RenderResult {
             output: out.display().to_string(),
             backend: "ultrafast".to_string(),
             elapsed_ms,
-            detail: String::from_utf8_lossy(&output.stdout).trim().to_string(),
+            detail: format!("{}{recovered_note}", String::from_utf8_lossy(&output.stdout).trim()),
         })
     }
 
@@ -304,14 +321,28 @@ fn find_uf_binary() -> Option<PathBuf> {
     None
 }
 
+fn format_exit_status(status: &std::process::ExitStatus) -> String {
+    if let Some(code) = status.code() {
+        return format!("exit code {code}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            return format!("signal {sig}");
+        }
+    }
+    status.to_string()
+}
+
 fn is_teardown_abort(status: &std::process::ExitStatus) -> bool {
-    if status.code() == Some(134) {
+    if matches!(status.code(), Some(134) | Some(139)) {
         return true;
     }
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;
-        if matches!(status.signal(), Some(6)) {
+        if matches!(status.signal(), Some(6) | Some(11)) {
             return true;
         }
     }
@@ -377,7 +408,8 @@ where
         }
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
-        return Err(anyhow!("{label} failed: {stderr}{stdout}"));
+        let status_desc = format_exit_status(&output.status);
+        return Err(anyhow!("{label} failed ({status_desc}): {stderr}{stdout}"));
     }
 }
 

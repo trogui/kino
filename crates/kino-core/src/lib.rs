@@ -765,4 +765,99 @@ mod tests {
         assert!(rhythm.arc_match.unwrap() > 0.45);
         assert!(find(&resolved.nodes, "qr_code_modules").is_some());
     }
+
+    #[test]
+    fn product_demo_primitives_and_clipped_wcag_flash_work() {
+        let raw = r##"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 6.0, "background": "#F2F4F8" },
+          "targets": {
+            "row": [400, 300, 400, 120],
+            "col": [1000, 100, 300, 700]
+          },
+          "camera": {
+            "frame": [
+              { "t": 0.0, "target": "canvas", "padding": 0, "ease": "heavy_settle" },
+              { "t": 2.0, "target": "row", "padding": 80, "max_zoom": 3.0 }
+            ]
+          },
+          "nodes": [
+            {
+              "id": "ui",
+              "type": "ui_states",
+              "box": { "x": 0, "y": 0, "width": 1920, "height": 1080 },
+              "states": [
+                { "at": 0.0, "src": "idle.png" },
+                { "at": 1.2, "src": "hover.png", "transition": 0.1 },
+                { "at": 2.0, "src": "selected.png" }
+              ]
+            },
+            {
+              "id": "spot",
+              "type": "spotlight",
+              "dim": "#0B1219B8",
+              "radius": 14,
+              "feather": 16,
+              "frames": [
+                { "t": 1.0, "target": "row", "padding": 12 },
+                { "t": 3.0, "target": "col", "padding": 16 }
+              ]
+            },
+            {
+              "id": "cursor",
+              "type": "pointer",
+              "style": "arrow",
+              "waypoints": [
+                { "t": 0.5, "pos": [120, 120] },
+                { "t": 1.5, "target": "row" }
+              ],
+              "clicks": [
+                { "t": 1.6, "ring_color": "#DC4A4A" }
+              ]
+            },
+            {
+              "id": "clip_flash_test",
+              "type": "repeat",
+              "count": 8,
+              "stagger": 0.1,
+              "template": {
+                "type": "group",
+                "in": 0.1,
+                "out": 0.16,
+                "clip": true,
+                "box": { "x": 100, "y": 100, "width": 80, "height": 80 },
+                "children": [
+                  {
+                    "type": "rect",
+                    "box": { "x": 0, "y": 0, "width": 1920, "height": 1080 },
+                    "fill": "#FFFFFF"
+                  }
+                ]
+              }
+            }
+          ]
+        }"##;
+        let scene = parse_scene(raw).unwrap();
+        let report = check_scene(&scene);
+        assert!(report.ok, "unexpected errors: {:?}", report.diagnostics);
+        assert!(!report.diagnostics.iter().any(|d| d.code == "wcag_flash_risk"));
+
+        let resolved = resolve_scene(&scene).unwrap();
+        let cam = resolved.camera.as_ref().unwrap();
+        assert!(cam.zoom.as_ref().unwrap().eval(2.0) > 2.0);
+        let [px, py] = cam.pan.as_ref().unwrap().eval(2.0);
+        assert!((px - (600.0 - 960.0)).abs() < 1.0);
+        assert!((py - (360.0 - 540.0)).abs() < 1.0);
+
+        assert!(find(&resolved.nodes, "ui_state_2").is_some());
+        assert!(find(&resolved.nodes, "cursor_glyph").is_some());
+        assert!(find(&resolved.nodes, "cursor_ring_0").is_some());
+        match &find(&resolved.nodes, "spot").unwrap().content {
+            ResolvedContent::Gpu { op, params, .. } => {
+                assert_eq!(op, "shader");
+                assert!(params.contains_key("u0"));
+                assert!(params.contains_key("u3"));
+            }
+            other => panic!("expected spotlight gpu shader, got {other:?}"),
+        }
+    }
 }

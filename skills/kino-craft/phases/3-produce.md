@@ -50,7 +50,7 @@ kino sheet scene.kino.json --frames 9 -o sheet.png
 kino frame scene.kino.json --at @anchor -o anchor.png
 ```
 
-- Fix all hard errors (`out_of_bounds`, `keyframe_outside_window`, >3 flashes/s WCAG 2.3.1, broken markers, unresolved `{{vars}}`) before handing off to Phase 4.
-- If the scene uses GPU shaders (`rhythm.shader_driven == true`), run `kino inspect scene.kino.json --visual` (MCP: `kino_inspect { visual: true }`) to measure real pixel-diff motion energy AND actual WCAG text contrast against the rendered GPU pixels behind every headline.
+- Fix all hard errors (`out_of_bounds`, `keyframe_outside_window`, >3 flashes/s WCAG 2.3.1, broken markers, unresolved `{{vars}}`) and `image_upscale` warnings (capture screenshots at higher DPI when peak zoom exceeds `1.15×`) before handing off to Phase 4.
+- If the scene uses GPU shaders or `video` clips (`rhythm.shader_driven == true`), run `kino inspect scene.kino.json --visual --samples 36` (MCP: `kino_inspect { visual: true, samples: 36 }`) to measure real pixel-diff motion energy AND actual WCAG text contrast against the rendered GPU pixels behind every headline.
 - **Seamless loop check (when looping):** run `kino loop scene.kino.json -o loop_diff.png` (MCP: `kino_preview { loop: true }`) to verify PSNR (`>= 32 dB`) and inspect the 4× diff heatmap between `t = 0s` and `t = duration - 1/fps`.
 - **Fast incremental & bitrate-controlled delivery:** pass `--crf 22` (or `--bitrate 6M --max-bitrate 8M`), `--workers auto`, and `--keep-parts` to `kino render` / `kino_render` so 1080p60 masters stay compact (~3–6 MB) and subsequent text/outro edits only re-render changed frames.

@@ -1,4 +1,4 @@
-use crate::curve::{Anim, ResolvedAnim};
+use crate::curve::{Anim, Ease, ResolvedAnim};
 use crate::time::TimeSpec;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -48,6 +48,10 @@ pub struct Scene {
     pub audio: Vec<AudioTrack>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub vars: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub targets: BTreeMap<String, [f64; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub targets_file: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub defs: BTreeMap<String, Value>,
     #[serde(default)]
@@ -119,6 +123,67 @@ fn default_mb_shutter() -> f64 {
     0.5
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum TargetRect {
+    Named(String),
+    Box([f64; 4]),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CameraFrameKey {
+    pub t: TimeSpec,
+    pub target: TargetRect,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub padding: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_zoom: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ease: Option<Ease>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PointerWaypoint {
+    pub t: TimeSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pos: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ease: Option<Ease>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PointerClick {
+    pub t: TimeSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ring_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ring_radius: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SpotlightKey {
+    pub t: TimeSpec,
+    pub target: TargetRect,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub padding: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ease: Option<Ease>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct UiStateEntry {
+    pub at: TimeSpec,
+    pub src: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<f64>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CameraSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,6 +192,8 @@ pub struct CameraSpec {
     pub zoom: Option<Anim<f64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation: Option<Anim<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Vec<CameraFrameKey>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drift: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -739,6 +806,47 @@ pub enum NodeContent {
         speed: f64,
         #[serde(rename = "loop", default)]
         loop_video: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time: Option<Anim<f64>>,
+    },
+    Pointer {
+        #[serde(default = "default_pointer_style")]
+        style: String,
+        #[serde(default = "default_pointer_size")]
+        size: f64,
+        #[serde(default = "default_pointer_fill")]
+        fill: String,
+        #[serde(default = "default_pointer_stroke")]
+        stroke: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position: Option<Anim<[f64; 2]>>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        waypoints: Vec<PointerWaypoint>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        clicks: Vec<PointerClick>,
+        #[serde(default = "default_true")]
+        constant_screen_size: bool,
+    },
+    Spotlight {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<TargetRect>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        frames: Vec<SpotlightKey>,
+        #[serde(default = "default_spotlight_dim")]
+        dim: String,
+        #[serde(default = "default_spotlight_radius")]
+        radius: f64,
+        #[serde(default = "default_spotlight_feather")]
+        feather: f64,
+        #[serde(default = "default_spotlight_padding")]
+        padding: f64,
+    },
+    UiStates {
+        states: Vec<UiStateEntry>,
+        #[serde(default)]
+        fit: ImageFit,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f64>,
     },
     Use {
         def: String,
@@ -831,6 +939,42 @@ fn default_qr_quiet_zone() -> u8 {
 
 fn default_qr_ecc() -> String {
     "M".to_string()
+}
+
+fn default_pointer_style() -> String {
+    "arrow".to_string()
+}
+
+fn default_pointer_size() -> f64 {
+    34.0
+}
+
+fn default_pointer_fill() -> String {
+    "#111827".to_string()
+}
+
+fn default_pointer_stroke() -> String {
+    "#FFFFFF".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_spotlight_dim() -> String {
+    "#0B1219B8".to_string()
+}
+
+fn default_spotlight_radius() -> f64 {
+    12.0
+}
+
+fn default_spotlight_feather() -> f64 {
+    16.0
+}
+
+fn default_spotlight_padding() -> f64 {
+    12.0
 }
 
 fn default_font_size() -> f64 {
@@ -1079,6 +1223,8 @@ pub enum ResolvedContent {
         trim_in: f64,
         speed: f64,
         loop_video: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time: Option<ResolvedAnim<f64>>,
     },
     Svg {
         src: String,

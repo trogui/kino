@@ -1,8 +1,8 @@
-use crate::curve::ResolvedAnim;
+use crate::curve::{Ease, NamedEase, ResolvedAnim, ResolvedKeyframe};
 use crate::scene::{
     AudioTrack, BoxSpec, CameraSpec, EffectSpec, GlyphAnimSpec, Node, NodeContent,
     ResolvedAudioTrack, ResolvedCamera, ResolvedContent, ResolvedEffect, ResolvedGlyphAnim,
-    ResolvedMask, ResolvedNode, ResolvedScene, ResolvedTransform, Scene, TransformSpec,
+    ResolvedMask, ResolvedNode, ResolvedScene, ResolvedTransform, Scene, TargetRect, TransformSpec,
 };
 use crate::time::{MarkerTable, TimeError, TimeSpec};
 use serde_json::Value;
@@ -32,7 +32,7 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
         .map_err(|(marker, err)| ExpandError::Marker { marker, err })?;
 
     let camera = match &scene.camera {
-        Some(c) => Some(resolve_camera(c, &markers)?),
+        Some(c) => Some(resolve_camera(c, scene, &markers)?),
         None => None,
     };
 
@@ -44,6 +44,7 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
     let mut ctx = ExpandCtx {
         scene,
         markers: &markers,
+        camera_zoom: camera.as_ref().and_then(|c| c.zoom.clone()),
         auto_counter: 0,
         used_ids: HashSet::new(),
         requires_gpu: false,
@@ -76,7 +77,32 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
     })
 }
 
-fn resolve_camera(cam: &CameraSpec, markers: &MarkerTable) -> Result<ResolvedCamera, ExpandError> {
+fn resolve_target_rect(
+    target: &TargetRect,
+    scene: &Scene,
+    pointer: &str,
+) -> Result<[f64; 4], ExpandError> {
+    match target {
+        TargetRect::Box(b) => Ok(*b),
+        TargetRect::Named(name) => {
+            if matches!(name.as_str(), "full" | "canvas") {
+                return Ok([0.0, 0.0, scene.canvas.width as f64, scene.canvas.height as f64]);
+            }
+            scene.targets.get(name).copied().ok_or_else(|| {
+                ExpandError::TemplateError {
+                    pointer: pointer.to_string(),
+                    message: format!("unknown target `{name}`; define it in `targets` or `targets_file`"),
+                }
+            })
+        }
+    }
+}
+
+fn resolve_camera(
+    cam: &CameraSpec,
+    scene: &Scene,
+    markers: &MarkerTable,
+) -> Result<ResolvedCamera, ExpandError> {
     let mut effects = Vec::with_capacity(cam.effects.len());
     for (i, eff) in cam.effects.iter().enumerate() {
         effects.push(resolve_effect(
@@ -86,20 +112,70 @@ fn resolve_camera(cam: &CameraSpec, markers: &MarkerTable) -> Result<ResolvedCam
             &format!("/camera/effects/{i}"),
         )?);
     }
+
+    let (frame_pan, frame_zoom) = if let Some(frames) = &cam.frame {
+        if !frames.is_empty() {
+            let cw = scene.canvas.width.max(1) as f64;
+            let ch = scene.canvas.height.max(1) as f64;
+            let mut pan_keys = Vec::with_capacity(frames.len());
+            let mut zoom_keys = Vec::with_capacity(frames.len());
+            for (idx, fk) in frames.iter().enumerate() {
+                let ptr = format!("/camera/frame/{idx}");
+                let t = markers.eval(&fk.t).map_err(|err| ExpandError::Time {
+                    pointer: format!("{ptr}/t"),
+                    err,
+                })?;
+                let [x, y, w, h] = resolve_target_rect(&fk.target, scene, &format!("{ptr}/target"))?;
+                let pad = fk.padding.unwrap_or(80.0);
+                let max_z = fk.max_zoom.unwrap_or(6.0);
+                let zx = cw / (w.max(1.0) + 2.0 * pad);
+                let zy = ch / (h.max(1.0) + 2.0 * pad);
+                let z = zx.min(zy).clamp(0.2, max_z);
+                let px = (x + w * 0.5) - cw * 0.5;
+                let py = (y + h * 0.5) - ch * 0.5;
+                let ease = fk
+                    .ease
+                    .clone()
+                    .unwrap_or(Ease::Named(NamedEase::HeavySettle));
+                pan_keys.push(ResolvedKeyframe {
+                    t,
+                    v: [px, py],
+                    ease: ease.clone(),
+                });
+                zoom_keys.push(ResolvedKeyframe { t, v: z, ease });
+            }
+            let pan = if pan_keys.len() == 1 {
+                ResolvedAnim::Static(pan_keys[0].v)
+            } else {
+                ResolvedAnim::Keys(pan_keys)
+            };
+            let zoom = if zoom_keys.len() == 1 {
+                ResolvedAnim::Static(zoom_keys[0].v)
+            } else {
+                ResolvedAnim::Keys(zoom_keys)
+            };
+            (Some(pan), Some(zoom))
+        } else {
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
+
     Ok(ResolvedCamera {
         pan: match &cam.pan {
             Some(a) => Some(a.resolve(markers, 0.0).map_err(|err| ExpandError::Time {
                 pointer: "/camera/pan".to_string(),
                 err,
             })?),
-            None => None,
+            None => frame_pan,
         },
         zoom: match &cam.zoom {
             Some(a) => Some(a.resolve(markers, 0.0).map_err(|err| ExpandError::Time {
                 pointer: "/camera/zoom".to_string(),
                 err,
             })?),
-            None => None,
+            None => frame_zoom,
         },
         rotation: match &cam.rotation {
             Some(a) => Some(a.resolve(markers, 0.0).map_err(|err| ExpandError::Time {
@@ -184,6 +260,7 @@ fn resolve_audio(
 struct ExpandCtx<'a> {
     scene: &'a Scene,
     markers: &'a MarkerTable,
+    camera_zoom: Option<ResolvedAnim<f64>>,
     auto_counter: usize,
     used_ids: HashSet<String>,
     requires_gpu: bool,
@@ -412,6 +489,9 @@ impl<'a> ExpandCtx<'a> {
             NodeContent::Text { .. } => "text",
             NodeContent::Image { .. } => "image",
             NodeContent::Video { .. } => "video",
+            NodeContent::Pointer { .. } => "pointer",
+            NodeContent::Spotlight { .. } => "spotlight",
+            NodeContent::UiStates { .. } => "ui_states",
             NodeContent::Svg { .. } => "svg",
             NodeContent::Code { .. } => "code",
             NodeContent::Qr { .. } => "qr",
@@ -606,13 +686,459 @@ impl<'a> ExpandCtx<'a> {
                 trim_in,
                 speed,
                 loop_video,
+                time,
             } => ResolvedContent::Video {
                 src: src.clone(),
                 fit: *fit,
                 trim_in: *trim_in,
                 speed: *speed,
                 loop_video: *loop_video,
+                time: match time {
+                    Some(a) => Some(a.resolve(local, time_offset).map_err(|err| {
+                        ExpandError::Time {
+                            pointer: format!("{pointer}/time"),
+                            err,
+                        }
+                    })?),
+                    None => None,
+                },
             },
+            NodeContent::Pointer {
+                style,
+                size,
+                fill,
+                stroke,
+                position,
+                waypoints,
+                clicks,
+                constant_screen_size,
+            } => {
+                let pos_anim: ResolvedAnim<[f64; 2]> = if !waypoints.is_empty() {
+                    let mut ks = Vec::with_capacity(waypoints.len());
+                    for (wi, wp) in waypoints.iter().enumerate() {
+                        let wptr = format!("{pointer}/waypoints/{wi}");
+                        let t = local.eval_shifted(&wp.t, time_offset).map_err(|err| {
+                            ExpandError::Time {
+                                pointer: format!("{wptr}/t"),
+                                err,
+                            }
+                        })?;
+                        let base_xy = if let Some(tname) = &wp.target {
+                            let [x, y, w, h] = resolve_target_rect(
+                                &TargetRect::Named(tname.clone()),
+                                self.scene,
+                                &format!("{wptr}/target"),
+                            )?;
+                            [x + w * 0.5, y + h * 0.5]
+                        } else {
+                            wp.pos.unwrap_or([0.0, 0.0])
+                        };
+                        let off = wp.offset.unwrap_or([0.0, 0.0]);
+                        ks.push(ResolvedKeyframe {
+                            t,
+                            v: [base_xy[0] + off[0], base_xy[1] + off[1]],
+                            ease: wp.ease.clone().unwrap_or(Ease::Named(NamedEase::Snappy)),
+                        });
+                    }
+                    if ks.len() == 1 {
+                        ResolvedAnim::Static(ks[0].v)
+                    } else {
+                        ResolvedAnim::Keys(ks)
+                    }
+                } else if let Some(p) = position {
+                    p.resolve(local, time_offset).map_err(|err| ExpandError::Time {
+                        pointer: format!("{pointer}/position"),
+                        err,
+                    })?
+                } else {
+                    ResolvedAnim::Static([0.0, 0.0])
+                };
+
+                let mut click_times: Vec<(f64, String, f64, f64)> = Vec::new();
+                for (ci, cl) in clicks.iter().enumerate() {
+                    let ct = local.eval_shifted(&cl.t, time_offset).map_err(|err| {
+                        ExpandError::Time {
+                            pointer: format!("{pointer}/clicks/{ci}/t"),
+                            err,
+                        }
+                    })?;
+                    click_times.push((
+                        ct,
+                        cl.ring_color
+                            .clone()
+                            .unwrap_or_else(|| "#2F6FE0".to_string()),
+                        cl.ring_radius.unwrap_or(size * 1.4),
+                        cl.duration.unwrap_or(0.42),
+                    ));
+                }
+
+                let mut scale_keys: Vec<ResolvedKeyframe<[f64; 2]>> = Vec::new();
+                let mut sample_ts: Vec<f64> = vec![time_in, time_out];
+                if *constant_screen_size {
+                    if let Some(ResolvedAnim::Keys(zks)) = &self.camera_zoom {
+                        for zk in zks {
+                            sample_ts.push(zk.t);
+                        }
+                    }
+                }
+                for &(ct, _, _, _) in &click_times {
+                    sample_ts.push((ct - 0.04).max(time_in));
+                    sample_ts.push(ct);
+                    sample_ts.push((ct + 0.09).min(time_out));
+                    sample_ts.push((ct + 0.18).min(time_out));
+                }
+                sample_ts.sort_by(|a, b| a.total_cmp(b));
+                sample_ts.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+                for t in sample_ts {
+                    let inv_z = if *constant_screen_size {
+                        self.camera_zoom
+                            .as_ref()
+                            .map(|z| 1.0 / z.eval(t).max(0.2))
+                            .unwrap_or(1.0)
+                    } else {
+                        1.0
+                    };
+                    let mut press = 1.0;
+                    for &(ct, _, _, _) in &click_times {
+                        let dt = t - ct;
+                        if (-0.01..=0.07).contains(&dt) {
+                            press = 0.84;
+                        }
+                    }
+                    let s = inv_z * press;
+                    scale_keys.push(ResolvedKeyframe {
+                        t,
+                        v: [s, s],
+                        ease: Ease::Named(NamedEase::OutQuad),
+                    });
+                }
+
+                let mut children: Vec<ResolvedNode> = Vec::new();
+                for (ci, (ct, rcol, rrad, rdur)) in click_times.into_iter().enumerate() {
+                    let [cx, cy] = pos_anim.eval(ct);
+                    let inv_z = if *constant_screen_size {
+                        self.camera_zoom
+                            .as_ref()
+                            .map(|z| 1.0 / z.eval(ct).max(0.2))
+                            .unwrap_or(1.0)
+                    } else {
+                        1.0
+                    };
+                    let diam = rrad * 2.0 * inv_z;
+                    children.push(ResolvedNode {
+                        id: format!("{id}_ring_{ci}"),
+                        pointer: format!("{pointer}/clicks/{ci}"),
+                        time_in: ct,
+                        time_out: (ct + rdur).min(time_out),
+                        box_spec: BoxSpec {
+                            x: Some(cx - diam * 0.5),
+                            y: Some(cy - diam * 0.5),
+                            width: Some(diam),
+                            height: Some(diam),
+                            flex_grow: None,
+                            align_self: None,
+                        },
+                        opacity: ResolvedAnim::Keys(vec![
+                            ResolvedKeyframe {
+                                t: ct,
+                                v: 0.9,
+                                ease: Ease::Named(NamedEase::OutCubic),
+                            },
+                            ResolvedKeyframe {
+                                t: ct + rdur,
+                                v: 0.0,
+                                ease: Ease::Named(NamedEase::Linear),
+                            },
+                        ]),
+                        transform: Some(ResolvedTransform {
+                            translate: None,
+                            scale: Some(ResolvedAnim::Keys(vec![
+                                ResolvedKeyframe {
+                                    t: ct,
+                                    v: [0.18, 0.18],
+                                    ease: Ease::Named(NamedEase::OutCubic),
+                                },
+                                ResolvedKeyframe {
+                                    t: ct + rdur,
+                                    v: [1.0, 1.0],
+                                    ease: Ease::Named(NamedEase::Linear),
+                                },
+                            ])),
+                            rotation: None,
+                            skew: None,
+                            rotate_x: None,
+                            rotate_y: None,
+                            z: None,
+                            perspective: None,
+                            anchor: [0.5, 0.5],
+                        }),
+                        blend: crate::scene::BlendMode::Normal,
+                        mask: None,
+                        depth: None,
+                        hidden: false,
+                        effects: Vec::new(),
+                        content: ResolvedContent::Ellipse {
+                            fill: None,
+                            stroke: Some(crate::scene::StrokeSpec {
+                                color: rcol,
+                                width: (3.0 * inv_z).max(1.5),
+                            }),
+                        },
+                    });
+                }
+
+                let s = *size;
+                let cursor_content = if style == "dot" {
+                    ResolvedContent::Ellipse {
+                        fill: Some(crate::scene::FillSpec::Color(fill.clone())),
+                        stroke: Some(crate::scene::StrokeSpec {
+                            color: stroke.clone(),
+                            width: 2.5,
+                        }),
+                    }
+                } else {
+                    let k = s / 28.0;
+                    let d = format!(
+                        "M0 0 L0 {:.2} L{:.2} {:.2} L{:.2} {:.2} L{:.2} {:.2} L{:.2} {:.2} L{:.2} {:.2} Z",
+                        24.0 * k,
+                        6.0 * k,
+                        18.5 * k,
+                        10.2 * k,
+                        27.0 * k,
+                        13.8 * k,
+                        25.2 * k,
+                        9.8 * k,
+                        16.8 * k,
+                        17.5 * k,
+                        16.8 * k
+                    );
+                    ResolvedContent::Path {
+                        d,
+                        fill: Some(fill.clone()),
+                        stroke: Some(crate::scene::StrokeSpec {
+                            color: stroke.clone(),
+                            width: (2.2 * k).max(1.5),
+                        }),
+                        trim_start: None,
+                        trim_end: None,
+                        cap: Some("round".to_string()),
+                        join: Some("round".to_string()),
+                    }
+                };
+                let anchor = if style == "dot" { [0.5, 0.5] } else { [0.0, 0.0] };
+                let bx = if style == "dot" { -s * 0.5 } else { 0.0 };
+                let by = if style == "dot" { -s * 0.5 } else { 0.0 };
+
+                children.push(ResolvedNode {
+                    id: format!("{id}_glyph"),
+                    pointer: format!("{pointer}/style"),
+                    time_in,
+                    time_out,
+                    box_spec: BoxSpec {
+                        x: Some(bx),
+                        y: Some(by),
+                        width: Some(s),
+                        height: Some(s),
+                        flex_grow: None,
+                        align_self: None,
+                    },
+                    opacity: ResolvedAnim::Static(1.0),
+                    transform: Some(ResolvedTransform {
+                        translate: Some(pos_anim),
+                        scale: if scale_keys.len() >= 2 {
+                            Some(ResolvedAnim::Keys(scale_keys))
+                        } else {
+                            None
+                        },
+                        rotation: None,
+                        skew: None,
+                        rotate_x: None,
+                        rotate_y: None,
+                        z: None,
+                        perspective: None,
+                        anchor,
+                    }),
+                    blend: crate::scene::BlendMode::Normal,
+                    mask: None,
+                    depth: None,
+                    hidden: false,
+                    effects: vec![ResolvedEffect::DropShadow {
+                        color: "#000000".to_string(),
+                        offset: [0.0, 3.0],
+                        opacity: 0.38,
+                        radius: 6.0,
+                    }],
+                    content: cursor_content,
+                });
+
+                ResolvedContent::Group {
+                    layout: None,
+                    fill: None,
+                    stroke: None,
+                    radius: None,
+                    glass: None,
+                    clip: false,
+                    children,
+                }
+            }
+            NodeContent::Spotlight {
+                target,
+                frames,
+                dim,
+                radius,
+                feather,
+                padding,
+            } => {
+                self.requires_gpu = true;
+                let (r, g, b, alpha) = parse_hex_rgba(dim);
+                let rad = radius.max(0.0);
+                let feath = feather.max(0.5);
+                let mut params: BTreeMap<String, Value> = BTreeMap::new();
+                params.insert("motion_blur".to_string(), Value::Bool(false));
+                let code = format!(
+                    "float4 shade(float2 pos, float2 px) {{ float2 b0 = float2(param(0), param(1)); float2 bs = max(float2(param(2), param(3)), float2(1.0, 1.0)); float2 q = abs(pos - (b0 + bs * 0.5)) - bs * 0.5 + float2({rad:.3}, {rad:.3}); float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - {rad:.3}; float a = smoothstep(0.0, {feath:.3}, sd) * {alpha:.4}; return float4(srgb({r:.6}, {g:.6}, {b:.6}), a); }}"
+                );
+                params.insert("code".to_string(), Value::String(code));
+
+                if !frames.is_empty() {
+                    let mut u0 = Vec::new();
+                    let mut u1 = Vec::new();
+                    let mut u2 = Vec::new();
+                    let mut u3 = Vec::new();
+                    for (fi, fk) in frames.iter().enumerate() {
+                        let fptr = format!("{pointer}/frames/{fi}");
+                        let t = local.eval_shifted(&fk.t, time_offset).map_err(|err| {
+                            ExpandError::Time {
+                                pointer: format!("{fptr}/t"),
+                                err,
+                            }
+                        })?;
+                        let [x, y, w, h] = resolve_target_rect(
+                            &fk.target,
+                            self.scene,
+                            &format!("{fptr}/target"),
+                        )?;
+                        let pad = fk.padding.unwrap_or(*padding);
+                        let ease_v = ease_to_json(
+                            fk.ease.as_ref().unwrap_or(&Ease::Named(NamedEase::HeavySettle)),
+                        );
+                        u0.push(serde_json::json!({ "t": t, "v": [x - pad], "ease": ease_v }));
+                        u1.push(serde_json::json!({ "t": t, "v": [y - pad], "ease": ease_v }));
+                        u2.push(serde_json::json!({ "t": t, "v": [w + 2.0 * pad], "ease": ease_v }));
+                        u3.push(serde_json::json!({ "t": t, "v": [h + 2.0 * pad], "ease": ease_v }));
+                    }
+                    params.insert("u0".to_string(), serde_json::json!({ "keys": u0 }));
+                    params.insert("u1".to_string(), serde_json::json!({ "keys": u1 }));
+                    params.insert("u2".to_string(), serde_json::json!({ "keys": u2 }));
+                    params.insert("u3".to_string(), serde_json::json!({ "keys": u3 }));
+                } else if let Some(tgt) = target {
+                    let [x, y, w, h] =
+                        resolve_target_rect(tgt, self.scene, &format!("{pointer}/target"))?;
+                    params.insert("u0".to_string(), serde_json::json!(x - *padding));
+                    params.insert("u1".to_string(), serde_json::json!(y - *padding));
+                    params.insert("u2".to_string(), serde_json::json!(w + 2.0 * *padding));
+                    params.insert("u3".to_string(), serde_json::json!(h + 2.0 * *padding));
+                } else {
+                    params.insert("u0".to_string(), serde_json::json!(0.0));
+                    params.insert("u1".to_string(), serde_json::json!(0.0));
+                    params.insert(
+                        "u2".to_string(),
+                        serde_json::json!(self.scene.canvas.width as f64),
+                    );
+                    params.insert(
+                        "u3".to_string(),
+                        serde_json::json!(self.scene.canvas.height as f64),
+                    );
+                }
+
+                ResolvedContent::Gpu {
+                    op: "shader".to_string(),
+                    params,
+                    inputs: BTreeMap::new(),
+                }
+            }
+            NodeContent::UiStates {
+                states,
+                fit,
+                radius,
+            } => {
+                let mut resolved_states: Vec<(f64, String, f64)> = Vec::with_capacity(states.len());
+                for (si, st) in states.iter().enumerate() {
+                    let t = local.eval_shifted(&st.at, time_offset).map_err(|err| {
+                        ExpandError::Time {
+                            pointer: format!("{pointer}/states/{si}/at"),
+                            err,
+                        }
+                    })?;
+                    resolved_states.push((t, st.src.clone(), st.transition.unwrap_or(0.0)));
+                }
+                resolved_states.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+                let bspec = node.box_spec.clone().unwrap_or_default();
+                let w = bspec.width.unwrap_or(self.scene.canvas.width as f64);
+                let h = bspec.height.unwrap_or(self.scene.canvas.height as f64);
+
+                let mut children = Vec::with_capacity(resolved_states.len());
+                for (si, (t_start, src, tr)) in resolved_states.iter().enumerate() {
+                    let next_t = resolved_states
+                        .get(si + 1)
+                        .map(|n| n.0 + n.2)
+                        .unwrap_or(time_out);
+                    let child_in = t_start.max(time_in);
+                    let child_out = next_t.min(time_out).max(child_in + 0.001);
+                    let opacity = if si > 0 && *tr > 1e-4 {
+                        ResolvedAnim::Keys(vec![
+                            ResolvedKeyframe {
+                                t: child_in,
+                                v: 0.0,
+                                ease: Ease::Named(NamedEase::OutQuad),
+                            },
+                            ResolvedKeyframe {
+                                t: (child_in + *tr).min(child_out),
+                                v: 1.0,
+                                ease: Ease::Named(NamedEase::Linear),
+                            },
+                        ])
+                    } else {
+                        ResolvedAnim::Static(1.0)
+                    };
+                    children.push(ResolvedNode {
+                        id: format!("{id}_state_{si}"),
+                        pointer: format!("{pointer}/states/{si}"),
+                        time_in: child_in,
+                        time_out: child_out,
+                        box_spec: BoxSpec {
+                            x: Some(0.0),
+                            y: Some(0.0),
+                            width: Some(w),
+                            height: Some(h),
+                            flex_grow: None,
+                            align_self: None,
+                        },
+                        opacity,
+                        transform: None,
+                        blend: crate::scene::BlendMode::Normal,
+                        mask: None,
+                        depth: None,
+                        hidden: false,
+                        effects: Vec::new(),
+                        content: ResolvedContent::Image {
+                            src: src.clone(),
+                            fit: *fit,
+                        },
+                    });
+                }
+
+                ResolvedContent::Group {
+                    layout: None,
+                    fill: None,
+                    stroke: None,
+                    radius: *radius,
+                    glass: None,
+                    clip: radius.is_some(),
+                    children,
+                }
+            }
             NodeContent::Svg { src, fit } => ResolvedContent::Svg {
                 src: src.clone(),
                 fit: *fit,
@@ -1183,5 +1709,60 @@ pub(crate) fn substitute_value(val: &mut Value, vars: &BTreeMap<String, Value>) 
             }
         }
         _ => {}
+    }
+}
+
+fn parse_hex_rgba(hex: &str) -> (f64, f64, f64, f64) {
+    let s = hex.trim().strip_prefix('#').unwrap_or("");
+    match s.len() {
+        8 => {
+            let r = u8::from_str_radix(&s[0..2], 16).unwrap_or(0) as f64 / 255.0;
+            let g = u8::from_str_radix(&s[2..4], 16).unwrap_or(0) as f64 / 255.0;
+            let b = u8::from_str_radix(&s[4..6], 16).unwrap_or(0) as f64 / 255.0;
+            let a = u8::from_str_radix(&s[6..8], 16).unwrap_or(184) as f64 / 255.0;
+            (r, g, b, a)
+        }
+        6 => {
+            let r = u8::from_str_radix(&s[0..2], 16).unwrap_or(0) as f64 / 255.0;
+            let g = u8::from_str_radix(&s[2..4], 16).unwrap_or(0) as f64 / 255.0;
+            let b = u8::from_str_radix(&s[4..6], 16).unwrap_or(0) as f64 / 255.0;
+            (r, g, b, 0.72)
+        }
+        _ => (0.043, 0.071, 0.098, 0.72),
+    }
+}
+
+fn ease_to_json(ease: &Ease) -> Value {
+    match ease {
+        Ease::Named(n) => match n {
+            NamedEase::Whip => serde_json::json!({ "bezier": [0.85, 0.0, 0.15, 1.0] }),
+            NamedEase::WhipIn => serde_json::json!({ "bezier": [0.7, 0.0, 0.84, 0.0] }),
+            NamedEase::Snappy => serde_json::json!({ "bezier": [0.16, 1.0, 0.3, 1.0] }),
+            NamedEase::SnapOvershoot => serde_json::json!({ "bezier": [0.2, 0.8, 0.2, 1.15] }),
+            NamedEase::HeavySettle => serde_json::json!({ "bezier": [0.45, 0.0, 0.0, 1.0] }),
+            NamedEase::Spring => serde_json::json!({ "spring": [0.72, 2.0] }),
+            NamedEase::Hold | NamedEase::OnTwos | NamedEase::OnThrees => serde_json::json!("hold"),
+            NamedEase::Linear => serde_json::json!("linear"),
+            NamedEase::InQuad => serde_json::json!("in_quad"),
+            NamedEase::OutQuad => serde_json::json!("out_quad"),
+            NamedEase::InOutQuad => serde_json::json!("in_out_quad"),
+            NamedEase::InCubic => serde_json::json!("in_cubic"),
+            NamedEase::OutCubic => serde_json::json!("out_cubic"),
+            NamedEase::InOutCubic => serde_json::json!("in_out_cubic"),
+            NamedEase::InSine => serde_json::json!("in_sine"),
+            NamedEase::OutSine => serde_json::json!("out_sine"),
+            NamedEase::InOutSine => serde_json::json!("in_out_sine"),
+            NamedEase::InExpo => serde_json::json!("in_expo"),
+            NamedEase::OutExpo => serde_json::json!("out_expo"),
+            NamedEase::InOutExpo => serde_json::json!("in_out_expo"),
+            NamedEase::InBack => serde_json::json!("in_back"),
+            NamedEase::OutBack => serde_json::json!("out_back"),
+            NamedEase::InOutBack => serde_json::json!("in_out_back"),
+            NamedEase::OutElastic => serde_json::json!("out_elastic"),
+            NamedEase::OutBounce => serde_json::json!("out_bounce"),
+        },
+        Ease::Bezier { bezier } => serde_json::json!({ "bezier": bezier }),
+        Ease::Spring { spring } => serde_json::json!({ "spring": spring }),
+        Ease::Steps { .. } => serde_json::json!("hold"),
     }
 }

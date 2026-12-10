@@ -133,6 +133,13 @@ pub fn check_scene_for_path(
 
     let layout = compute_layout(&resolved);
     let bg_rgb = resolved.canvas.background.as_ref().and_then(fill_primary_rgb);
+    let base_dir = scene_path.and_then(|p| p.parent());
+    let cam_max_zoom = resolved
+        .camera
+        .as_ref()
+        .and_then(|c| c.zoom.as_ref())
+        .map(|z| max_anim_f64(z, resolved.canvas.duration))
+        .unwrap_or(1.0);
     let mut seen_ids = HashSet::new();
 
     lint_siblings(
@@ -141,6 +148,8 @@ pub fn check_scene_for_path(
         &layout,
         bg_rgb,
         false,
+        base_dir,
+        cam_max_zoom,
         &mut seen_ids,
         &mut diagnostics,
     );
@@ -272,6 +281,8 @@ fn lint_siblings(
     layout: &LayoutMap,
     inherited_bg: Option<[f64; 3]>,
     clipped: bool,
+    base_dir: Option<&Path>,
+    parent_scale: f64,
     seen_ids: &mut HashSet<String>,
     out: &mut Vec<Diagnostic>,
 ) {
@@ -301,6 +312,8 @@ fn lint_siblings(
             layout,
             effective_bg,
             clipped,
+            base_dir,
+            parent_scale,
             seen_ids,
             out,
         );
@@ -338,6 +351,8 @@ fn lint_node(
     layout: &LayoutMap,
     inherited_bg: Option<[f64; 3]>,
     clipped: bool,
+    base_dir: Option<&Path>,
+    parent_scale: f64,
     seen_ids: &mut HashSet<String>,
     out: &mut Vec<Diagnostic>,
 ) {
@@ -523,13 +538,61 @@ fn lint_node(
                 }
             }
         }
+        ResolvedContent::Image { src, .. } => {
+            if let (Some(r), Some(dir)) = (rect, base_dir) {
+                let img_path = if Path::new(src).is_absolute() {
+                    Path::new(src).to_path_buf()
+                } else {
+                    dir.join(src)
+                };
+                if let Some((nat_w, nat_h)) = read_image_dimensions(&img_path) {
+                    let node_s = node
+                        .transform
+                        .as_ref()
+                        .and_then(|t| t.scale.as_ref())
+                        .map(|s| max_anim_vec2_component(s, scene.canvas.duration))
+                        .unwrap_or(1.0);
+                    let eff_scale = parent_scale * node_s;
+                    let req_w = r.width * eff_scale;
+                    let req_h = r.height * eff_scale;
+                    let ratio_w = req_w / (nat_w.max(1) as f64);
+                    let ratio_h = req_h / (nat_h.max(1) as f64);
+                    let upscale = ratio_w.max(ratio_h);
+                    if upscale > 1.15 {
+                        out.push(Diagnostic {
+                            severity: Severity::Warning,
+                            code: "image_upscale".to_string(),
+                            message: format!(
+                                "image `{}` ({nat_w}x{nat_h}) is upscaled {:.2}x at peak zoom ({:.0}x{:.0}px needed)",
+                                node.id, upscale, req_w, req_h
+                            ),
+                            json_pointer: format!("{}/src", node.pointer),
+                            node_id: Some(node.id.clone()),
+                            time: Some(node.time_in),
+                            fix_hint: Some(format!(
+                                "Capture `{src}` at higher DPI (deviceScaleFactor >= {:.0}) or reduce peak zoom.",
+                                upscale.ceil().max(2.0)
+                            )),
+                        });
+                    }
+                }
+            }
+        }
         ResolvedContent::Group { children, clip, .. } => {
+            let group_s = node
+                .transform
+                .as_ref()
+                .and_then(|t| t.scale.as_ref())
+                .map(|s| max_anim_vec2_component(s, scene.canvas.duration))
+                .unwrap_or(1.0);
             lint_siblings(
                 children,
                 scene,
                 layout,
                 next_bg,
                 is_clipped || *clip,
+                base_dir,
+                parent_scale * group_s,
                 seen_ids,
                 out,
             );
@@ -1029,4 +1092,69 @@ fn contrast_ratio(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 pub fn check_rect_overlap(a: RectBox, b: RectBox) -> bool {
     a.intersects(&b)
+}
+
+fn max_anim_f64(anim: &ResolvedAnim<f64>, duration: f64) -> f64 {
+    match anim {
+        ResolvedAnim::Static(v) => v.abs(),
+        ResolvedAnim::Keys(ks) => {
+            let mut m = ks.iter().map(|k| k.v.abs()).fold(1.0_f64, f64::max);
+            for i in 0..=16 {
+                let t = duration * (i as f64 / 16.0);
+                m = m.max(anim.eval(t).abs());
+            }
+            m
+        }
+    }
+}
+
+fn max_anim_vec2_component(anim: &ResolvedAnim<[f64; 2]>, duration: f64) -> f64 {
+    match anim {
+        ResolvedAnim::Static([x, y]) => x.abs().max(y.abs()),
+        ResolvedAnim::Keys(ks) => {
+            let mut m = ks
+                .iter()
+                .map(|k| k.v[0].abs().max(k.v[1].abs()))
+                .fold(1.0_f64, f64::max);
+            for i in 0..=16 {
+                let t = duration * (i as f64 / 16.0);
+                let [x, y] = anim.eval(t);
+                m = m.max(x.abs().max(y.abs()));
+            }
+            m
+        }
+    }
+}
+
+fn read_image_dimensions(path: &Path) -> Option<(u32, u32)> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() >= 24 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" && &bytes[12..16] == b"IHDR" {
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        return Some((w, h));
+    }
+    if bytes.len() >= 12 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        let mut i = 2usize;
+        while i + 9 < bytes.len() {
+            if bytes[i] != 0xFF {
+                break;
+            }
+            let marker = bytes[i + 1];
+            i += 2;
+            if matches!(marker, 0xC0 | 0xC1 | 0xC2) {
+                let h = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]) as u32;
+                let w = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
+                return Some((w, h));
+            }
+            if i + 2 > bytes.len() {
+                break;
+            }
+            let seg_len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+            if seg_len < 2 {
+                break;
+            }
+            i += seg_len;
+        }
+    }
+    None
 }
