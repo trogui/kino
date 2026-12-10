@@ -497,7 +497,7 @@ mod tests {
 
     #[test]
     fn encodes_url_into_valid_version_2_matrix_and_svg_path() {
-        let mat = encode_qr(b"https://twave.io", EccLevel::M).unwrap();
+        let mat = encode_qr(b"https://example.com", EccLevel::M).unwrap();
         assert_eq!(mat.size, 25);
         assert!(mat.get(0, 0));
         assert!(mat.get(6, 0));
@@ -506,14 +506,14 @@ mod tests {
         assert!(mat.get(0, 24));
         assert!(!mat.get(7, 7));
 
-        let d = qr_to_svg_path("https://twave.io", "M", 2, 240.0, 240.0).unwrap();
+        let d = qr_to_svg_path("https://example.com", "M", 2, 240.0, 240.0).unwrap();
         assert!(d.starts_with('M'));
         assert!(d.ends_with('Z'));
     }
 
     #[test]
     fn encodes_longer_payload_version_7_with_version_bits() {
-        let payload = "https://twave.io/en/industrial-predictive-maintenance?utm_source=hannover-messe-2026&stand=hall8-b42&asset=p204&mode=demo";
+        let payload = "https://example.com/en/motion-engine-telemetry-showcase?utm_source=showcase-2026&booth=hall8-b42&asset=p204&mode=demo";
         let mat = encode_qr(payload.as_bytes(), EccLevel::M).unwrap();
         assert!(mat.size >= 45);
     }

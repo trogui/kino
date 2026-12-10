@@ -56,8 +56,8 @@ jobs:
           STAGE="dist/${STEM}"
           mkdir -p "${STAGE}"
           cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "${STAGE}/${{ matrix.bin }}"
-          cp README.md "${STAGE}/README.md"
-          cp -R skills "${STAGE}/skills"
+          cp README.md LICENSE-MIT LICENSE-APACHE "${STAGE}/"
+          cp -R skills examples "${STAGE}/"
           if [[ "${{ matrix.ext }}" == "zip" ]]; then
             powershell -NoProfile -Command "Compress-Archive -Path 'dist/${STEM}' -DestinationPath 'dist/${STEM}.zip' -Force"
             HASH="$(powershell -NoProfile -Command "(Get-FileHash -Algorithm SHA256 -LiteralPath 'dist/${STEM}.zip').Hash.ToLowerInvariant()")"
@@ -103,6 +103,8 @@ jobs:
           curl -fsSL "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/slang-${SLANG_VERSION}-windows-x86_64.zip" -o slang.zip
           unzip -q slang.zip -d "dist/${STEM}/slang-${SLANG_VERSION}"
           export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
+          export CARGO_PROFILE_RELEASE_DEBUG=0
+          export CARGO_PROFILE_RELEASE_STRIP=debuginfo
           (cd uf-src && cargo build --release --locked --target x86_64-pc-windows-gnu -p ultrafast)
           cp "uf-src/target/x86_64-pc-windows-gnu/release/ultrafast.exe" "dist/${STEM}/ultrafast.exe"
           cp uf-src/LICENSE-MIT uf-src/LICENSE-APACHE "dist/${STEM}/"

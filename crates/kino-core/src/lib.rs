@@ -723,7 +723,7 @@ mod tests {
     #[test]
     fn qr_node_expands_with_vars_and_gpu_backdrop_suppresses_false_contrast() {
         let raw = r##"{
-          "vars": { "url": "https://twave.io" },
+          "vars": { "url": "https://example.com" },
           "meta": { "treatment": { "arc": "1 0 | 6 3 | 9 5 | 0" } },
           "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 6.0, "background": "#F2F4F8" },
           "nodes": [
@@ -1267,7 +1267,7 @@ mod tests {
             {
               "id": "win",
               "type": "window_frame",
-              "title": "replays.lifeorb.io",
+              "title": "app.example.com",
               "box": { "x": 90, "y": 40, "width": 1740, "height": 1000 },
               "children": []
             },
@@ -1374,7 +1374,7 @@ mod tests {
                 {
                   "id": "win",
                   "type": "window_frame",
-                  "title": "replays.lifeorb.io",
+                  "title": "app.example.com",
                   "box": { "x": 100, "y": 40, "width": 1720, "height": 980 },
                   "children": []
                 }

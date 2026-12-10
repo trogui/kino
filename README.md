@@ -29,7 +29,24 @@ Run `kino doctor` (or `kino doctor --install`) to inspect your OS/architecture, 
 
 ## Install (MCP + Skill + CLI)
 
-### MCP server (includes embedded `kino-craft` skill via MCP resources)
+### Direct download from GitHub Releases (no npm required — works on Windows, macOS, Linux)
+
+Download the archive for your platform from [Releases](https://github.com/trogui/kino/releases):
+
+- **Windows (`x86_64`):** `kino-0.1.0-x86_64-pc-windows-msvc.zip`
+  ```powershell
+  .\kino.exe doctor --install
+  .\kino.exe check examples\hello_motion.kino.json
+  .\kino.exe render examples\hello_motion.kino.json -o out.mp4
+  ```
+  Or connect `kino.exe mcp` directly in Claude Code / Cursor / Codex:
+  ```json
+  { "mcpServers": { "kino": { "command": "C:\\path\\to\\kino.exe", "args": ["mcp"] } } }
+  ```
+- **macOS Apple Silicon (`arm64`):** `kino-0.1.0-aarch64-apple-darwin.tar.gz`
+- **Linux (`x86_64`):** `kino-0.1.0-x86_64-unknown-linux-gnu.tar.gz`
+
+### MCP server via `npx` (includes embedded `kino-craft` skill via MCP resources)
 
 ```sh
 claude mcp add kino -- npx -y @trogui/kino mcp
