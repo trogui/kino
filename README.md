@@ -1,59 +1,51 @@
 # kino
 
-Headless, high-performance motion and video engine built for AI agents.
+A local, GPU-accelerated motion graphics and video engine built for AI agents.
 
-## Core principles
+Give Claude Code, Codex, Cursor, or any MCP-compatible agent the tools to create real videos — product demos, launch teasers, title sequences, data explainers, and motion graphics — instead of choppy screen recordings or generic slides.
 
-1. **Domain-agnostic:** not locked to fixed templates, SaaS promos, or corporate slides. Brand kits, lenses, and craft packs live above the engine (`skills/`), never as hard constraints inside it.
-2. **Turbo performant:** sub-5ms IR validation and layout inspection, sub-second contact sheets, and 100–200 fps zero-readback GPU rendering on Apple Silicon.
-3. **Full creative freedom:** composable primitives for multi-shot editing (`shots` + transitions + `hud`), vector paths, variable typography, `taffy` Flexbox/Grid layout, live 60 fps browser capture (`kino capture`), `camera.follow` / `camera.frame`, `window_frame`, `captions`, `mix` audio buses/ducking/loudness, built-in procedural SFX (`kino sfx`), GPU shaders, and physics curves (`whip`, `snappy`, `heavy_settle`, `spring`, `on_twos`/`steps`).
-4. **Agent-first ergonomics:** deterministic JSON scene graph with pointer/line diagnostics, topic-filtered schema (`kino schema <topic>`), visual geometry checks (`kino check`), compact 5-tool MCP server (`tools/list` < 2 KB, under 500 tokens), semantic diffing, rhythm monotony analysis (`inspect --rhythm`, `inspect --visual`), and multi-frame style comparison (`compare`).
+You describe the video you want. The agent writes a JSON scene, checks layout and timing in milliseconds, inspects preview frames rendered on your GPU, and exports a finished MP4. No locked-in templates, no cloud render queues.
 
-## Architecture (2 layers)
+## What it can make
 
-- **Layer 1 — Engine, CLI & MCP (`crates/kino-core`, `crates/kino-backend-ultrafast`, `crates/kino-cli`):** pure Rust IR, `taffy` layout, `@marker` timing, `defs`/`use`/`repeat` expansion, static + temporal checks, rhythm metrics, and pluggable render backends (GPU via `ultrafast` today; CPU fallback planned on the same `Backend` trait).
-- **Layer 2 — Agent Craft Pack (`skills/kino-craft/`):** composable direction lenses (`swiss-editorial`, `analog-print`, `technical-brutalist`, `essay-atmospheric`, `tactile-elastic`) and anti-slop 3-phase production workflow.
+- **Motion graphics & multi-shot video:** Scenes, transitions, persistent overlays, Flexbox/Grid layout, variable typography, vector paths, 2.5D camera moves, and custom GPU shaders.
+- **Live 60 fps product demos:** Record real browser interactions with Playwright (`kino capture`), frame the footage in a clean window, animate a cursor synced to real clicks, and auto-zoom the camera onto the action.
+- **Audio, captions & built-in sound effects:** Mix music and voiceover with automatic ducking and loudness normalization, render timed captions, or trigger procedural sound effects (clicks, whooshes, pops, risers) without hunting for audio files.
+- **Fast local iteration:** Layout and visual overlap checks run in under 5 ms with no GPU; contact sheets render in under a second; 1080p60 MP4 export runs locally on your GPU (100–200 fps on Apple Silicon via [ultrafast](https://github.com/ultrafastmov/ultrafast)).
+- **Creative direction above the engine:** Ships with a compact 5-tool MCP server and an optional craft skill (`skills/kino-craft/`) that guides agents through concepting, style frames, pacing checks, and clean-context visual critique so videos don't all look the same.
 
-## Supported Platforms & Requirements
+## Requirements
 
-`kino` renders frames and video on a local GPU via `ultrafast` (no CPU render backend yet). Static checks (`kino check`, `kino inspect`, `kino schema`) work without a GPU, while `frame`, `sheet`, `compare`, `loop`, and `render` require a supported GPU:
+`kino` renders frames and video on your local GPU (there is no CPU renderer yet). Scene validation and layout checks work on any machine; rendering requires one of the platforms below:
 
-| Platform | GPU rendering | Requirements |
-|---|---|---|
-| **macOS Apple Silicon (`arm64`, M1+)** | Full support (Metal + VideoToolbox) | `ultrafast` (auto-downloaded on first render). `ffmpeg` and Node/Playwright only if using `kino capture`. |
-| **Linux `x86_64` with Vulkan GPU** | Full support (Vulkan + NVENC) | Vulkan GPU driver + `ffmpeg` (**required** for video export); Node/Playwright only for `kino capture`. |
-| **Windows `x86_64` with Vulkan GPU** | Experimental (native `kino.exe`, Vulkan + NVENC) | Vulkan GPU driver (`ultrafast.exe`, Slang, and `ffmpeg.exe` auto-download on first render). *Note: WSL2 does not expose NVIDIA Vulkan drivers and falls back to CPU — run native Windows `kino.exe` for GPU.* |
-| **macOS Intel (`x86_64`), Linux `arm64`, Windows `arm64`, GPU-less VPS/CI** | Not supported | GPU required (no CPU backend yet). Only static validation/inspection works without rendering. |
+| Platform | GPU rendering | Notes |
+| --- | --- | --- |
+| **macOS Apple Silicon (`arm64`, M1+)** | Full support | Metal + VideoToolbox. `ultrafast` downloads automatically on first render. |
+| **Linux (`x86_64` + Vulkan GPU)** | Full support | Vulkan + NVENC. Requires Vulkan drivers and `ffmpeg`. |
+| **Windows (`x86_64` + Vulkan GPU)** | Experimental | Native `kino.exe` (Vulkan + NVENC). `ultrafast.exe`, Slang, and `ffmpeg.exe` auto-download. Use native Windows rather than WSL2, which does not expose NVIDIA Vulkan drivers. |
+| **Intel Macs, Linux/Windows `arm64`, GPU-less servers/CI** | Not supported | Validation and inspection work, but rendering requires a supported GPU. |
 
-Run `kino doctor` (or `kino doctor --install`) to inspect your OS/architecture, GPU backend, `ffmpeg`, `node`, and Playwright status.
+`ffmpeg` (on macOS) and Node/Playwright are only needed if you record browser demos with `kino capture`. Run `kino doctor` anytime to check your setup.
 
-## Install (MCP + Skill + CLI)
+## Install
 
-### Direct download from GitHub Releases (no npm required — works on Windows, macOS, Linux)
+### Use with an AI agent (recommended)
 
-Download the archive for your platform from [Releases](https://github.com/trogui/kino/releases):
+Add `kino` as an MCP server — `@trogui/kino` downloads the verified native binary on first run, includes the `kino-craft` skill as MCP resources, and fetches `ultrafast` automatically on first render.
 
-- **Windows (`x86_64`):** `kino-0.1.0-x86_64-pc-windows-msvc.zip`
-  ```powershell
-  .\kino.exe doctor --install
-  .\kino.exe check examples\hello_motion.kino.json
-  .\kino.exe render examples\hello_motion.kino.json -o out.mp4
-  ```
-  Or connect `kino.exe mcp` directly in Claude Code / Cursor / Codex:
-  ```json
-  { "mcpServers": { "kino": { "command": "C:\\path\\to\\kino.exe", "args": ["mcp"] } } }
-  ```
-- **macOS Apple Silicon (`arm64`):** `kino-0.1.0-aarch64-apple-darwin.tar.gz`
-- **Linux (`x86_64`):** `kino-0.1.0-x86_64-unknown-linux-gnu.tar.gz`
-
-### MCP server via `npx` (includes embedded `kino-craft` skill via MCP resources)
+**Claude Code:**
 
 ```sh
 claude mcp add kino -- npx -y @trogui/kino mcp
+```
+
+**Codex:**
+
+```sh
 codex mcp add kino -- npx -y @trogui/kino mcp
 ```
 
-Or add to Cursor, Claude Desktop, or VS Code MCP config:
+**Cursor, Claude Desktop, or VS Code:**
 
 ```json
 {
@@ -66,55 +58,85 @@ Or add to Cursor, Claude Desktop, or VS Code MCP config:
 }
 ```
 
-### Plugin bundles (installs `skills/kino-craft` + `kino mcp` together)
+### Plugin bundles (MCP + Craft Skill together)
 
-```sh
-claude plugin marketplace add trogui/kino && claude plugin install kino@kino   # Claude Code
-agy plugin install https://github.com/trogui/kino                              # Antigravity CLI
-gemini extensions install https://github.com/trogui/kino                       # Gemini CLI
-npx skills add trogui/kino                                                     # Skill only (Agent Skills)
+| Client | Command |
+| --- | --- |
+| **Claude Code** | `claude plugin marketplace add trogui/kino && claude plugin install kino@kino` |
+| **Antigravity CLI** | `agy plugin install https://github.com/trogui/kino` |
+| **Gemini CLI** | `gemini extensions install https://github.com/trogui/kino` |
+| **Skill only (Agent Skills)** | `npx skills add trogui/kino` |
+
+### Download a binary (no Node/npm required)
+
+Grab the archive for your OS from [GitHub Releases](https://github.com/trogui/kino/releases):
+
+- **macOS Apple Silicon:** `kino-<version>-aarch64-apple-darwin.tar.gz`
+- **Linux `x86_64`:** `kino-<version>-x86_64-unknown-linux-gnu.tar.gz`
+- **Windows `x86_64`:** `kino-<version>-x86_64-pc-windows-msvc.zip`
+
+Each archive includes the `kino` binary, `skills/`, and `examples/`. On Windows PowerShell:
+
+```powershell
+.\kino.exe doctor --install
+.\kino.exe check examples\hello_motion.kino.json
+.\kino.exe render examples\hello_motion.kino.json -o hello.mp4
 ```
 
-`kino` automatically downloads and SHA-256 verifies `ultrafast` (`0.3.0`) on first render if not already on your `PATH`. Run `kino doctor` (or `kino doctor --install`) to inspect or pre-fetch local dependencies.
+You can also point any MCP client directly at the binary (`"command": "/path/to/kino", "args": ["mcp"]`) if you prefer not to use `npx`.
 
-## Quickstart (from source)
+### Build from source
+
+Requires a Rust toolchain:
 
 ```sh
 cargo build --release
-./target/release/kino doctor
-./target/release/kino info
-./target/release/kino fonts
-./target/release/kino schema
-./target/release/kino schema capture
-./target/release/kino schema pointer
-./target/release/kino check examples/hello_motion.kino.json
-./target/release/kino inspect examples/hello_motion.kino.json --rhythm
-./target/release/kino sheet examples/hello_motion.kino.json --frames 9 -o out/sheet.png
-./target/release/kino render examples/hello_motion.kino.json -o out/hello.mp4
-./target/release/kino sfx --list
-./target/release/kino capture spec.json -o captures/
 ```
 
-Times accept `1.5`, `1.5s`, `800ms`, `@marker` and `@marker + 0.2s`. Pick exact beats for a sheet with `kino sheet scene.kino.json --at @intro,@hero --cols 3 -o beats.png`.
+The binary is written to `./target/release/kino` (`kino.exe` on Windows).
 
-## Bundled fonts
+## Try it in 30 seconds
 
-`kino fonts` (or MCP `kino_utils {"action":"fonts"}`) lists the faces that ship with ultrafast:
+Using the bundled sample scene (`examples/hello_motion.kino.json`):
 
-| id | family | class |
-|---|---|---|
-| `ultrafast:display` | Fraunces | serif (display) |
-| `ultrafast:serif` | Instrument Serif | serif (condensed, 400 only) |
-| `ultrafast:sans` | Geist | sans (default) |
-| `ultrafast:wide` | Unbounded | wide sans |
-| `ultrafast:mono` | Geist Mono | mono |
+```sh
+kino doctor --install
+kino check examples/hello_motion.kino.json
+kino sheet examples/hello_motion.kino.json --frames 9 -o sheet.png
+kino render examples/hello_motion.kino.json -o hello.mp4
+```
 
-## Concise scenes
+1. `doctor --install` checks your GPU environment and downloads `ultrafast` (with SHA-256 verification).
+2. `check` validates schema, timing, contrast flashes, and visual overlaps without touching the GPU.
+3. `sheet` renders a 9-frame storyboard PNG so you (or your agent) can inspect pacing at a glance.
+4. `render` exports the final 1080p60 MP4.
 
-Keep scenes at roughly 150–260 lines:
+Five more full scenes live in [`examples/showcase/`](examples/showcase/).
 
-- `"vars": { "accent": "#E63218" }` at the scene root, used as `"{{accent}}"` anywhere: one line changes the palette.
-- `"@in"` / `"@out"` in keyframes refer to the node's own window, so a `def` animates correctly under `repeat` + `stagger` or `use` + `time_offset`.
-- `"scale": [sx, sy]` for 2D squash, stretch and bar growth.
+## Useful CLI commands
 
-See `skills/kino-craft/SKILL.md` for the full craft workflow.
+| Command | What it does |
+| --- | --- |
+| `kino doctor` | Check OS/GPU support, `ultrafast`, `ffmpeg`, Node, and Playwright (`--install` pre-fetches render deps). |
+| `kino check <scene>` | Validate JSON schema, assets, timing, layout, and visual overlaps. |
+| `kino inspect <scene>` | Inspect resolved layout boxes (`--at 1.5s`), motion pacing (`--rhythm`), or pixel activity (`--visual`). |
+| `kino frame <scene> --at 1.5s -o out.png` | Render a single preview frame (accepts `1.5s`, `800ms`, or `@marker + 0.2s`). |
+| `kino sheet <scene> -o sheet.png` | Render a contact sheet across evenly spaced frames (`--frames 9`) or specific beats (`--at @intro,@hero`). |
+| `kino compare a.json b.json -o cmp.png` | Render style frames side by side to pick a direction. |
+| `kino capture <spec> -o captures/` | Record live 60 fps browser demos and interaction events with Playwright. |
+| `kino render <scene> -o out.mp4` | Export final MP4, MOV, or WebM video with mixed audio. |
+| `kino schema [topic]` | Print compact scene schema docs for a specific topic (`shots`, `camera`, `audio`, `capture`, etc.). |
+| `kino fonts` | List the 5 bundled open-source fonts (Geist, Geist Mono, Fraunces, Instrument Serif, Unbounded). Custom `.ttf`/`.otf` paths also work. |
+| `kino sfx --list` | List built-in procedural sound effect presets. |
+| `kino mcp` | Start the stdio MCP server (`kino_check`, `kino_inspect`, `kino_preview`, `kino_render`, `kino_utils`). |
+
+## Repository overview
+
+- **`crates/`** — The Rust workspace: scene graph, Flexbox/Grid layout, validation, and pacing analysis (`kino-core`), GPU render backend (`kino-backend-ultrafast`), and CLI + MCP server (`kino-cli`).
+- **`skills/`** — Optional agent direction skills that sit above the engine: [`kino-craft`](skills/kino-craft/SKILL.md) (5-phase workflow and relational lenses) and [`kino-critic`](skills/kino-critic/SKILL.md) (clean-context visual critique).
+- **`examples/`** — `hello_motion.kino.json` and 5 showcase scenes in `examples/showcase/`.
+- **`npm/`** — The `@trogui/kino` wrapper that fetches and runs the verified native binary.
+
+## License
+
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

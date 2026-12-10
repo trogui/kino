@@ -1,24 +1,28 @@
 # @trogui/kino
 
-Headless motion and video engine and MCP server for AI agents.
+A local, GPU-accelerated motion graphics and video engine (and MCP server) for AI agents.
 
-## Supported Platforms & Requirements
+Give Claude Code, Codex, Cursor, or any MCP-compatible agent the tools to create motion graphics and live 60 fps product demos locally on your GPU — no cloud render queue, no locked-in templates.
 
-- **macOS Apple Silicon (`arm64`, M1+):** full support (Metal + VideoToolbox; `ffmpeg` and Node/Playwright only needed for `kino capture`).
-- **Linux `x86_64` with a Vulkan GPU:** full support (Vulkan + NVENC; requires Vulkan driver + `ffmpeg` for video export; Node/Playwright for `kino capture`).
-- **Windows `x86_64` with a Vulkan GPU:** experimental native support (`kino.exe` + `ultrafast.exe` over Vulkan/NVENC; WSL2 lacks NVIDIA Vulkan drivers so use native Windows for GPU).
-- **macOS Intel (`x86_64`), Linux `arm64`, Windows `arm64`, and GPU-less servers (VPS/CI):** GPU rendering is not supported yet (no CPU backend yet).
+## Requirements
+
+`kino` renders frames and video on a local GPU (no CPU renderer yet):
+
+- **macOS Apple Silicon (`arm64`, M1+):** Full support (Metal + VideoToolbox). `ffmpeg` and Node/Playwright are only needed for browser capture (`kino capture`).
+- **Linux (`x86_64` + Vulkan GPU):** Full support (Vulkan + NVENC). Requires Vulkan drivers and `ffmpeg`.
+- **Windows (`x86_64` + Vulkan GPU):** Experimental native support (`kino.exe` + `ultrafast.exe`, Vulkan + NVENC). Use native Windows rather than WSL2.
+- **Intel Macs, Linux/Windows `arm64`, GPU-less servers/CI:** Validation works, but GPU rendering is not supported yet.
 
 ## MCP Quickstart
 
-Add `kino` to any MCP client (Claude Code, Codex, Cursor, Claude Desktop, VS Code):
+Add `kino` to Claude Code or Codex:
 
 ```sh
 claude mcp add kino -- npx -y @trogui/kino mcp
 codex mcp add kino -- npx -y @trogui/kino mcp
 ```
 
-Or in JSON config:
+Or add it to Cursor, Claude Desktop, or VS Code:
 
 ```json
 {
@@ -31,13 +35,15 @@ Or in JSON config:
 }
 ```
 
-The first run downloads the native `kino` binary from [github.com/trogui/kino/releases](https://github.com/trogui/kino/releases) with SHA-256 verification. `kino` also bundles the `kino-craft` skill as MCP resources (`skill://kino-craft/SKILL.md`) and auto-downloads `ultrafast` on first render if not already on your `PATH`.
+On first run, `@trogui/kino` downloads the SHA-256-verified native binary from [GitHub Releases](https://github.com/trogui/kino/releases). It bundles the `kino-craft` skill as MCP resources (`skill://kino-craft/SKILL.md`) and automatically downloads `ultrafast` on first render.
 
 ## CLI
 
 ```sh
-npx -y @trogui/kino doctor
-npx -y @trogui/kino schema
+npx -y @trogui/kino doctor --install
 npx -y @trogui/kino check scene.kino.json
+npx -y @trogui/kino sheet scene.kino.json --frames 9 -o sheet.png
 npx -y @trogui/kino render scene.kino.json -o out.mp4
 ```
+
+See the full documentation at [github.com/trogui/kino](https://github.com/trogui/kino).
