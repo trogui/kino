@@ -24,3 +24,7 @@ Anchor structural `markers` directly to measured downbeats and phrase boundaries
 - **Pre-drop silence:** Drop music or strip visual energy (`<= 30%` of peak) for `150–500ms` immediately before the climax hit so the drop actually hits.
 - **J-cuts & L-cuts:** Lead incoming sound `4–12f@24` before the visual cut (J-cut) to pull the viewer forward, or let outgoing ambience trail `4–12f` past the cut (L-cut) to stitch hard cuts seamlessly.
 - **Muted-First Resilience:** Assume social/web playback starts muted. Audio amplifies rhythm and emotional weight, but the piece must still pass `kino-critic`'s mute test without sound.
+
+## 4. Voiceover & Procedural SFX Hygiene
+
+- **No robotic OS TTS in final deliverables:** Built-in macOS `say` / `kino voiceover` is strictly for scratch pacing or offline timing mockups. Never ship synthetic OS TTS in a public product video — prefer clean music + subtle procedural SFX (`sfx: "click_soft"`, `"key_tap"`, `"whoosh_fast"`, `"sub_hit"`) + bold on-screen typography, or use a real human recording / neural TTS asset paired with `mix` ducking (`loudness: -14`, `true_peak: -1`).

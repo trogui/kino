@@ -595,6 +595,45 @@ fn resolve_event_mapper(
     )
 }
 
+fn resolve_clip_waypoints(
+    waypoints: &[crate::scene::EventWaypoint],
+    time_in: f64,
+    fallback: [f64; 2],
+    map_pt: impl Fn([f64; 2]) -> [f64; 2],
+) -> ResolvedAnim<[f64; 2]> {
+    if waypoints.is_empty() {
+        return ResolvedAnim::Static(fallback);
+    }
+    if waypoints.len() == 1 {
+        return ResolvedAnim::Static(map_pt(waypoints[0].pos));
+    }
+    let mut keys = Vec::with_capacity(waypoints.len());
+    for (i, w) in waypoints.iter().enumerate() {
+        let p = map_pt(w.pos);
+        let ease = match &w.ease {
+            Some(e) => e.clone(),
+            None => {
+                if let Some(next) = waypoints.get(i + 1) {
+                    let np = map_pt(next.pos);
+                    if (np[0] - p[0]).abs() < 0.25 && (np[1] - p[1]).abs() < 0.25 {
+                        Ease::Named(NamedEase::Hold)
+                    } else {
+                        Ease::Named(NamedEase::InOutCubic)
+                    }
+                } else {
+                    Ease::Named(NamedEase::Linear)
+                }
+            }
+        };
+        keys.push(ResolvedKeyframe {
+            t: time_in + w.t,
+            v: p,
+            ease,
+        });
+    }
+    ResolvedAnim::Keys(keys)
+}
+
 fn find_pointer_node<'a>(nodes: &'a [Node], target_id: &str) -> Option<&'a Node> {
     for n in nodes {
         if n.id.as_deref() == Some(target_id) && matches!(n.content, NodeContent::Pointer { .. }) {
@@ -656,25 +695,12 @@ fn resolve_follow_source(
                     Some((rect, fit)) => map_event_pos_to_rect(pt, vp, rect, fit),
                     None => pt,
                 };
-                let pos_anim = if clip.waypoints.is_empty() {
-                    ResolvedAnim::Static([
-                        scene.canvas.width as f64 * 0.5,
-                        scene.canvas.height as f64 * 0.5,
-                    ])
-                } else if clip.waypoints.len() == 1 {
-                    ResolvedAnim::Static(map_pt(clip.waypoints[0].pos))
-                } else {
-                    ResolvedAnim::Keys(
-                        clip.waypoints
-                            .iter()
-                            .map(|w| ResolvedKeyframe {
-                                t: p_in + w.t,
-                                v: map_pt(w.pos),
-                                ease: Ease::Named(NamedEase::Linear),
-                            })
-                            .collect(),
-                    )
-                };
+                let pos_anim = resolve_clip_waypoints(
+                    &clip.waypoints,
+                    p_in,
+                    [scene.canvas.width as f64 * 0.5, scene.canvas.height as f64 * 0.5],
+                    map_pt,
+                );
                 let ctimes: Vec<f64> = clip.clicks.iter().map(|c| p_in + c.t).collect();
                 return Ok((pos_anim, ctimes));
             }
@@ -735,25 +761,12 @@ fn resolve_follow_source(
             Some((rect, fit)) => map_event_pos_to_rect(pt, vp, rect, fit),
             None => pt,
         };
-        let pos_anim = if clip.waypoints.is_empty() {
-            ResolvedAnim::Static([
-                scene.canvas.width as f64 * 0.5,
-                scene.canvas.height as f64 * 0.5,
-            ])
-        } else if clip.waypoints.len() == 1 {
-            ResolvedAnim::Static(map_pt(clip.waypoints[0].pos))
-        } else {
-            ResolvedAnim::Keys(
-                clip.waypoints
-                    .iter()
-                    .map(|w| ResolvedKeyframe {
-                        t: w.t,
-                        v: map_pt(w.pos),
-                        ease: Ease::Named(NamedEase::Linear),
-                    })
-                    .collect(),
-            )
-        };
+        let pos_anim = resolve_clip_waypoints(
+            &clip.waypoints,
+            0.0,
+            [scene.canvas.width as f64 * 0.5, scene.canvas.height as f64 * 0.5],
+            map_pt,
+        );
         let ctimes: Vec<f64> = clip.clicks.iter().map(|c| c.t).collect();
         return Ok((pos_anim, ctimes));
     }
@@ -796,17 +809,29 @@ fn simulate_follow_camera(
     let clamp_to_canvas = fl.clamp_to_canvas.unwrap_or(true);
 
     let start_pos = pos_anim.eval(0.0);
-    let mut look_target = start_pos;
-    let mut look = start_pos;
-    let mut look_vel = [0.0_f64, 0.0_f64];
+    let clamp_world = |pt: [f64; 2], zoom_v: f64| -> [f64; 2] {
+        let mut cx_w = pt[0] - (view_cx - cw * 0.5) / zoom_v;
+        let mut cy_w = pt[1] - (view_cy - ch * 0.5) / zoom_v;
+        if clamp_to_canvas && zoom_v >= 1.0 {
+            let half_w = (cw * 0.5) / zoom_v;
+            let half_h = (ch * 0.5) / zoom_v;
+            cx_w = cx_w.clamp(half_w, (cw - half_w).max(half_w));
+            cy_w = cy_w.clamp(half_h, (ch - half_h).max(half_h));
+        }
+        [cx_w, cy_w]
+    };
+
+    let mut focus_target = start_pos;
+    let mut cam_world = clamp_world(start_pos, base_zoom);
+    let mut cam_vel = [0.0_f64, 0.0_f64];
     let mut z = base_zoom;
     let mut z_vel = 0.0_f64;
 
     let omega_p = 2.4 / tau;
     let omega_z = 2.6 / tau;
 
-    let mut pan_keys: Vec<ResolvedKeyframe<[f64; 2]>> = Vec::with_capacity(total_steps + 1);
-    let mut zoom_keys: Vec<ResolvedKeyframe<f64>> = Vec::with_capacity(total_steps + 1);
+    let mut pan_samples: Vec<(f64, [f64; 2])> = Vec::with_capacity(total_steps + 1);
+    let mut zoom_samples: Vec<(f64, f64)> = Vec::with_capacity(total_steps + 1);
 
     for step in 0..=total_steps {
         let t = (step as f64 * dt).min(dur);
@@ -817,13 +842,13 @@ fn simulate_follow_camera(
         let z_target = if in_click { click_zoom } else { base_zoom };
 
         let eff_dead = if in_click { 0.0 } else { dead_zone };
-        let dx = ptr[0] - look_target[0];
-        let dy = ptr[1] - look_target[1];
+        let dx = ptr[0] - focus_target[0];
+        let dy = ptr[1] - focus_target[1];
         let dist = dx.hypot(dy);
         if dist > eff_dead && dist > 1e-6 {
             let pull = (dist - eff_dead) / dist;
-            look_target[0] += dx * pull;
-            look_target[1] += dy * pull;
+            focus_target[0] += dx * pull;
+            focus_target[1] += dy * pull;
         }
 
         if step > 0 {
@@ -831,16 +856,17 @@ fn simulate_follow_camera(
             z_vel += f_z * dt;
             z = (z + z_vel * dt).clamp(1.0, 6.0);
 
+            let desired_world = clamp_world(focus_target, z);
             for axis in 0..2 {
-                let f = omega_p * omega_p * (look_target[axis] - look[axis])
-                    - 2.0 * omega_p * look_vel[axis];
-                look_vel[axis] += f * dt;
-                look[axis] += look_vel[axis] * dt;
+                let f = omega_p * omega_p * (desired_world[axis] - cam_world[axis])
+                    - 2.0 * omega_p * cam_vel[axis];
+                cam_vel[axis] += f * dt;
+                cam_world[axis] += cam_vel[axis] * dt;
             }
         }
 
-        let mut cx_world = look[0] - (view_cx - cw * 0.5) / z;
-        let mut cy_world = look[1] - (view_cy - ch * 0.5) / z;
+        let mut cx_world = cam_world[0];
+        let mut cy_world = cam_world[1];
         if clamp_to_canvas && z >= 1.0 {
             let half_w = (cw * 0.5) / z;
             let half_h = (ch * 0.5) / z;
@@ -848,31 +874,59 @@ fn simulate_follow_camera(
             cy_world = cy_world.clamp(half_h, (ch - half_h).max(half_h));
         }
 
-        let pan = [cx_world - cw * 0.5, cy_world - ch * 0.5];
-        let is_edge = step == 0 || step == total_steps;
-        let push_pan = is_edge
-            || pan_keys
-                .last()
-                .map(|k| (k.v[0] - pan[0]).abs() > 0.25 || (k.v[1] - pan[1]).abs() > 0.25)
-                .unwrap_or(true);
-        if push_pan {
+        pan_samples.push((t, [cx_world - cw * 0.5, cy_world - ch * 0.5]));
+        zoom_samples.push((t, z));
+    }
+
+    let mut pan_keys: Vec<ResolvedKeyframe<[f64; 2]>> = Vec::with_capacity(pan_samples.len());
+    let mut skipped_pan: Option<(f64, [f64; 2])> = None;
+    for (idx, &(t, pan)) in pan_samples.iter().enumerate() {
+        let is_edge = idx == 0 || idx + 1 == pan_samples.len();
+        let moved = pan_keys
+            .last()
+            .map(|k| (k.v[0] - pan[0]).abs() > 0.02 || (k.v[1] - pan[1]).abs() > 0.02)
+            .unwrap_or(true);
+        if is_edge || moved {
+            if let Some((pt, pv)) = skipped_pan.take() {
+                pan_keys.push(ResolvedKeyframe {
+                    t: pt,
+                    v: pv,
+                    ease: Ease::Named(NamedEase::Linear),
+                });
+            }
             pan_keys.push(ResolvedKeyframe {
                 t,
                 v: pan,
                 ease: Ease::Named(NamedEase::Linear),
             });
+        } else {
+            skipped_pan = Some((t, pan));
         }
-        let push_z = is_edge
-            || zoom_keys
-                .last()
-                .map(|k| (k.v - z).abs() > 0.002)
-                .unwrap_or(true);
-        if push_z {
+    }
+
+    let mut zoom_keys: Vec<ResolvedKeyframe<f64>> = Vec::with_capacity(zoom_samples.len());
+    let mut skipped_zoom: Option<(f64, f64)> = None;
+    for (idx, &(t, zv)) in zoom_samples.iter().enumerate() {
+        let is_edge = idx == 0 || idx + 1 == zoom_samples.len();
+        let moved = zoom_keys
+            .last()
+            .map(|k| (k.v - zv).abs() > 0.0002)
+            .unwrap_or(true);
+        if is_edge || moved {
+            if let Some((zt, zval)) = skipped_zoom.take() {
+                zoom_keys.push(ResolvedKeyframe {
+                    t: zt,
+                    v: zval,
+                    ease: Ease::Named(NamedEase::Linear),
+                });
+            }
             zoom_keys.push(ResolvedKeyframe {
                 t,
-                v: z,
+                v: zv,
                 ease: Ease::Named(NamedEase::Linear),
             });
+        } else {
+            skipped_zoom = Some((t, zv));
         }
     }
 
@@ -1515,22 +1569,7 @@ impl<'a> ExpandCtx<'a> {
                         Some((rect, fit)) => map_event_pos_to_rect(pt, vp, rect, fit),
                         None => pt,
                     };
-                    if ev.waypoints.is_empty() {
-                        ResolvedAnim::Static([0.0, 0.0])
-                    } else if ev.waypoints.len() == 1 {
-                        ResolvedAnim::Static(map_pt(ev.waypoints[0].pos))
-                    } else {
-                        ResolvedAnim::Keys(
-                            ev.waypoints
-                                .iter()
-                                .map(|w| ResolvedKeyframe {
-                                    t: time_in + w.t,
-                                    v: map_pt(w.pos),
-                                    ease: Ease::Named(NamedEase::Linear),
-                                })
-                                .collect(),
-                        )
-                    }
+                    resolve_clip_waypoints(&ev.waypoints, time_in, [0.0, 0.0], map_pt)
                 } else if let Some(p) = position {
                     p.resolve(local, time_offset).map_err(|err| ExpandError::Time {
                         pointer: format!("{pointer}/position"),
@@ -2451,7 +2490,9 @@ impl<'a> ExpandCtx<'a> {
                     }
 
                     if let Some(t) = title.as_ref().filter(|s| !s.trim().is_empty()) {
-                        let tsize = (bh * 0.44).clamp(16.0, 20.0);
+                        let short_edge = self.scene.canvas.width.min(self.scene.canvas.height) as f64;
+                        let min_legible = (short_edge * 0.016).ceil().max(16.0);
+                        let tsize = (bh * 0.44).clamp(min_legible, (min_legible + 4.0).max(22.0));
                         let tid = self.next_id(Some(&format!("{id}_title")), "window_title");
                         frame_children.push(ResolvedNode {
                             id: tid,

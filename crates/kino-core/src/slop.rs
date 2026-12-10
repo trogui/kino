@@ -55,6 +55,12 @@ pub fn analyze_slop_with(
         );
     }
 
+    let root_ptr = if scene.nodes.is_empty() && !scene.shots.is_empty() {
+        "/shots"
+    } else {
+        "/nodes"
+    };
+
     if stats.translucent_dark_cards >= 2 {
         push_info(
             &mut findings,
@@ -63,7 +69,7 @@ pub fn analyze_slop_with(
                 "Found {} translucent dark rounded cards; consider borderless typography or crisp structural rules.",
                 stats.translucent_dark_cards
             ),
-            "/nodes",
+            root_ptr,
             "Remove card chrome or replace with hairline dividers and asymmetric staging.",
         );
     }
@@ -228,12 +234,16 @@ pub fn analyze_slop_with(
         );
     }
 
-    if stats.tiny_text_count > 0 {
+    if !stats.tiny_text_ids.is_empty() {
         push_info(
             &mut findings,
             "T9",
-            format!("{} text node(s) sit below 19px and may blur on social compression.", stats.tiny_text_count),
-            "/nodes",
+            format!(
+                "{} text node(s) sit below 19px ({}) and may blur on social compression.",
+                stats.tiny_text_ids.len(),
+                stats.tiny_text_ids.join(", ")
+            ),
+            root_ptr,
             "Keep secondary labels at 20px+ on 1080p canvases.",
         );
     }
@@ -397,7 +407,7 @@ struct SceneScan {
     sharp_rects: usize,
     text_count: usize,
     centered_text_count: usize,
-    tiny_text_count: usize,
+    tiny_text_ids: Vec<String>,
     text_colors: HashSet<String>,
     entry_times: Vec<f64>,
 }
@@ -490,7 +500,7 @@ fn scan_node(
                 stats.centered_text_count += 1;
             }
             if *size < 19.0 {
-                stats.tiny_text_count += 1;
+                stats.tiny_text_ids.push(node.id.clone());
             }
             stats.text_colors.insert(color.to_ascii_lowercase());
         }

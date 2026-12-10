@@ -222,7 +222,19 @@ const SCENE_KEYS: &[&str] = &[
 ];
 
 const META_KEYS: &[&str] = &["treatment", "spark"];
-const TREATMENT_KEYS: &[&str] = &["arc", "brief", "lens", "notes"];
+const TREATMENT_KEYS: &[&str] = &[
+    "subject",
+    "tension",
+    "verb",
+    "material",
+    "type_voice",
+    "arc",
+    "staging",
+    "risk",
+    "brief",
+    "lens",
+    "notes",
+];
 const SPARK_KEYS: &[&str] = &["seed", "ids"];
 const CANVAS_KEYS: &[&str] = &["width", "height", "fps", "duration", "background", "motion_blur"];
 const MOTION_BLUR_KEYS: &[&str] = &["samples", "shutter"];

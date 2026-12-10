@@ -79,7 +79,12 @@ impl UltrafastBackend {
             cmd.arg("--voice").arg(v);
         }
         if let Some(r) = rate {
-            cmd.arg("--rate").arg(format!("{r}"));
+            let norm = if r > 2.0 {
+                ((r - 90.0) / 180.0).clamp(0.15, 0.85)
+            } else {
+                r.clamp(0.0, 1.0)
+            };
+            cmd.arg("--rate").arg(format!("{norm:.3}"));
         }
         let output = cmd.output().context("failed to invoke uf voiceover")?;
         if !output.status.success() {
@@ -326,6 +331,45 @@ impl Backend for UltrafastBackend {
         let doc = self.write_temp_doc(scene, &opts.base_dir)?;
         let started = Instant::now();
 
+        let eff_fps = opts.fps.unwrap_or(scene.canvas.fps);
+        let is_mp4_h264 = out
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| matches!(e.to_ascii_lowercase().as_str(), "mp4" | "mov"))
+            .unwrap_or(false)
+            && opts
+                .codec
+                .as_deref()
+                .map(|c| c.eq_ignore_ascii_case("h264"))
+                .unwrap_or(true);
+        let auto_h264_crf = is_mp4_h264
+            && opts.crf.is_none()
+            && opts.bitrate.is_none()
+            && !opts.alpha
+            && !opts.quality.eq_ignore_ascii_case("draft")
+            && eff_fps >= 48.0
+            && (scene.canvas.width >= 1920 || scene.canvas.height >= 1080);
+        let effective_crf = opts.crf.or_else(|| {
+            if auto_h264_crf {
+                Some(if opts.quality.eq_ignore_ascii_case("high")
+                    || opts.quality.eq_ignore_ascii_case("master")
+                {
+                    15
+                } else {
+                    17
+                })
+            } else {
+                None
+            }
+        });
+        let effective_max_bitrate = opts.max_bitrate.clone().or_else(|| {
+            if auto_h264_crf {
+                Some("12M".to_string())
+            } else {
+                None
+            }
+        });
+
         let build_cmd = |workers_override: Option<&str>, keep_parts_override: bool| {
             let mut cmd = Command::new(bin);
             cmd.arg("export")
@@ -342,13 +386,13 @@ impl Backend for UltrafastBackend {
             if let Some(codec) = &opts.codec {
                 cmd.arg("--codec").arg(codec);
             }
-            if let Some(crf) = opts.crf {
+            if let Some(crf) = effective_crf {
                 cmd.arg("--crf").arg(crf.to_string());
             }
             if let Some(bitrate) = &opts.bitrate {
                 cmd.arg("--bitrate").arg(bitrate);
             }
-            if let Some(max_bitrate) = &opts.max_bitrate {
+            if let Some(max_bitrate) = &effective_max_bitrate {
                 cmd.arg("--max-bitrate").arg(max_bitrate);
             }
             if let Some(workers) = workers_override {

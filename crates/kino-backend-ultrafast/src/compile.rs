@@ -1931,11 +1931,18 @@ fn compile_25d_corners(
         return json!(project_25d_corners(rect, tr, time_in));
     }
 
+    let sample_len = samples.len();
     let keys: Vec<Value> = samples
         .into_iter()
-        .map(|t| {
+        .enumerate()
+        .map(|(i, t)| {
             let c = project_25d_corners(rect, tr, t);
-            json!({ "t": (t * 10000.0).round() / 10000.0, "v": c, "ease": "linear" })
+            let rt = (t * 10000.0).round() / 10000.0;
+            if i + 1 < sample_len {
+                json!({ "t": rt, "v": c, "ease": "linear" })
+            } else {
+                json!({ "t": rt, "v": c })
+            }
         })
         .collect();
     json!({ "keys": keys })
@@ -2022,11 +2029,18 @@ fn expand_stepped_f64(keys: &[ResolvedKeyframe<f64>]) -> Vec<Value> {
                 continue;
             }
         }
-        out.push(json!({
-            "t": k.t,
-            "v": [k.v],
-            "ease": ease_to_uf(&k.ease),
-        }));
+        if idx + 1 < keys.len() {
+            out.push(json!({
+                "t": k.t,
+                "v": [k.v],
+                "ease": ease_to_uf(&k.ease),
+            }));
+        } else {
+            out.push(json!({
+                "t": k.t,
+                "v": [k.v],
+            }));
+        }
     }
     out
 }
@@ -2067,11 +2081,18 @@ fn expand_stepped_vec2(keys: &[ResolvedKeyframe<[f64; 2]>], map_v: impl Fn([f64;
                 continue;
             }
         }
-        out.push(json!({
-            "t": k.t,
-            "v": map_v(k.v),
-            "ease": ease_to_uf(&k.ease),
-        }));
+        if idx + 1 < keys.len() {
+            out.push(json!({
+                "t": k.t,
+                "v": map_v(k.v),
+                "ease": ease_to_uf(&k.ease),
+            }));
+        } else {
+            out.push(json!({
+                "t": k.t,
+                "v": map_v(k.v),
+            }));
+        }
     }
     out
 }
@@ -2195,16 +2216,20 @@ fn anim_vec2_camera_pan_zoom_to_uf(
             }
             samples.sort_by(|a, b| a.total_cmp(b));
             samples.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+            let sample_len = samples.len();
             let keys: Vec<Value> = samples
                 .into_iter()
-                .map(|t| {
+                .enumerate()
+                .map(|(i, t)| {
                     let p = pan.eval(t);
                     let z = zoom_anim.eval(t);
-                    json!({
-                        "t": (t * 10000.0).round() / 10000.0,
-                        "v": [center[0] - p[0] * z, center[1] - p[1] * z],
-                        "ease": "linear"
-                    })
+                    let rt = (t * 10000.0).round() / 10000.0;
+                    let v = [center[0] - p[0] * z, center[1] - p[1] * z];
+                    if i + 1 < sample_len {
+                        json!({ "t": rt, "v": v, "ease": "linear" })
+                    } else {
+                        json!({ "t": rt, "v": v })
+                    }
                 })
                 .collect();
             json!({ "keys": keys })
@@ -2698,5 +2723,35 @@ mod tests {
             assert!(src.ends_with(".wav"), "expected materialized wav path, got {src}");
             assert!(std::path::Path::new(src).is_file(), "materialized wav missing: {src}");
         }
+    }
+
+    #[test]
+    fn omits_ease_on_last_compiled_keyframe() {
+        let raw = r##"{
+          "canvas": { "width": 1280, "height": 720, "fps": 60, "duration": 2.0 },
+          "nodes": [
+            {
+              "id": "r",
+              "type": "rect",
+              "box": { "x": 100, "y": 100, "width": 200, "height": 100 },
+              "fill": "#ffffff",
+              "opacity": [
+                { "t": 0.0, "v": 0.0, "ease": "snappy" },
+                { "t": 1.0, "v": 1.0, "ease": "heavy_settle" }
+              ]
+            }
+          ]
+        }"##;
+        let resolved = resolve_scene(&parse_scene(raw).unwrap()).unwrap();
+        let uf = compile_to_ultrafast(&resolved);
+        let op = uf["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|n| n["op"] == "opacity")
+            .unwrap();
+        let keys = op["params"]["opacity"]["keys"].as_array().unwrap();
+        assert!(keys[0].get("ease").is_some());
+        assert!(keys.last().unwrap().get("ease").is_none());
     }
 }

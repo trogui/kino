@@ -1220,4 +1220,87 @@ mod tests {
         let rhythm = analyze_rhythm(&resolved);
         assert!(rhythm.animated_segments < 25, "camera.follow polluted rhythm segments: {}", rhythm.animated_segments);
     }
+
+    #[test]
+    fn treatment_8_fields_schema_capture_spec_and_smooth_follow_without_drift() {
+        let schema = scene_schema().unwrap();
+        assert!(schema.get("x-capture-spec").is_some());
+        assert!(schema.get("x-sfx-presets").is_some());
+
+        let raw = r##"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 3.0, "background": "#0B0E14" },
+          "meta": {
+            "treatment": {
+              "subject": "VGC replay vault",
+              "tension": "raw logs vs instant insight",
+              "verb": "filters snap",
+              "material": "matte paper + crisp ink",
+              "type_voice": "Geist + Fraunces",
+              "arc": "crescendo",
+              "staging": "asymmetric left rail",
+              "risk": "high-contrast split"
+            }
+          },
+          "events": {
+            "clip1": {
+              "viewport": [1920, 1080],
+              "waypoints": [
+                { "t": 0.0, "pos": [960, 540] },
+                { "t": 0.6, "pos": [960, 540] },
+                { "t": 1.2, "pos": [1500, 300] }
+              ],
+              "clicks": [
+                { "t": 1.3, "pos": [1500, 300] }
+              ]
+            }
+          },
+          "camera": {
+            "follow": {
+              "events": "clip1",
+              "zoom": 1.2,
+              "click_zoom": 1.5,
+              "dead_zone": 40
+            }
+          },
+          "nodes": [
+            {
+              "id": "win",
+              "type": "window_frame",
+              "title": "replays.lifeorb.io",
+              "box": { "x": 90, "y": 40, "width": 1740, "height": 1000 },
+              "children": []
+            },
+            {
+              "id": "ptr",
+              "type": "pointer",
+              "events": "clip1"
+            }
+          ]
+        }"##;
+        let scene = parse_scene(raw).unwrap();
+        assert!(scene.unknown_fields.is_empty(), "{:?}", scene.unknown_fields);
+        let rep = check_scene(&scene);
+        assert!(rep.ok, "{:?}", rep.diagnostics);
+        assert!(
+            !rep.diagnostics.iter().any(|d| d.code == "tiny_text"),
+            "window_frame 1080p title must not trigger tiny_text: {:?}",
+            rep.diagnostics
+        );
+
+        let resolved = resolve_scene(&scene).unwrap();
+        let cam = resolved.camera.as_ref().unwrap();
+        let zoom = cam.zoom.as_ref().unwrap();
+        assert!(
+            (zoom.eval(0.5) - 1.2).abs() < 1e-4,
+            "camera zoom drifted prematurely at t=0.5: {}",
+            zoom.eval(0.5)
+        );
+        let pan = cam.pan.as_ref().unwrap();
+        let p0 = pan.eval(0.0);
+        let p_mid = pan.eval(0.5);
+        assert!(
+            (p_mid[0] - p0[0]).abs() < 0.05 && (p_mid[1] - p0[1]).abs() < 0.05,
+            "camera pan drifted prematurely while cursor was still: p0={p0:?} p_mid={p_mid:?}"
+        );
+    }
 }

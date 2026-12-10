@@ -158,6 +158,8 @@ pub struct CaptureClip {
     #[serde(default = "default_tail_ms")]
     pub tail_ms: u64,
     #[serde(default)]
+    pub share_state: bool,
+    #[serde(default)]
     pub hide: Vec<String>,
     #[serde(default)]
     pub selectors: BTreeMap<String, String>,
@@ -553,8 +555,9 @@ const isGraphqlRead = (req) => {
   } catch {}
   return false;
 };
-if (spec.block_writes !== false) {
-  await page.route('**/*', (route) => {
+const attachWriteBlocker = async (targetPage) => {
+  if (spec.block_writes === false) return;
+  await targetPage.route('**/*', (route) => {
     const req = route.request();
     const m = req.method();
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(m)) {
@@ -567,7 +570,9 @@ if (spec.block_writes !== false) {
     }
     return route.continue();
   });
-}
+};
+
+await attachWriteBlocker(page);
 
 let clockInstalled = false;
 if (spec.clock && page.clock) {
@@ -575,55 +580,56 @@ if (spec.clock && page.clock) {
   clockInstalled = true;
 }
 
-const applyHide = async (sels, scoped) => {
+const applyHideOn = async (targetPage, sels, scoped) => {
   if (!sels || sels.length === 0) return;
   const css = sels.map((s) => `${s} { display: none !important; visibility: hidden !important; }`).join('\n');
   if (scoped) {
-    await page.evaluate((text) => {
+    await targetPage.evaluate((text) => {
       const style = document.createElement('style');
       style.setAttribute('data-kino-shot-hide', '1');
       style.textContent = text;
       document.head.appendChild(style);
     }, css);
   } else {
-    await page.addStyleTag({ content: css });
+    await targetPage.addStyleTag({ content: css });
   }
 };
 
-const clearShotHide = async () => {
-  await page.evaluate(() => {
+const clearShotHideOn = async (targetPage) => {
+  await targetPage.evaluate(() => {
     document.querySelectorAll('style[data-kino-shot-hide]').forEach((el) => el.remove());
   });
 };
 
-const navigate = async (targetUrl, waitUntilOpt) => {
+const navigateOn = async (targetPage, targetUrl, waitUntilOpt) => {
   const mode = waitUntilOpt || spec.wait_until || 'networkidle';
   if (waitUntilOpt || spec.wait_until) {
-    await page.goto(targetUrl, { waitUntil: mode });
+    await targetPage.goto(targetUrl, { waitUntil: mode });
   } else {
     try {
-      await page.goto(targetUrl, { waitUntil: 'networkidle', timeout: 12000 });
+      await targetPage.goto(targetUrl, { waitUntil: 'networkidle', timeout: 12000 });
     } catch {
-      await page.waitForLoadState('load', { timeout: 15000 }).catch(() => {});
+      await targetPage.waitForLoadState('load', { timeout: 15000 }).catch(() => {});
     }
   }
+  await targetPage.evaluate(() => (document.fonts ? document.fonts.ready : Promise.resolve())).catch(() => {});
 };
 
 const r2 = (n) => Math.round(n * 100) / 100;
 const r3 = (n) => Math.round(n * 1000) / 1000;
 
-const selectorCenter = async (sel) => {
-  const el = await page.$(sel);
+const selectorCenterOn = async (targetPage, sel) => {
+  const el = await targetPage.$(sel);
   if (!el) return null;
   const b = await el.boundingBox();
   if (!b) return null;
   return [r2(b.x + b.width * 0.5), r2(b.y + b.height * 0.5)];
 };
 
-const measureSelectors = async (scopeName, selMap, targetBoxes, missingList) => {
+const measureSelectorsOn = async (targetPage, scopeName, selMap, targetBoxes, missingList) => {
   if (!selMap) return;
   for (const [key, sel] of Object.entries(selMap)) {
-    const el = await page.$(sel);
+    const el = await targetPage.$(sel);
     if (el) {
       const b = await el.boundingBox();
       if (b) {
@@ -639,8 +645,8 @@ const measureSelectors = async (scopeName, selMap, targetBoxes, missingList) => 
   }
 };
 
-const nudgeCompositor = async () => {
-  await page.evaluate(() => {
+const nudgeCompositorOn = async (targetPage) => {
+  await targetPage.evaluate(() => {
     let el = document.getElementById('__kino_pulse');
     if (!el) {
       el = document.createElement('div');
@@ -652,26 +658,35 @@ const nudgeCompositor = async () => {
   });
 };
 
-const removePulse = async () => {
-  await page.evaluate(() => {
+const removePulseOn = async (targetPage) => {
+  await targetPage.evaluate(() => {
     const el = document.getElementById('__kino_pulse');
     if (el) el.remove();
   }).catch(() => {});
 };
 
-await navigate(spec.url, spec.wait_until);
-await applyHide(spec.hide, false);
+const applyHide = (sels, scoped) => applyHideOn(page, sels, scoped);
+const clearShotHide = () => clearShotHideOn(page);
+const navigate = (u, w) => navigateOn(page, u, w);
+const selectorCenter = (sel) => selectorCenterOn(page, sel);
+const measureSelectors = (scopeName, selMap, targetBoxes, missingList) =>
+  measureSelectorsOn(page, scopeName, selMap, targetBoxes, missingList);
+
+const hasClips = Array.isArray(spec.clips) && spec.clips.length > 0;
+const shotList = (spec.shots && spec.shots.length > 0)
+  ? spec.shots
+  : (hasClips ? [] : [{ name: 'capture', selectors: {} }]);
+
+if (shotList.length > 0 || (spec.clips || []).some((c) => c.share_state)) {
+  await navigate(spec.url, spec.wait_until);
+  await applyHide(spec.hide, false);
+}
 
 const boxes = {};
 const shots = [];
 const clips = [];
 const eventsClips = {};
 const missingSelectors = [];
-
-const hasClips = Array.isArray(spec.clips) && spec.clips.length > 0;
-const shotList = (spec.shots && spec.shots.length > 0)
-  ? spec.shots
-  : (hasClips ? [] : [{ name: 'capture', selectors: {} }]);
 
 for (const shot of shotList) {
   if (shot.url) {
@@ -756,7 +771,7 @@ for (const shot of shotList) {
   shots.push(pngPath);
 }
 
-const easeInOut = (u) => (u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2);
+const easeInOut = (u) => (u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2);
 
 const encodeClipConcat = (ffmpeg, frameEntries, totalDur, fps, outMp4, targetW, targetH) => {
   const listPath = path.join(path.dirname(frameEntries[0].file), 'concat.txt');
@@ -811,13 +826,25 @@ const encodeClipSeq = (ffmpeg, tmpDir, fps, outMp4, targetW, targetH) => {
 };
 
 for (const clip of (spec.clips || [])) {
-  if (clip.url) {
-    await navigate(clip.url, clip.wait_until);
-    await applyHide(spec.hide, false);
+  const isolated = !clip.share_state;
+  const clipCtx = isolated ? await browser.newContext(ctxOpts) : context;
+  const cPage = isolated ? await clipCtx.newPage() : page;
+  let clipClock = isolated ? false : clockInstalled;
+  if (isolated) {
+    await attachWriteBlocker(cPage);
+    if (spec.clock && cPage.clock) {
+      await cPage.clock.install({ time: new Date(spec.clock) });
+      clipClock = true;
+    }
+    await navigateOn(cPage, clip.url || spec.url, clip.wait_until);
+    await applyHideOn(cPage, spec.hide, false);
+  } else if (clip.url) {
+    await navigateOn(cPage, clip.url, clip.wait_until);
+    await applyHideOn(cPage, spec.hide, false);
   } else {
-    await clearShotHide();
+    await clearShotHideOn(cPage);
   }
-  await applyHide(clip.hide, true);
+  await applyHideOn(cPage, clip.hide, true);
 
   const fps = Math.max(1, clip.fps || 60);
   const mode = clip.mode || 'realtime';
@@ -830,15 +857,18 @@ for (const clip of (spec.clips || [])) {
   const drags = [];
   const keys = [];
   let cursor = [r2(spec.viewport[0] * 0.5), r2(spec.viewport[1] * 0.5)];
+  const cSelCenter = (sel) => selectorCenterOn(cPage, sel);
+  const cMeasure = (scopeName, selMap) => measureSelectorsOn(cPage, scopeName, selMap, clipBoxes, missingSelectors);
 
   try {
-    await measureSelectors(clip.name, clip.selectors, clipBoxes, missingSelectors);
+    await cMeasure(clip.name, clip.selectors);
     Object.assign(boxes, clipBoxes);
 
     if (mode === 'step') {
-      if (!clockInstalled && page.clock) {
-        await page.clock.install();
-        clockInstalled = true;
+      await cPage.addStyleTag({ content: 'html, body, * { scroll-behavior: auto !important; }' }).catch(() => {});
+      if (!clipClock && cPage.clock) {
+        await cPage.clock.install();
+        clipClock = true;
       }
       const dtMs = 1000 / fps;
       let frameIdx = 0;
@@ -846,17 +876,17 @@ for (const clip of (spec.clips || [])) {
 
       const snapFrame = async () => {
         const fp = path.join(tmpDir, `f_${String(frameIdx).padStart(6, '0')}.png`);
-        await page.screenshot({ path: fp });
+        await cPage.screenshot({ path: fp });
         frameIdx += 1;
       };
 
       const stepTime = async (ms) => {
         const n = Math.max(1, Math.round(ms / dtMs));
         for (let i = 0; i < n; i++) {
-          if (clockInstalled && page.clock) {
-            await page.clock.fastForward(dtMs);
+          if (clipClock && cPage.clock) {
+            await cPage.clock.fastForward(dtMs);
           } else {
-            await page.waitForTimeout(Math.max(1, Math.round(dtMs)));
+            await cPage.waitForTimeout(Math.max(1, Math.round(dtMs)));
           }
           virtualT += dtMs / 1000;
           await snapFrame();
@@ -866,25 +896,25 @@ for (const clip of (spec.clips || [])) {
       const stepMoveTo = async (target, durMs) => {
         const from = [cursor[0], cursor[1]];
         const n = Math.max(1, Math.round((durMs || 360) / dtMs));
-        waypoints.push({ t: r3(virtualT), pos: [r2(from[0]), r2(from[1])] });
+        waypoints.push({ t: r3(virtualT), pos: [r2(from[0]), r2(from[1])], ease: 'in_out_cubic' });
         for (let i = 1; i <= n; i++) {
           const u = easeInOut(i / n);
           const x = from[0] + (target[0] - from[0]) * u;
           const y = from[1] + (target[1] - from[1]) * u;
           cursor = [r2(x), r2(y)];
-          await page.mouse.move(x, y);
-          if (clockInstalled && page.clock) {
-            await page.clock.fastForward(dtMs);
+          await cPage.mouse.move(x, y);
+          if (clipClock && cPage.clock) {
+            await cPage.clock.fastForward(dtMs);
           }
           virtualT += dtMs / 1000;
           await snapFrame();
         }
-        waypoints.push({ t: r3(virtualT), pos: [r2(cursor[0]), r2(cursor[1])] });
+        waypoints.push({ t: r3(virtualT), pos: [r2(cursor[0]), r2(cursor[1])], ease: 'hold' });
       };
 
-      await page.mouse.move(cursor[0], cursor[1]);
+      await cPage.mouse.move(cursor[0], cursor[1]);
       await snapFrame();
-      waypoints.push({ t: 0, pos: [cursor[0], cursor[1]] });
+      waypoints.push({ t: 0, pos: [cursor[0], cursor[1]], ease: 'hold' });
       if ((clip.settle_ms ?? 300) > 0) {
         await stepTime(clip.settle_ms ?? 300);
       }
@@ -895,16 +925,16 @@ for (const clip of (spec.clips || [])) {
             if (step.ms > 0) await stepTime(step.ms);
             break;
           case 'wait_for':
-            await page.waitForSelector(step.selector, { state: step.state || 'visible', timeout: step.timeout_ms || 15000 });
+            await cPage.waitForSelector(step.selector, { state: step.state || 'visible', timeout: step.timeout_ms || 15000 });
             await snapFrame();
             break;
           case 'move': {
-            const target = step.to || (step.selector ? await selectorCenter(step.selector) : null);
+            const target = step.to || (step.selector ? await cSelCenter(step.selector) : null);
             if (target) await stepMoveTo(target, step.duration_ms ?? 380);
             break;
           }
           case 'hover': {
-            const target = await selectorCenter(step.selector);
+            const target = await cSelCenter(step.selector);
             if (target) {
               await stepMoveTo(target, step.duration_ms ?? 340);
             } else {
@@ -913,13 +943,13 @@ for (const clip of (spec.clips || [])) {
             break;
           }
           case 'click': {
-            const target = step.pos || (step.selector ? await selectorCenter(step.selector) : null);
+            const target = step.pos || (step.selector ? await cSelCenter(step.selector) : null);
             if (target) {
               await stepMoveTo(target, step.move_ms ?? 340);
               const clickT = r3(virtualT);
-              await page.mouse.down();
+              await cPage.mouse.down();
               await stepTime(step.hold_ms ?? 60);
-              await page.mouse.up();
+              await cPage.mouse.up();
               clicks.push({ t: clickT, pos: [cursor[0], cursor[1]], target: step.selector || undefined });
               await snapFrame();
             } else if (step.selector) {
@@ -929,26 +959,26 @@ for (const clip of (spec.clips || [])) {
           }
           case 'type': {
             if (step.selector) {
-              const target = await selectorCenter(step.selector);
+              const target = await cSelCenter(step.selector);
               if (target) {
                 await stepMoveTo(target, 280);
                 const clickT = r3(virtualT);
-                await page.click(step.selector);
+                await cPage.click(step.selector);
                 clicks.push({ t: clickT, pos: [cursor[0], cursor[1]], target: step.selector });
-                if (step.clear) await page.fill(step.selector, '');
+                if (step.clear) await cPage.fill(step.selector, '');
               }
             }
             const delay = Math.max(16, step.delay_ms ?? 45);
             for (const ch of step.text) {
               keys.push({ t: r3(virtualT), key: ch });
-              await page.keyboard.type(ch, { delay: 0 });
+              await cPage.keyboard.type(ch, { delay: 0 });
               await stepTime(delay);
             }
             break;
           }
           case 'press': {
             keys.push({ t: r3(virtualT), key: step.key });
-            await page.keyboard.press(step.key);
+            await cPage.keyboard.press(step.key);
             await stepTime(50);
             break;
           }
@@ -956,40 +986,48 @@ for (const clip of (spec.clips || [])) {
             let sx = step.x ?? cursor[0];
             let sy = step.y ?? cursor[1];
             if (step.selector) {
-              const c = await selectorCenter(step.selector);
+              const c = await cSelCenter(step.selector);
               if (c) { sx = c[0]; sy = c[1]; }
             }
-            await stepMoveTo([sx, sy], 200);
-            const stepsN = Math.max(1, step.steps || 12);
-            const perMs = Math.max(dtMs, (step.duration_ms || stepsN * 32) / stepsN);
-            for (let i = 0; i < stepsN; i++) {
-              await page.mouse.wheel((step.dx || 0) / stepsN, (step.dy || 0) / stepsN);
-              await stepTime(perMs);
+            await stepMoveTo([sx, sy], 220);
+            const totalMs = step.duration_ms || Math.max(240, (step.steps || 12) * 32);
+            const framesN = Math.max(1, Math.round(totalMs / dtMs));
+            let prevU = 0;
+            for (let i = 1; i <= framesN; i++) {
+              const u = easeInOut(i / framesN);
+              const du = u - prevU;
+              prevU = u;
+              await cPage.mouse.wheel((step.dx || 0) * du, (step.dy || 0) * du);
+              if (clipClock && cPage.clock) {
+                await cPage.clock.fastForward(dtMs);
+              }
+              virtualT += dtMs / 1000;
+              await snapFrame();
             }
             break;
           }
           case 'drag': {
-            const from = step.from || (step.from_selector ? await selectorCenter(step.from_selector) : null);
-            const to = step.to || (step.to_selector ? await selectorCenter(step.to_selector) : null);
+            const from = step.from || (step.from_selector ? await cSelCenter(step.from_selector) : null);
+            const to = step.to || (step.to_selector ? await cSelCenter(step.to_selector) : null);
             if (from && to) {
               await stepMoveTo(from, 280);
               const fromT = r3(virtualT);
-              await page.mouse.down();
+              await cPage.mouse.down();
               const dur = step.duration_ms ?? Math.max(240, (step.steps || 30) * 16);
               await stepMoveTo(to, dur);
               const toT = r3(virtualT);
-              await page.mouse.up();
+              await cPage.mouse.up();
               drags.push({ from_t: fromT, to_t: toT, from: [r2(from[0]), r2(from[1])], to: [r2(to[0]), r2(to[1])] });
               await snapFrame();
             }
             break;
           }
           case 'eval':
-            await page.evaluate(step.script);
+            await cPage.evaluate(step.script);
             await snapFrame();
             break;
           case 'measure':
-            await measureSelectors(clip.name, step.selectors, clipBoxes, missingSelectors);
+            await cMeasure(clip.name, step.selectors);
             Object.assign(boxes, clipBoxes);
             break;
         }
@@ -1017,7 +1055,7 @@ for (const clip of (spec.clips || [])) {
         boxes: clipBoxes,
       };
     } else {
-      const cdp = await context.newCDPSession(page);
+      const cdp = await clipCtx.newCDPSession(cPage);
       const frames = [];
       let fIdx = 0;
       let startMs = performance.now();
@@ -1040,49 +1078,49 @@ for (const clip of (spec.clips || [])) {
         everyNthFrame: 1,
       });
       startMs = performance.now();
-      await nudgeCompositor();
-      await page.mouse.move(cursor[0], cursor[1]);
-      waypoints.push({ t: 0, pos: [cursor[0], cursor[1]] });
+      await nudgeCompositorOn(cPage);
+      await cPage.mouse.move(cursor[0], cursor[1]);
+      waypoints.push({ t: 0, pos: [cursor[0], cursor[1]], ease: 'hold' });
 
       const smoothMove = async (target, durMs) => {
         const from = [cursor[0], cursor[1]];
         const totalMs = Math.max(40, durMs || 380);
         const stepsN = Math.max(4, Math.round(totalMs / 16));
         const t0 = nowSec();
-        waypoints.push({ t: r3(t0), pos: [r2(from[0]), r2(from[1])] });
+        waypoints.push({ t: r3(t0), pos: [r2(from[0]), r2(from[1])], ease: 'in_out_cubic' });
         const stepStart = performance.now();
         for (let i = 1; i <= stepsN; i++) {
           const u = easeInOut(i / stepsN);
           const x = from[0] + (target[0] - from[0]) * u;
           const y = from[1] + (target[1] - from[1]) * u;
           cursor = [r2(x), r2(y)];
-          await page.mouse.move(x, y);
+          await cPage.mouse.move(x, y);
           const want = stepStart + (totalMs * i) / stepsN;
           const rem = want - performance.now();
-          if (rem > 2) await page.waitForTimeout(rem);
+          if (rem > 2) await cPage.waitForTimeout(rem);
         }
-        waypoints.push({ t: r3(nowSec()), pos: [r2(cursor[0]), r2(cursor[1])] });
+        waypoints.push({ t: r3(nowSec()), pos: [r2(cursor[0]), r2(cursor[1])], ease: 'hold' });
       };
 
       if ((clip.settle_ms ?? 300) > 0) {
-        await page.waitForTimeout(clip.settle_ms ?? 300);
+        await cPage.waitForTimeout(clip.settle_ms ?? 300);
       }
 
       for (const step of (clip.steps || [])) {
         switch (step.action) {
           case 'wait':
-            if (step.ms > 0) await page.waitForTimeout(step.ms);
+            if (step.ms > 0) await cPage.waitForTimeout(step.ms);
             break;
           case 'wait_for':
-            await page.waitForSelector(step.selector, { state: step.state || 'visible', timeout: step.timeout_ms || 15000 });
+            await cPage.waitForSelector(step.selector, { state: step.state || 'visible', timeout: step.timeout_ms || 15000 });
             break;
           case 'move': {
-            const target = step.to || (step.selector ? await selectorCenter(step.selector) : null);
+            const target = step.to || (step.selector ? await cSelCenter(step.selector) : null);
             if (target) await smoothMove(target, step.duration_ms ?? 380);
             break;
           }
           case 'hover': {
-            const target = await selectorCenter(step.selector);
+            const target = await cSelCenter(step.selector);
             if (target) {
               await smoothMove(target, step.duration_ms ?? 340);
             } else {
@@ -1091,15 +1129,15 @@ for (const clip of (spec.clips || [])) {
             break;
           }
           case 'click': {
-            const target = step.pos || (step.selector ? await selectorCenter(step.selector) : null);
+            const target = step.pos || (step.selector ? await cSelCenter(step.selector) : null);
             if (target) {
               await smoothMove(target, step.move_ms ?? 340);
               const clickT = r3(nowSec());
-              await page.mouse.down();
-              await page.waitForTimeout(step.hold_ms ?? 55);
-              await page.mouse.up();
+              await cPage.mouse.down();
+              await cPage.waitForTimeout(step.hold_ms ?? 55);
+              await cPage.mouse.up();
               clicks.push({ t: clickT, pos: [cursor[0], cursor[1]], target: step.selector || undefined });
-              await nudgeCompositor();
+              await nudgeCompositorOn(cPage);
             } else if (step.selector) {
               missingSelectors.push(`${clip.name}.click (${step.selector})`);
             }
@@ -1107,85 +1145,92 @@ for (const clip of (spec.clips || [])) {
           }
           case 'type': {
             if (step.selector) {
-              const target = await selectorCenter(step.selector);
+              const target = await cSelCenter(step.selector);
               if (target) {
                 await smoothMove(target, 280);
                 const clickT = r3(nowSec());
-                await page.click(step.selector);
+                await cPage.click(step.selector);
                 clicks.push({ t: clickT, pos: [cursor[0], cursor[1]], target: step.selector });
-                if (step.clear) await page.fill(step.selector, '');
+                if (step.clear) await cPage.fill(step.selector, '');
               }
             }
             const delay = Math.max(12, step.delay_ms ?? 45);
             for (const ch of step.text) {
               keys.push({ t: r3(nowSec()), key: ch });
-              await page.keyboard.type(ch, { delay: 0 });
-              await page.waitForTimeout(delay);
+              await cPage.keyboard.type(ch, { delay: 0 });
+              await cPage.waitForTimeout(delay);
             }
             break;
           }
           case 'press': {
             keys.push({ t: r3(nowSec()), key: step.key });
-            await page.keyboard.press(step.key);
-            await page.waitForTimeout(40);
+            await cPage.keyboard.press(step.key);
+            await cPage.waitForTimeout(40);
             break;
           }
           case 'scroll': {
             let sx = step.x ?? cursor[0];
             let sy = step.y ?? cursor[1];
             if (step.selector) {
-              const c = await selectorCenter(step.selector);
+              const c = await cSelCenter(step.selector);
               if (c) { sx = c[0]; sy = c[1]; }
             }
             await smoothMove([sx, sy], 220);
-            const stepsN = Math.max(1, step.steps || 12);
-            const perMs = Math.max(12, (step.duration_ms || stepsN * 24) / stepsN);
-            for (let i = 0; i < stepsN; i++) {
-              await page.mouse.wheel((step.dx || 0) / stepsN, (step.dy || 0) / stepsN);
-              await page.waitForTimeout(perMs);
+            const totalMs = step.duration_ms || Math.max(240, (step.steps || 12) * 24);
+            const stepsN = Math.max(step.steps || 12, Math.round(totalMs / 16));
+            const scrollStart = performance.now();
+            let prevU = 0;
+            for (let i = 1; i <= stepsN; i++) {
+              const u = easeInOut(i / stepsN);
+              const du = u - prevU;
+              prevU = u;
+              await cPage.mouse.wheel((step.dx || 0) * du, (step.dy || 0) * du);
+              const want = scrollStart + (totalMs * i) / stepsN;
+              const rem = want - performance.now();
+              if (rem > 2) await cPage.waitForTimeout(rem);
             }
             break;
           }
           case 'drag': {
-            const from = step.from || (step.from_selector ? await selectorCenter(step.from_selector) : null);
-            const to = step.to || (step.to_selector ? await selectorCenter(step.to_selector) : null);
+            const from = step.from || (step.from_selector ? await cSelCenter(step.from_selector) : null);
+            const to = step.to || (step.to_selector ? await cSelCenter(step.to_selector) : null);
             if (from && to) {
               await smoothMove(from, 280);
               const fromT = r3(nowSec());
-              await page.mouse.down();
+              await cPage.mouse.down();
               const dur = step.duration_ms ?? Math.max(260, (step.steps || 30) * 16);
               await smoothMove(to, dur);
               const toT = r3(nowSec());
-              await page.mouse.up();
+              await cPage.mouse.up();
               drags.push({ from_t: fromT, to_t: toT, from: [r2(from[0]), r2(from[1])], to: [r2(to[0]), r2(to[1])] });
-              await nudgeCompositor();
+              await nudgeCompositorOn(cPage);
             }
             break;
           }
           case 'eval':
-            await page.evaluate(step.script);
-            await nudgeCompositor();
+            await cPage.evaluate(step.script);
+            await nudgeCompositorOn(cPage);
             break;
           case 'measure':
-            await measureSelectors(clip.name, step.selectors, clipBoxes, missingSelectors);
+            await cMeasure(clip.name, step.selectors);
             Object.assign(boxes, clipBoxes);
             break;
         }
       }
 
       if ((clip.tail_ms ?? 600) > 0) {
-        await page.waitForTimeout(clip.tail_ms ?? 600);
+        await cPage.waitForTimeout(clip.tail_ms ?? 600);
       }
-      await nudgeCompositor();
-      await page.waitForTimeout(60);
+      await nudgeCompositorOn(cPage);
+      await cPage.waitForTimeout(60);
       const totalDur = Math.max(0.1, nowSec());
       await cdp.send('Page.stopScreencast');
       await cdp.detach().catch(() => {});
-      await removePulse();
+      await removePulseOn(cPage);
 
       if (frames.length === 0) {
         const fp = path.join(tmpDir, 'f_000000.png');
-        await page.screenshot({ path: fp });
+        await cPage.screenshot({ path: fp });
         frames.push({ file: fp, ts: 0 });
       }
       frames[0].ts = 0;
@@ -1207,6 +1252,9 @@ for (const clip of (spec.clips || [])) {
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+    if (isolated) {
+      await clipCtx.close().catch(() => {});
+    }
   }
 }
 
