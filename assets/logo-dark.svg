@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 80" width="320" height="80" fill="none" role="img" aria-label="kino">
+  <g transform="translate(-10 -10)">
+    <path d="M14 14H34V86H14Z" fill="#F8FAFC"/>
+    <path d="M58 14H86L40 60V32Z" fill="#F8FAFC"/>
+    <path d="M54 54L86 86H58L40 68Z" fill="#FF2E1F"/>
+  </g>
+  <g transform="translate(104 -10)" fill="#F8FAFC">
+    <path d="M0 14H14V86H0Z"/>
+    <path d="M35 34H52L24 62H14V55Z"/>
+    <path d="M30 54L53 86H37.25L20 62Z"/>
+    <rect x="64" y="34" width="14" height="52"/>
+    <rect x="64" y="14" width="14" height="13"/>
+    <path d="M92 34H105V42C109 35.5 115 33 122 33C135.5 33 144 41.5 144 55V86H130V56C130 48 125.5 44.5 118.5 44.5C111 44.5 106 49.5 106 57.5V86H92Z"/>
+    <path fill-rule="evenodd" d="M184 33C200 33 212 44.5 212 60C212 75.5 200 87 184 87C168 87 156 75.5 156 60C156 44.5 168 33 184 33ZM184 45C175.5 45 170 51.5 170 60C170 68.5 175.5 75 184 75C192.5 75 198 68.5 198 60C198 51.5 192.5 45 184 45Z"/>
+  </g>
+</svg>
