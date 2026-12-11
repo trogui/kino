@@ -108,10 +108,20 @@ pub fn scene_schema_topic(topic: Option<&str>) -> Result<Value> {
         return Ok(serde_json::from_str(CAPTURE_SPEC_SCHEMA)?);
     }
     if lower == "sfx" {
+        let info = crate::sfx::sfx_catalog_info();
+        let timing: Map<String, Value> = info
+            .iter()
+            .map(|p| (p.name.to_string(), json!([p.duration_s, p.peak_s])))
+            .collect();
+        let pitched: Vec<&str> = info.iter().filter(|p| p.pitched).map(|p| p.name).collect();
+        let beds: Vec<&str> = info.iter().filter(|p| p.atmosphere).map(|p| p.name).collect();
         return Ok(json!({
             "topic": "sfx",
-            "categories": crate::sfx::sfx_catalog_by_category(),
-            "presets": crate::sfx::sfx_catalog_info(),
+            "count": info.len(),
+            "by_use": crate::sfx::sfx_catalog_by_use(),
+            "timing_dur_peak_s": timing,
+            "pitched": pitched,
+            "atmosphere_beds": beds,
             "aliases": {
                 "click": "click_soft",
                 "whoosh": "whoosh_soft",
@@ -122,21 +132,22 @@ pub fn scene_schema_topic(topic: Option<&str>) -> Result<Value> {
             "materials": crate::sfx::SFX_MATERIALS,
             "sculpt_params": {
                 "pitch": "semitones (-36..36), shifts synthesis frequencies directly",
-                "note": "musical note e.g. 'D4', 'F#3', 'Bb5'",
-                "chord": "array of notes e.g. ['D3','A3','F#4'] with optional 'strum' (seconds)",
-                "freq": "fundamental frequency in Hz",
-                "duration": "length in seconds (0.008..60); atmosphere beds auto-size to out - in",
-                "brightness": "0..1 spectral tilt (0.1 dark/warm, 0.5 neutral, 0.9 crisp/airy)",
-                "damping": "0..1 resonance decay (0.1 long ring, 0.9 dry/dead)",
+                "note": "musical note e.g. 'D4', 'F#3', 'Bb5' (stays in tune under variation)",
+                "chord": "array of notes e.g. ['D3','A3','F#4'] with optional 'strum' (s)",
+                "freq": "fundamental frequency in Hz (stays in tune under variation)",
+                "duration": "seconds (0.008..60); atmosphere beds auto-size to out - in",
+                "brightness": "0..1 spectral tilt (0.1 dark, 0.5 neutral, 0.9 crisp)",
+                "damping": "0..1 resonance decay (0.1 long ring, 0.9 dry)",
                 "material": "wood|glass|metal|paper|stone|water|air|tape|digital body resonator",
-                "pan": "stereo position -1 (left) to +1 (right); add 'pan_to' for stereo sweep",
-                "space": "0..1 stereo room/hall reverb",
-                "drive": "0..1 warm saturation/grit",
-                "reverse": "bool, plays synthesized waveform backwards",
-                "seed": "deterministic variation seed",
-                "vary": "0..1 micro-variation; repeated unseeded foley hits auto-vary subtly",
+                "pan": "stereo -1..+1; add 'pan_to' for stereo sweep",
+                "space": "0..1 stereo reverb",
+                "drive": "0..1 warm saturation",
+                "reverse": "bool, plays waveform backwards",
+                "seed": "locks exact deterministic take",
+                "vary": "0..1 hit-to-hit variation; 0 locks exact sound; repeated hits auto-vary",
+                "sound_seed": "top-level scene field (int or string) to pin per-video SFX character across a series",
                 "bpm": "tempo for rhythmic beds like pulse_bed",
-                "peak_at": "on AudioTrack: align sound peak_s directly onto a marker (e.g. '@climax')"
+                "peak_at": "on AudioTrack: align sound peak_s onto a marker (e.g. '@climax')"
             },
             "synth": {
                 "waves": crate::sfx::SYNTH_WAVES,
@@ -145,10 +156,10 @@ pub fn scene_schema_topic(topic: Option<&str>) -> Result<Value> {
                 "layers": "array of nested SFX/synth specs with optional 'delay' (s) and 'gain'"
             },
             "examples": [
-                { "sfx": "wood_tap", "pitch": -3, "brightness": 0.4, "pan": -0.35, "space": 0.2, "in": "@hit" },
-                { "sfx": "reverse_swell", "duration": 0.9, "peak_at": "@climax", "pan": -0.6, "pan_to": 0.6 },
-                { "sfx": "pluck", "chord": ["D3", "A3", "F#4"], "strum": 0.045, "space": 0.35, "in": "@reveal" },
-                { "sfx": "ocean", "in": 0.0, "out": 8.0, "volume": 0.35 },
+                { "sfx": "btn_rubber", "brightness": 0.4, "pan": -0.2, "in": "@tap" },
+                { "sfx": "card_slide", "duration": 0.28, "peak_at": "@reveal", "pan": -0.5, "pan_to": 0.5 },
+                { "sfx": "harp_pluck", "chord": ["D3", "A3", "F#4"], "strum": 0.045, "space": 0.35, "in": "@reveal" },
+                { "sfx": "cafe_murmur", "in": 0.0, "out": 8.0, "volume": 0.35 },
                 { "synth": { "wave": "fm", "note": "A4", "mod_ratio": 2.756, "mod_index": 3.5, "duration": 0.7 }, "space": 0.3, "in": "@ping" }
             ]
         }));
@@ -172,7 +183,7 @@ pub fn scene_schema_topic(topic: Option<&str>) -> Result<Value> {
             "usage": "Start with topic `example`: it is a complete scene. Then read `scene` and `nodes`, and the name of a node type (such as `text` or `gpu`, plus `gpu:<op>` for a GPU op's params). CLI users can print the creative skill with `kino skill` (`--list`). `all` is the full JSON Schema and is very large.",
             "topics": SCHEMA_TOPICS,
             "node_types": node_names,
-            "sfx_note": "Run `kino schema sfx` for 56 presets with durations/peaks, sculpting params, and bespoke `synth`/`layers`.",
+            "sfx_note": "Run `kino schema sfx` for 172 presets grouped by use (with durations/peaks), sculpting params, `sound_seed`, and bespoke `synth`/`layers`.",
             "notation": schema_guide::legend(),
         }));
     }
@@ -199,8 +210,12 @@ pub fn scene_schema_topic(topic: Option<&str>) -> Result<Value> {
                 out["notes"] = json!("Each shot has its own clock from 0 to its duration. Topics `camera` and `audio` describe those fields. Top-level `hud` draws over all shots.");
             }
             "audio" => {
-                out["notes"] = json!("Put bus settings directly under `mix` by bus name: {\"mix\": {\"loudness\": -14, \"music\": {\"gain_db\": -6, \"duck\": {\"under\": \"sfx\", \"by\": 4}}}}. Use `sfx` (preset or sculpted object), `synth`, or `layers`, and `peak_at: \"@marker\"` to align swells/risers. Topic `sfx` lists all 56 presets.");
-                out["sfx_categories"] = json!(crate::sfx::sfx_catalog_by_category());
+                out["notes"] = json!("Put bus settings directly under `mix` by bus name: {\"mix\": {\"loudness\": -14, \"music\": {\"gain_db\": -6, \"duck\": {\"under\": \"sfx\", \"by\": 4}}}}. Use `sfx` (preset or sculpted object), `synth`, or `layers`, `peak_at: \"@marker\"` to align swells/risers, and top-level `sound_seed` to pin per-video SFX variation across a series. Topic `sfx` lists all 172 presets grouped by use with durations/peaks.");
+                let by_use: Map<String, Value> = crate::sfx::sfx_catalog_by_use()
+                    .into_iter()
+                    .map(|g| (g.use_group.to_string(), json!(g.presets)))
+                    .collect();
+                out["sfx_by_use"] = Value::Object(by_use);
             }
             _ => {}
         }

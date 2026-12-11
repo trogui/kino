@@ -3,7 +3,7 @@
   "name": "io.github.trogui/kino",
   "title": "kino",
   "description": "Open-source product demos, launch videos, and 2D/2.5D motion graphics for AI agents — with 60 fps browser capture, Flexbox layout, and procedural stereo SFX.",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "websiteUrl": "https://github.com/trogui/kino",
   "repository": {
     "url": "https://github.com/trogui/kino",
@@ -13,7 +13,7 @@
     {
       "registryType": "npm",
       "identifier": "@trogui/kino",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "transport": {
         "type": "stdio"
       },

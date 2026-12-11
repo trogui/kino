@@ -6,8 +6,8 @@ use crate::scene::{
     Scene, TargetRect, TextAlign, TransformSpec,
 };
 use crate::sfx::{
-    canonical_sfx_name, is_atmosphere_preset, sfx_params_duration_and_peak, validate_sfx_params,
-    SfxParams, SfxSpec,
+    canonical_sfx_name, fnv1a_64, is_atmosphere_preset, mix64,
+    sfx_params_duration_and_peak, validate_sfx_params, SfxParams, SfxSpec,
 };
 use crate::time::{MarkerTable, TimeError, TimeSpec};
 use serde_json::Value;
@@ -97,6 +97,7 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
         None => None,
     };
 
+    let scene_seed = compute_scene_sound_seed(scene);
     let mut audio = Vec::with_capacity(scene.audio.len());
     let mut sfx_counts: HashMap<String, u64> = HashMap::new();
     for (idx, tr) in scene.audio.iter().enumerate() {
@@ -107,6 +108,7 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
             0.0,
             scene.canvas.duration,
             &format!("/audio/{idx}"),
+            scene_seed,
             &mut sfx_counts,
         )?);
     }
@@ -121,6 +123,8 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
         requires_gpu: false,
         extra_audio: Vec::new(),
         audio_time_base: 0.0,
+        scene_seed,
+        sfx_counts: std::mem::take(&mut sfx_counts),
     };
 
     let mut nodes = Vec::new();
@@ -191,7 +195,8 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
                     shot_start,
                     shot_dur,
                     &format!("{sptr}/audio/{aidx}"),
-                    &mut sfx_counts,
+                    scene_seed,
+                    &mut ctx.sfx_counts,
                 )?);
             }
 
@@ -200,7 +205,8 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
                     let (src_label, params) = resolve_sfx_spec(
                         sfx_spec,
                         &format!("{sptr}/transition/sfx"),
-                        &mut sfx_counts,
+                        scene_seed,
+                        &mut ctx.sfx_counts,
                         None,
                     )?;
                     let (_, peak_s) = sfx_params_duration_and_peak(&params);
@@ -238,6 +244,8 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
                 requires_gpu: ctx.requires_gpu,
                 extra_audio: Vec::new(),
                 audio_time_base: shot_start,
+                scene_seed,
+                sfx_counts: std::mem::take(&mut ctx.sfx_counts),
             };
             let outgoing_pad = scene
                 .shots
@@ -265,6 +273,7 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
             ctx.auto_counter = shot_ctx.auto_counter;
             ctx.used_ids = shot_ctx.used_ids;
             ctx.requires_gpu = shot_ctx.requires_gpu;
+            ctx.sfx_counts = shot_ctx.sfx_counts;
             audio.extend(shot_ctx.extra_audio);
 
             let shot_id = ctx.next_id(shot.id.as_deref(), "shot");
@@ -1189,21 +1198,169 @@ fn simulate_follow_camera(
     (pan_anim, zoom_anim)
 }
 
+pub fn compute_scene_sound_seed(scene: &Scene) -> u64 {
+    if let Some(ref pinned) = scene.sound_seed {
+        return pinned.to_u64();
+    }
+    let mut acc = String::new();
+    if let Some(ref meta) = scene.meta {
+        if let Some(ref tr) = meta.treatment {
+            for part in [&tr.subject, &tr.sound, &tr.material, &tr.brief] {
+                if let Some(s) = part {
+                    acc.push_str("T:");
+                    acc.push_str(s.trim());
+                    acc.push('\n');
+                }
+            }
+        }
+        if let Some(ref sp) = meta.spark {
+            if let Some(sd) = sp.seed {
+                acc.push_str(&format!("SP:{sd}\n"));
+            }
+        }
+    }
+    acc.push_str(&format!("C:{}x{}\n", scene.canvas.width, scene.canvas.height));
+    for k in scene.defs.keys() {
+        acc.push_str("D:");
+        acc.push_str(k);
+        acc.push('\n');
+    }
+    for k in scene.events.keys() {
+        acc.push_str("E:");
+        acc.push_str(k);
+        acc.push('\n');
+    }
+    if let Some(ref ef) = scene.events_file {
+        for p in ef.paths() {
+            acc.push_str("EF:");
+            acc.push_str(p);
+            acc.push('\n');
+        }
+    }
+    if let Some(ref tf) = scene.targets_file {
+        for p in tf.paths() {
+            acc.push_str("TF:");
+            acc.push_str(p);
+            acc.push('\n');
+        }
+    }
+    for shot in &scene.shots {
+        acc.push_str("S:");
+        if let Some(ref id) = shot.id {
+            acc.push_str(id);
+        }
+        acc.push('\n');
+        append_nodes_skeleton(&shot.nodes, &mut acc);
+    }
+    append_nodes_skeleton(&scene.nodes, &mut acc);
+    append_nodes_skeleton(&scene.hud, &mut acc);
+    mix64(fnv1a_64(acc.as_bytes()))
+}
+
+fn append_nodes_skeleton(nodes: &[Node], acc: &mut String) {
+    for node in nodes {
+        acc.push_str("N:");
+        if let Some(ref id) = node.id {
+            acc.push_str(id);
+        }
+        acc.push(':');
+        match &node.content {
+            NodeContent::Group { children, .. } => {
+                acc.push_str("group\n");
+                append_nodes_skeleton(children, acc);
+            }
+            NodeContent::WindowFrame { children, .. } => {
+                acc.push_str("window_frame\n");
+                append_nodes_skeleton(children, acc);
+            }
+            NodeContent::Rect { .. } => acc.push_str("rect\n"),
+            NodeContent::Ellipse { .. } => acc.push_str("ellipse\n"),
+            NodeContent::Path { .. } => acc.push_str("path\n"),
+            NodeContent::Text { .. } => acc.push_str("text\n"),
+            NodeContent::Image { src, .. } => {
+                acc.push_str("image:");
+                acc.push_str(src);
+                acc.push('\n');
+            }
+            NodeContent::Video { src, .. } => {
+                acc.push_str("video:");
+                acc.push_str(src);
+                acc.push('\n');
+            }
+            NodeContent::Pointer { events, .. } => {
+                acc.push_str("pointer:");
+                if let Some(e) = events {
+                    acc.push_str(e);
+                }
+                acc.push('\n');
+            }
+            NodeContent::Spotlight { .. } => acc.push_str("spotlight\n"),
+            NodeContent::UiStates { states, .. } => {
+                acc.push_str(&format!("ui_states:{}\n", states.len()));
+            }
+            NodeContent::Use { def, .. } => {
+                acc.push_str("use:");
+                acc.push_str(def);
+                acc.push('\n');
+            }
+            NodeContent::Repeat { def, .. } => {
+                acc.push_str("repeat:");
+                if let Some(d) = def {
+                    acc.push_str(d);
+                }
+                acc.push('\n');
+            }
+            NodeContent::Svg { src, .. } => {
+                acc.push_str("svg:");
+                acc.push_str(src);
+                acc.push('\n');
+            }
+            NodeContent::Lottie { src, .. } => {
+                acc.push_str("lottie:");
+                acc.push_str(src);
+                acc.push('\n');
+            }
+            NodeContent::Code { language, .. } => {
+                acc.push_str("code:");
+                if let Some(l) = language {
+                    acc.push_str(l);
+                }
+                acc.push('\n');
+            }
+            NodeContent::Qr { .. } => acc.push_str("qr\n"),
+            NodeContent::Captions { src, .. } => {
+                acc.push_str("captions:");
+                if let Some(s) = src {
+                    acc.push_str(s);
+                }
+                acc.push('\n');
+            }
+            NodeContent::Gpu { op, .. } => {
+                acc.push_str("gpu:");
+                acc.push_str(op);
+                acc.push('\n');
+            }
+        }
+    }
+}
+
 fn resolve_sfx_spec(
     spec: &SfxSpec,
     ptr: &str,
+    scene_seed: u64,
     sfx_counts: &mut HashMap<String, u64>,
-    auto_vary_default: Option<(u64, f64)>,
+    auto_vary_default: Option<f64>,
 ) -> Result<(String, SfxParams), ExpandError> {
     let mut params = spec.to_params();
-    finalize_sfx_params(&mut params, ptr, sfx_counts, auto_vary_default)
+    finalize_sfx_params(&mut params, ptr, scene_seed, sfx_counts, auto_vary_default)
 }
 
 fn finalize_sfx_params(
     params: &mut SfxParams,
     ptr: &str,
+    scene_seed: u64,
     sfx_counts: &mut HashMap<String, u64>,
-    auto_vary_default: Option<(u64, f64)>,
+    auto_vary_default: Option<f64>,
 ) -> Result<(String, SfxParams), ExpandError> {
     if let Some(ref raw) = params.preset.clone() {
         let canonical = canonical_sfx_name(raw).ok_or_else(|| ExpandError::TemplateError {
@@ -1227,27 +1384,31 @@ fn finalize_sfx_params(
         "sfx:layered".to_string()
     };
 
-    let is_pitched = params.note.is_some() || !params.chord.is_empty() || params.freq.is_some();
     let is_atmo = params
         .preset
         .as_deref()
         .map(is_atmosphere_preset)
         .unwrap_or(false);
 
-    if let Some((hit_idx, vary_amt)) = auto_vary_default {
-        if params.seed.is_none() {
-            params.seed = Some(0x5A17_0001_u64.wrapping_add((hit_idx + 1).wrapping_mul(0x9E37_79B9)));
-        }
-        if params.vary.is_none() && !is_pitched && !is_atmo {
-            params.vary = Some(vary_amt);
-        }
-    } else {
+    let locked = params.seed.is_some() || params.vary.is_some_and(|v| v <= 0.0);
+    if !locked {
+        let video_preset_seed = mix64(scene_seed ^ fnv1a_64(src_label.as_bytes()));
+        params.video_seed = Some(video_preset_seed);
+
         let count = sfx_counts.entry(src_label.clone()).or_insert(0);
         let occ = *count;
         *count += 1;
-        if occ > 0 && params.seed.is_none() && params.vary.is_none() && !is_pitched && !is_atmo {
-            params.seed = Some(0x5A17_0001_u64.wrapping_add((occ + 1).wrapping_mul(0x9E37_79B9)));
-            params.vary = Some(0.18);
+
+        if occ == 0 {
+            params.seed = Some(video_preset_seed);
+        } else {
+            params.seed = Some(mix64(
+                video_preset_seed ^ occ.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            ));
+            if params.vary.is_none() {
+                let hit_vary = auto_vary_default.unwrap_or(if is_atmo { 0.30 } else { 0.45 });
+                params.vary = Some(hit_vary);
+            }
         }
     }
 
@@ -1261,6 +1422,7 @@ fn resolve_audio(
     time_base: f64,
     scope_dur: f64,
     ptr: &str,
+    scene_seed: u64,
     sfx_counts: &mut HashMap<String, u64>,
 ) -> Result<ResolvedAudioTrack, ExpandError> {
     let mut params_opt = tr.sfx_params();
@@ -1302,7 +1464,8 @@ fn resolve_audio(
     }
 
     let (src, sfx_params) = if let Some(mut p) = params_opt {
-        let (label, finalized) = finalize_sfx_params(&mut p, &format!("{ptr}/sfx"), sfx_counts, None)?;
+        let (label, finalized) =
+            finalize_sfx_params(&mut p, &format!("{ptr}/sfx"), scene_seed, sfx_counts, None)?;
         if tr.time_in.is_none() {
             if let Some(peak_spec) = &tr.peak_at {
                 let peak_t = time_base
@@ -1376,6 +1539,8 @@ struct ExpandCtx<'a> {
     requires_gpu: bool,
     extra_audio: Vec<ResolvedAudioTrack>,
     audio_time_base: f64,
+    scene_seed: u64,
+    sfx_counts: HashMap<String, u64>,
 }
 
 impl<'a> ExpandCtx<'a> {
@@ -2061,14 +2226,14 @@ impl<'a> ExpandCtx<'a> {
                     }
                 }
 
-                let mut dummy_counts = HashMap::new();
                 for (ci, &(ct, _, _, _, ref sfx_opt)) in click_times.iter().enumerate() {
                     if let Some(sfx_spec) = sfx_opt {
                         let (src_label, params) = resolve_sfx_spec(
                             sfx_spec,
                             &format!("{pointer}/click_sfx"),
-                            &mut dummy_counts,
-                            Some((ci as u64, 0.16)),
+                            self.scene_seed,
+                            &mut self.sfx_counts,
+                            Some(0.48),
                         )?;
                         self.extra_audio.push(ResolvedAudioTrack {
                             id: format!("{id}_click_sfx_{ci}"),
@@ -2095,8 +2260,9 @@ impl<'a> ExpandCtx<'a> {
                         let (src_label, params) = resolve_sfx_spec(
                             ksfx,
                             &format!("{pointer}/key_sfx"),
-                            &mut dummy_counts,
-                            Some((ki as u64 + 100, 0.24)),
+                            self.scene_seed,
+                            &mut self.sfx_counts,
+                            Some(0.58),
                         )?;
                         self.extra_audio.push(ResolvedAudioTrack {
                             id: format!("{id}_key_sfx_{ki}"),

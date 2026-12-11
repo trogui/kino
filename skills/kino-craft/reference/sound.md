@@ -31,27 +31,30 @@ Treat sound with the same craft as typography and color: derive the sonic palett
 
 ### Choose From the Subject's Acoustic World
 
-Run `kino sfx --list` (MCP: `kino_utils {"action":"sfx"}`) to inspect all 56 stereo presets with their exact **`duration_s`** and **`peak_s`**, grouped into 6 families:
+Run `kino sfx --list` (MCP: `kino_utils {"action":"sfx"}` or `kino schema sfx`) to browse all 172 stereo presets grouped by use with exact **`duration_s`** and **`peak_s`**, across 7 families:
 
-- **Mechanical:** `click_soft`, `click_hard`, `key_tap`, `key_mech`, `tick`, `shutter`, `latch`, `ratchet`, `typewriter`
-- **Material / Physical Foley:** `wood_tap`, `wood_thud`, `glass_ping`, `glass_chime`, `ceramic_tap`, `metal_clink`, `metal_gong`, `paper_flick`, `paper_rustle`, `stone_thud`, `cloth_brush`, `water_drop`, `water_splash`, `crust_crack`, `spark_zap`
-- **Motion & Transitions:** `whoosh_soft`, `whoosh_fast`, `whoosh_deep`, `air_puff`, `riser`, `faller`, `reverse_swell`, `glitch_burst`
-- **Impacts:** `sub_hit`, `boom`, `kick`, `snare_brush`, `rimshot`, `pop`
-- **Tonal & Musical:** `chime`, `marimba`, `pluck`, `bell`, `kalimba`, `brass_stab`, `synth_ping`, `pad_chord`, `bass_note`
-- **Atmosphere Beds (auto-size to `out - in`):** `room_tone`, `wind`, `ocean`, `rain`, `fire_crackle`, `vinyl_crackle`, `tape_hum`, `drone`, `pulse_bed`
+- **UI (28):** *button press* (`btn_pill`, `btn_glass`, `btn_rubber`, `btn_crisp`, `btn_bubble`, `btn_wood`), *toggle & switch* (`toggle_on`, `toggle_off`, `switch_flip`, `switch_heavy`, `checkbox_pop`), *hover, focus & nav* (`ui_hover`, `ui_focus`, `tab_switch`, `menu_open`, `modal_in`, `modal_out`), *confirm & notify* (`ui_confirm`, `ui_success`, `ui_notify`, `ui_badge`, `ui_copy`, `ui_send`), *error & dismiss* (`ui_error`, `ui_warn`, `ui_cancel`, `ui_delete`, `ui_undo`)
+- **Mechanical (20):** *clicks & taps* (`click_soft`, `click_hard`, `mouse_double`, `trackpad_tap`, `pen_click`), *typing & keys* (`key_tap`, `key_mech`, `typewriter`, `key_thock`, `spacebar_thud`), *ticks, dials & gears* (`tick`, `ratchet`, `dial_detent`, `scroll_wheel`, `clock_tock`), *camera, latch & relay* (`shutter`, `latch`, `relay_click`, `lens_focus`, `coin_drop`)
+- **Motion & Transitions (44):** *page & card* (`whoosh_soft`, `whoosh_fast`, `swipe_clean`, `swipe_silky`, `card_slide`, `page_turn`, `drawer_slide`, `zoom_whoosh`), *cinematic & air* (`whoosh_deep`, `air_puff`, `flyby_jet`, `blade_slice`, `whip_crack`, `wind_gust_pass`, `vapor_hiss`, `sub_swell_pass`), *risers & buildups* (`riser`, `reverse_swell`, `riser_tonal`, `riser_analog`, `riser_shimmer`, `riser_digital`, `reverse_cymbal`, `tension_pull`), *drops, stops & tails* (`faller`, `tape_stop`, `vinyl_brake`, `power_down`, `power_up`, `impact_tail`, `sub_dive`), *glitch & digital* (`glitch_burst`, `data_zip`, `bit_wipe`, `scan_sweep`, `warp_phase`, `modem_chirp`, `portal_shift`), *tactile & mechanical* (`fabric_snap`, `zip_fast`, `velcro_rip`, `mech_slide`, `gear_whir`, `tonal_swoosh`)
+- **Material / Foley (28):** *wood, stone & ceramic* (`wood_tap`, `wood_thud`, `ceramic_tap`, `stone_thud`, `bamboo_clack`, `wood_creak`, `gravel_crunch`, `pebble_clink`, `clay_pot`), *glass & metal* (`glass_ping`, `glass_chime`, `metal_clink`, `metal_gong`, `crystal_sparkle`, `bottle_pop`, `tin_tap`, `anvil_ring`, `chain_rattle`), *paper, fabric & organic* (`paper_flick`, `paper_rustle`, `cloth_brush`, `crust_crack`, `ice_crack`), *water & electric* (`water_drop`, `water_splash`, `bubble_pop`, `spark_zap`, `static_snap`)
+- **Impacts (16):** *heavy & cinematic* (`sub_hit`, `boom`, `sub_drop`, `cine_hit`, `chest_thump`, `door_slam`, `metal_slam`, `cardboard_thump`), *percussion & accents* (`kick`, `snare_brush`, `rimshot`, `pop`, `finger_snap`, `hand_clap`, `woodblock`, `tambourine`)
+- **Tonal & Musical (20):** *melodic percussion & bells* (`chime`, `marimba`, `kalimba`, `bell`, `vibraphone`, `glockenspiel`, `steel_drum`), *plucked strings* (`pluck`, `harp_pluck`, `pizzicato`, `koto_pluck`, `muted_guitar`), *synths, keys & brass* (`synth_ping`, `brass_stab`, `pad_chord`, `bass_note`, `epiano_tone`, `flute_breath`, `synth_arp`, `glass_harp`)
+- **Atmosphere Beds (16, auto-size to `out - in`):** *room, analog & urban* (`room_tone`, `vinyl_crackle`, `tape_hum`, `server_hum`, `fluorescent_buzz`, `cafe_murmur`), *nature & organic* (`wind`, `ocean`, `rain`, `fire_crackle`, `underwater_bed`, `night_crickets`), *musical & tonal* (`drone`, `pulse_bed`, `shimmer_bed`, `sub_rumble_bed`)
 
 Prefer real field recordings, foley, or music via `"src"` whenever the project provides audio assets; combine them with procedural SFX for micro-sync and punctuation.
 
-`kino check` adds two notices that do not stop a render: `basic_sounds` when every effect is an unchanged common default (`pop`, `whoosh_soft`, `chime`, `click_soft`...), and `repeated_sound` when the same sound plays 4 or more times without a change. Treat `basic_sounds` as a sign that the sound was not designed.
+`kino check` adds three notices that do not stop a render: `basic_sounds` when every effect is an unchanged common default (`pop`, `whoosh_soft`, `chime`, `click_soft`...), `repeated_sound` when the same sound plays 4 or more times without a change, and `repeated_transition` when 3 or more shot changes use the same preset. Treat `basic_sounds` as a sign that the sound was not designed.
 
-### Sculpt Every Cue (No Two Hits Need to Sound Identical)
+Balance small sounds against transitions: keys, ticks and clicks are short, so they already seem quieter than a whoosh at the same peak. Keep them within about 6 dB of the transitions (`gain_db` `-2..-8`) and lower the transitions instead of burying the small sounds.
+
+### Sculpt Every Cue (No Two Videos or Hits Need to Sound Identical)
 
 Every audio track accepts sculpting controls inline (or nested inside `"sfx": { ... }` on transitions and pointer clicks) — **never** use `rate` hoping to change pitch (in `ultrafast`, `rate` is a pitch-preserving time stretch):
 
-- **Pitch & Harmony:** `pitch` (semitones `-36..36`), `note` (`"A4"`, `"D#3"`, `"Bb5"`), `chord` (`["C4","E4","G4","B4"]`) + `strum` (seconds between notes), or raw `freq` (Hz).
+- **Pitch & Harmony:** `pitch` (semitones `-36..36`), `note` (`"A4"`, `"D#3"`, `"Bb5"`), `chord` (`["C4","E4","G4","B4"]`) + `strum` (seconds between notes), or raw `freq` (Hz). Explicitly pitched cues (`note`, `chord`, `freq`) always stay in tune; variation modulates timbre and decay instead.
 - **Timbre & Shape:** `duration` (seconds), `brightness` (`0..1`, `0.1` dark/warm to `0.9` crisp/airy, default `0.5`), `damping` (`0..1`, `0.1` long ring to `0.9` dry/tight, default `0.5`), `material` (`wood|glass|metal|paper|stone|water|air|tape|digital` body resonator), `drive` (`0..1` saturation), `reverse: true`.
 - **Stereo Space:** `pan` (`-1..1` L..R), `pan_to` (`-1..1` sweeps sound across stereo field with moving visuals!), `space` (`0..1` stereo room reverb).
-- **Organic Variation & Tempo Sync:** Repeated unseeded non-atmosphere hits automatically vary subtly across occurrences (`vary` `0..1`, default `0.15`; set `vary: 0` to lock exact identical hits or `seed` to pin a specific take). Pass `bpm` to tempo-sync `pulse_bed` / risers.
+- **Per-Video Character & Organic Variation:** Each scene derives a deterministic sonic character from its structure so the same preset sounds naturally distinct across different videos while staying stable across copy, color, timing, or cue edits. Set top-level `"sound_seed"` (integer or string) to pin identical SFX character across a multi-video series. Repeated hits in one video — including pointer clicks and keystrokes — automatically vary audibly (`vary` `0..1`; set `vary: 0` or an explicit `seed` to lock an exact take). Pass `bpm` to tempo-sync `pulse_bed` / risers.
 
 ### Peak-Aligned Placement (`peak_at`)
 

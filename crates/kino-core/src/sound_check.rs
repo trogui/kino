@@ -4,6 +4,7 @@ use crate::sfx::{canonical_sfx_name, is_atmosphere_preset, SfxParams, BASIC_SFX}
 use std::collections::BTreeMap;
 
 const REPEAT_LIMIT: usize = 4;
+const TRANSITION_LIMIT: usize = 3;
 
 struct Cue {
     pointer: String,
@@ -108,6 +109,21 @@ pub(crate) fn lint_sound_variety(scene: &Scene, out: &mut Vec<Diagnostic>) {
             format!("The same `{name}` plays {} times.", group.len()),
             &group[0].pointer,
             "Remove some, change `pitch`, `brightness` or `material` on each one, or use a related preset. Keep the repetition if it is a deliberate rhythm.",
+        ));
+    }
+
+    let mut transitions: BTreeMap<&str, Vec<&Cue>> = BTreeMap::new();
+    for cue in cues.iter().filter(|c| c.pointer.ends_with("/transition/sfx")) {
+        if let Some(name) = cue.preset() {
+            transitions.entry(name).or_default().push(cue);
+        }
+    }
+    for (name, group) in transitions.iter().filter(|(_, g)| g.len() >= TRANSITION_LIMIT) {
+        out.push(info(
+            "repeated_transition",
+            format!("{} shot changes use `{name}`.", group.len()),
+            &group[0].pointer,
+            "Give the shot changes different sounds that fit what appears, or leave some silent. Keep the repetition if it is a deliberate motif.",
         ));
     }
 }
