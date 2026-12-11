@@ -68,6 +68,20 @@ pub const SFX_PRESETS: &[&str] = &[
     "pulse_bed",
 ];
 
+pub const BASIC_SFX: &[&str] = &[
+    "click_soft",
+    "click_hard",
+    "key_tap",
+    "whoosh_soft",
+    "whoosh_fast",
+    "sub_hit",
+    "boom",
+    "pop",
+    "chime",
+    "riser",
+    "tick",
+];
+
 pub const SFX_MATERIALS: &[&str] = &[
     "wood",
     "glass",

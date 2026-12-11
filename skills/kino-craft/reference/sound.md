@@ -42,6 +42,8 @@ Run `kino sfx --list` (MCP: `kino_utils {"action":"sfx"}`) to inspect all 56 ste
 
 Prefer real field recordings, foley, or music via `"src"` whenever the project provides audio assets; combine them with procedural SFX for micro-sync and punctuation.
 
+`kino check` adds two notices that do not stop a render: `basic_sounds` when every effect is an unchanged common default (`pop`, `whoosh_soft`, `chime`, `click_soft`...), and `repeated_sound` when the same sound plays 4 or more times without a change. Treat `basic_sounds` as a sign that the sound was not designed.
+
 ### Sculpt Every Cue (No Two Hits Need to Sound Identical)
 
 Every audio track accepts sculpting controls inline (or nested inside `"sfx": { ... }` on transitions and pointer clicks) — **never** use `rate` hoping to change pitch (in `ultrafast`, `rate` is a pitch-preserving time stretch):

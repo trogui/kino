@@ -701,6 +701,73 @@ pub struct AudioTrack {
     pub layers: Vec<SfxParams>,
 }
 
+impl AudioTrack {
+    pub fn sfx_params(&self) -> Option<SfxParams> {
+        if self.sfx.is_none() && self.synth.is_none() && self.layers.is_empty() {
+            return None;
+        }
+        let mut p = self.sfx.as_ref().map(SfxSpec::to_params).unwrap_or_default();
+        if self.pitch.is_some() {
+            p.pitch = self.pitch;
+        }
+        if self.note.is_some() {
+            p.note = self.note.clone();
+        }
+        if !self.chord.is_empty() {
+            p.chord = self.chord.clone();
+        }
+        if self.strum.is_some() {
+            p.strum = self.strum;
+        }
+        if self.freq.is_some() {
+            p.freq = self.freq;
+        }
+        if self.duration.is_some() {
+            p.duration = self.duration;
+        }
+        if self.brightness.is_some() {
+            p.brightness = self.brightness;
+        }
+        if self.damping.is_some() {
+            p.damping = self.damping;
+        }
+        if self.material.is_some() {
+            p.material = self.material.clone();
+        }
+        if self.pan.is_some() {
+            p.pan = self.pan;
+        }
+        if self.pan_to.is_some() {
+            p.pan_to = self.pan_to;
+        }
+        if self.space.is_some() {
+            p.space = self.space;
+        }
+        if self.drive.is_some() {
+            p.drive = self.drive;
+        }
+        if self.reverse {
+            p.reverse = true;
+        }
+        if self.seed.is_some() {
+            p.seed = self.seed;
+        }
+        if self.vary.is_some() {
+            p.vary = self.vary;
+        }
+        if self.bpm.is_some() {
+            p.bpm = self.bpm;
+        }
+        if self.synth.is_some() {
+            p.synth = self.synth.clone();
+        }
+        if !self.layers.is_empty() {
+            p.layers = self.layers.clone();
+        }
+        Some(p)
+    }
+}
+
 fn default_rate() -> f64 {
     1.0
 }

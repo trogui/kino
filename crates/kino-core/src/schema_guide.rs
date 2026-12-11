@@ -1,3 +1,4 @@
+use crate::sfx::sfx_catalog_by_category;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 
@@ -251,18 +252,22 @@ pub(crate) fn example(topic: &str) -> Option<Value> {
     match topic {
         "example" => Some(json!({
             "topic": "example",
-            "about": "Counters, growing bars, one `def` repeated with a stagger, a pill that fits its text, and one sound. Topics `example:demo` and `example:captions` have more.",
+            "about": "Counters, growing bars, one `def` repeated with a stagger, a pill that fits its text, and two sounds. Topics `example:demo` and `example:captions` have more.",
+            "sounds": {
+                "rule": "Choose sounds from what your video shows: its material, tool or place. This one is about bikes, so it uses a freewheel (`ratchet`) and a `bell`. Do not copy them to another subject, and do not use `pop`, `whoosh` and `chime` by habit. Topic `sfx` has lengths, pitch and timbre controls, and custom synthesis.",
+                "presets": sfx_catalog_by_category().into_iter().map(|c| (c.category.to_string(), json!(c.presets))).collect::<Map<String, Value>>(),
+            },
             "scene": parse(include_str!("guide/basic.kino.json")),
         })),
         "example:demo" => Some(json!({
             "topic": "example:demo",
-            "about": "A product demo from a real web page. Save `capture` as capture.json, run the capture action with it (kino_utils {\"action\": \"capture\", \"spec\": \"capture.json\"} or `kino capture capture.json`), then render `scene` from the same folder.",
+            "about": "A product demo from a real web page. Save `capture` as capture.json, run the capture action with it (kino_utils {\"action\": \"capture\", \"spec\": \"capture.json\"} or `kino capture capture.json`), then render `scene` from the same folder. The sounds are paper and wood because the page is a to-do list. Choose yours from your product.",
             "capture": parse(include_str!("guide/demo.capture.json")),
             "scene": parse(include_str!("guide/demo.kino.json")),
         })),
         "example:captions" => Some(json!({
             "topic": "example:captions",
-            "about": "A vertical video with word-by-word captions, a music bed that ducks under the effects, and one sound. It needs your own music.wav.",
+            "about": "A vertical video with word-by-word captions, a music bed that ducks under the effects, and one sound that fits the subject (a bread crust). It needs your own music.wav.",
             "scene": parse(include_str!("guide/captions.kino.json")),
         })),
         _ => None,

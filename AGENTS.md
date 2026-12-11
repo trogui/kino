@@ -4,7 +4,7 @@
 
 ## Where Code Lives
 
-- `crates/kino-core/` — Scene JSON schema, `resolve_scene` / `expand` (shots, markers, vars, defs, transitions), Flexbox/Grid layout (`layout.rs`), validation (`check.rs`, `geometry_check.rs`), rhythm/slop analysis, procedural SFX, and topic-filtered schema docs (`fmt.rs`). Pure Rust, no GPU required.
+- `crates/kino-core/` — Scene JSON schema, `resolve_scene` / `expand` (shots, markers, vars, defs, transitions), Flexbox/Grid layout (`layout.rs`), validation (`check.rs`, `geometry_check.rs`, `sound_check.rs`), rhythm/slop analysis, procedural SFX, and topic-filtered schema docs (`fmt.rs`). Pure Rust, no GPU required.
 - `crates/kino-backend-ultrafast/` — Compiles resolved scenes to `ultrafast` graphs (`compile.rs`), discovers/auto-fetches `ultrafast` + Windows `ffmpeg` with SHA-256 verification (`runner.rs`), and executes `frame`, `sheet`, `render`, and `beats`.
 - `crates/kino-cli/` — CLI entrypoint + `kino doctor` (`main.rs`), stdio MCP server + embedded `kino-craft` resources (`mcp.rs`), Playwright capture runner (`capture.rs`), and visual comparison/rhythm helpers (`compare.rs`, `visual.rs`).
 - `skills/kino-craft/` & `skills/kino-critic/` — Creative direction, brand-kit series mode, and self-debugging playbook (`skills/kino-craft/reference/troubleshooting.md`).
