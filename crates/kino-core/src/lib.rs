@@ -1455,6 +1455,10 @@ mod tests {
                 { "t": 0.5, "pos": [300, 200] },
                 { "t": 2.0, "pos": [700, 400] }
               ],
+              "drags": [
+                { "from_t": 1.1, "to_t": 1.5, "from": [500, 300], "to": [640, 350] },
+                { "from": 2.4, "to": 2.8 }
+              ],
               "keys": [
                 { "t": 0.4, "key": "x" },
                 { "t": 2.2, "key": "a" }
@@ -1467,6 +1471,7 @@ mod tests {
           ]
         }"##;
         let resolved = resolve_scene(&parse_scene(raw).unwrap()).unwrap();
+        assert_eq!(resolved.click_times, vec![0.5]);
         let clicks: Vec<&crate::scene::ResolvedAudioTrack> = resolved
             .audio
             .iter()

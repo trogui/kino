@@ -20,7 +20,7 @@ pub fn format_scene_raw(raw: &str) -> Result<String> {
 }
 
 const CAPTURE_SPEC_SCHEMA: &str = r##"{
-  "description": "Input JSON schema for `kino capture <spec.json>`",
+  "description": "Input for `kino capture <spec.json>`. Unknown fields are errors. Supply a selector or coordinates for click and move. Supply both endpoints for drag.",
   "properties": {
     "url": "string (required; http(s)://, file://, or local HTML path relative to the spec)",
     "out_dir": "string (optional, default: captures)",

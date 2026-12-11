@@ -14,7 +14,7 @@ use kino_backend_ultrafast::UltrafastBackend;
 use kino_core::{
     analyze_rhythm, analyze_slop, append_history, diff_scenes, fingerprint_scene,
     generate_spark_with_options, history_spark_stats, inspect_scene, load_history, resolve_scene,
-    strip_text_nodes, Backend, FrameOptions, RenderOptions, SheetOptions,
+    strip_text_nodes, Backend, FrameOptions, RenderOptions,
     SparkOptions,
 };
 use serde::Serialize;
@@ -558,9 +558,18 @@ pub fn tool_definitions() -> Value {
                         "type": "string",
                         "description": "\"1.5\", \"@marker\" or \"0.5,1.2,@end\""
                     },
+                    "review": {
+                        "type": "string",
+                        "enum": ["auto"],
+                        "description": "Sheet of clicks, transitions, peak zoom, text and diagnostic times"
+                    },
+                    "transition": {
+                        "type": "string",
+                        "description": "Sheet across consecutive shots, e.g. intro:demo"
+                    },
                     "frames": {
                         "type": "integer",
-                        "description": "Sheet of this many evenly spaced times"
+                        "description": "Sheet count (review limit, default 24)"
                     },
                     "cols": {
                         "type": "integer"
@@ -659,6 +668,10 @@ pub fn tool_definitions() -> Value {
                     "out": {
                         "type": "string"
                     },
+                    "shot": {
+                        "type": "string",
+                        "description": "Export only this shot ID with its incoming transition"
+                    },
                     "quality": {
                         "type": "string",
                         "description": "draft, standard or high"
@@ -702,7 +715,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "kino_utils",
-            "description": "Everything else. schema: the scene format; start with topic `example`. capture: record a web page as 60 fps clips with cursor events, from a `spec` file. beats: find beats in `audio`. sfx, fonts: what is built in. spark: random creative limits. slop, fingerprint: how generic a scene is. info: check the setup.",
+            "description": "init: create product-demo, motion-graphics or captions (topic) in a new directory (out). schema: the scene format; start with topic `example`. capture: record a web page as 60 fps clips with cursor events, from a `spec` file. beats: find beats in `audio`. sfx, fonts: what is built in. spark: random creative limits. slop, fingerprint: how generic a scene is. info: check the setup.",
             "inputSchema": {
                 "type": "object",
                 "required": [
@@ -713,6 +726,7 @@ pub fn tool_definitions() -> Value {
                         "type": "string",
                         "enum": [
                             "schema",
+                            "init",
                             "capture",
                             "beats",
                             "sfx",
@@ -826,6 +840,23 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                 }
             }
 
+            let review = args
+                .get("review")
+                .map(|_| req_str(args, "review"))
+                .transpose()?;
+            let transition = args
+                .get("transition")
+                .map(|_| req_str(args, "transition"))
+                .transpose()?;
+            if (review.is_some() || transition.is_some())
+                && (args.get("at").is_some()
+                    || args.get("compare").is_some()
+                    || args.get("loop") == Some(&Value::Bool(true)))
+            {
+                return Err(anyhow!(
+                    "review and transition cannot be combined with at, compare or loop"
+                ));
+            }
             let meta_text = if args.get("loop").and_then(Value::as_bool).unwrap_or(false) {
                 let path = Path::new(req_str(args, "scene")?);
                 let size = args
@@ -854,7 +885,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
             } else {
                 let path = Path::new(req_str(args, "scene")?);
                 let scene = load_scene(path)?;
-                ensure_previewable(path, &scene)?;
+                let report = ensure_previewable(path, &scene)?;
                 let mut resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
                 let mute = args.get("mute").and_then(Value::as_bool).unwrap_or(false);
                 let thumb = args.get("thumb").and_then(Value::as_bool).unwrap_or(false);
@@ -865,43 +896,25 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                 if mute {
                     strip_text_nodes(&mut resolved);
                 }
-                let base_dir = parent_dir(path);
-                let backend = UltrafastBackend::discover();
                 let at_raw = args.get("at").and_then(Value::as_str);
 
-                if let Some(at_str) = at_raw.filter(|s| s.contains(',')) {
-                    let mut times = Vec::new();
-                    for part in at_str.split(',') {
-                        let p = part.trim();
-                        if !p.is_empty() {
-                            times.push(eval_time(p, &scene)?);
-                        }
-                    }
-                    let count = times.len().max(1);
-                    let res = backend.render_sheet(
-                        &resolved,
-                        &out_path,
-                        &SheetOptions {
-                            count,
-                            times: Some(times),
-                            columns: cols,
-                            base_dir,
-                        },
-                    )?;
-                    serde_json::to_string(&res)?
-                } else if let Some(frames) = args.get("frames").and_then(Value::as_u64) {
-                    let res = backend.render_sheet(
-                        &resolved,
-                        &out_path,
-                        &SheetOptions {
-                            count: frames.clamp(1, 64) as usize,
-                            times: None,
-                            columns: cols,
-                            base_dir,
-                        },
+                let frames = args
+                    .get("frames")
+                    .and_then(Value::as_u64)
+                    .map(|n| n.clamp(1, 64) as usize);
+                let times = if let Some(at) = at_raw.filter(|s| s.contains(',')) {
+                    Some(crate::review::explicit_times(&scene, at.split(','))?)
+                } else {
+                    crate::review::select_times(&resolved, &report, review, transition, frames)?
+                };
+                if times.is_some() || frames.is_some() {
+                    let res = crate::review::render_sheet(
+                        &resolved, path, &out_path, times, frames, cols,
                     )?;
                     serde_json::to_string(&res)?
                 } else {
+                    let backend = UltrafastBackend::discover();
+                    let base_dir = parent_dir(path);
                     let at_str = at_raw.unwrap_or("0");
                     let t = eval_time(at_str, &scene)?;
                     let size = if thumb {
@@ -957,10 +970,15 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
             let warnings = ensure_renderable(path, &scene, force)?;
             let base_dir = parent_dir(path);
             let backend = UltrafastBackend::discover();
+            let shot = args
+                .get("shot")
+                .map(|_| req_str(args, "shot"))
+                .transpose()?;
             let res = backend.render_video(
                 &resolved,
                 out,
                 &RenderOptions {
+                    shot: shot.map(str::to_owned),
                     quality: args
                         .get("quality")
                         .and_then(Value::as_str)
@@ -990,8 +1008,14 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
                     base_dir,
                 },
             )?;
-            let fp = fingerprint_scene(&resolved);
-            let _ = append_history(&history_path_for_scene(path), &path.display().to_string(), &fp);
+            if shot.is_none() {
+                let fp = fingerprint_scene(&resolved);
+                let _ = append_history(
+                    &history_path_for_scene(path),
+                    &path.display().to_string(),
+                    &fp,
+                );
+            }
             let mut summary = serde_json::to_value(&res)?;
             summary["check_warnings"] = json!(warnings);
             text_result(&serde_json::to_string_pretty(&summary)?)
@@ -999,6 +1023,11 @@ fn call_tool(name: &str, args: &Value) -> Result<Value> {
         "kino_utils" => {
             let action = req_str(args, "action")?;
             match action {
+                "init" => {
+                    let template = req_str(args, "topic")?;
+                    let dir = Path::new(req_str(args, "out")?);
+                    text_result(&crate::init::create_project(template, dir, false)?)
+                }
                 "schema" => {
                     let topic = args.get("topic").and_then(Value::as_str);
                     let s = schema_topic_for_cli(topic)?;

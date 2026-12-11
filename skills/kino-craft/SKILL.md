@@ -33,9 +33,13 @@ The phase files show short CLI commands; every step has a direct MCP call (and C
 
 | Action | CLI | MCP |
 |---|---|---|
+| Editable starter | `kino init product-demo demo` | `kino_utils {"action":"init","topic":"product-demo","out":"demo"}` (new directory, also accepts `motion-graphics` or `captions`) |
 | Schema / examples | `kino schema <topic>` (`example`, `gpu`, `gpu:noise`) | `kino_utils {"action":"schema","topic":"..."}` |
 | Check (+ taste) | `kino check scene.kino.json [--taste]` | `kino_check {"scene":"...","taste":true}` |
 | Single frame / sheet | `kino frame --at @anchor` / `kino sheet --at 0,1,2` | `kino_preview {"scene":"...","at":"@anchor"}` (comma-separated for sheet) |
+| Automatic review | `kino sheet scene.kino.json --review auto -o review.png` | `kino_preview {"scene":"...","review":"auto"}` (timed diagnostics, clicks, transitions, zoom and text, up to 24 frames by default) |
+| Transition | `kino sheet scene.kino.json --transition intro:demo -o cut.png` | `kino_preview {"scene":"...","transition":"intro:demo"}` (consecutive shot IDs) |
+| Single shot | `kino render scene.kino.json --shot demo -o demo.mp4` | `kino_render {"scene":"...","shot":"demo","out":"demo.mp4"}` (includes the incoming transition and audio) |
 | Compare frames | `kino compare a b c --at @anchor --distance` | `kino_preview {"compare":[a,b,c],"at":"@anchor","distance":true}` |
 | Inspect / rhythm / visual | `kino inspect [--at T \| --rhythm \| --visual]` | `kino_inspect {"scene":"...","at\|rhythm\|visual\|diff_with":...}` |
 | Render video | `kino render scene.kino.json -o out.mp4` | `kino_render {"scene":"...","out":"..."}` |

@@ -87,31 +87,14 @@ impl UltrafastBackend {
     pub fn check_compiled(&self, scene: &ResolvedScene, base_dir: &Path) -> Result<UfCheckReport> {
         let bin = self.require_binary()?;
         let (doc, sources) = self.write_temp_doc_with_sources(scene, base_dir)?;
-        let output = Command::new(bin)
-            .arg("check")
-            .arg(&doc.path)
-            .output()
-            .context("failed to invoke uf check")?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if let Ok(mut parsed) = serde_json::from_str::<UfCheckReport>(stdout.trim()) {
-            for issue in &mut parsed.issues {
-                if let Some(uf_id) = issue.node.as_deref() {
-                    if let Some((src_id, ptr)) = sources.get(uf_id) {
-                        issue.source_node = Some(src_id.clone());
-                        issue.pointer = Some(ptr.clone());
-                    }
-                }
+        let mut parsed = check_document(bin, &doc.path)?;
+        for issue in &mut parsed.issues {
+            if let Some((src_id, ptr)) = issue.node.as_ref().and_then(|id| sources.get(id)) {
+                issue.source_node = Some(src_id.clone());
+                issue.pointer = Some(ptr.clone());
             }
-            return Ok(parsed);
         }
-        if output.status.success() {
-            return Ok(UfCheckReport {
-                ok: true,
-                issues: Vec::new(),
-            });
-        }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        Err(anyhow!("uf check failed: {stderr}{stdout}"))
+        Ok(parsed)
     }
 
     pub fn ops_index(&self) -> Result<String> {
@@ -360,6 +343,23 @@ impl Backend for UltrafastBackend {
         out: &Path,
         opts: &RenderOptions,
     ) -> Result<RenderResult> {
+        let range = opts
+            .shot
+            .as_deref()
+            .map(|id| {
+                let shot = scene
+                    .shots
+                    .iter()
+                    .find(|shot| shot.id == id)
+                    .ok_or_else(|| anyhow!("unknown shot `{id}`"))?;
+                let start = shot.start.max(0.0);
+                let end = (shot.start + shot.duration).min(scene.canvas.duration);
+                if start >= end {
+                    return Err(anyhow!("shot `{id}` has no time inside the scene"));
+                }
+                Ok((start, end))
+            })
+            .transpose()?;
         let bin = self.require_binary()?;
         let (doc, sources) = self.write_temp_doc_with_sources(scene, &opts.base_dir)?;
         if scene_has_slang_gpu(scene) {
@@ -403,13 +403,19 @@ impl Backend for UltrafastBackend {
             }
         });
 
-        let build_cmd = |workers_override: Option<&str>, keep_parts_override: bool| {
+        let build_cmd = |workers_override: Option<&str>| {
             let mut cmd = Command::new(bin);
             cmd.arg("export")
                 .arg(&doc.path)
                 .arg(out)
                 .arg("--quality")
                 .arg(&opts.quality);
+            if let Some((start, end)) = range {
+                cmd.arg("--from")
+                    .arg(start.to_string())
+                    .arg("--to")
+                    .arg(end.to_string());
+            }
             if let Some(size) = &opts.size {
                 cmd.arg("--size").arg(size);
             }
@@ -431,7 +437,7 @@ impl Backend for UltrafastBackend {
             if let Some(workers) = workers_override {
                 cmd.arg("--workers").arg(workers);
             }
-            if opts.keep_parts || keep_parts_override {
+            if opts.keep_parts {
                 cmd.arg("--keep-parts");
             }
             if opts.alpha {
@@ -440,43 +446,18 @@ impl Backend for UltrafastBackend {
             cmd
         };
 
-        let mut output = build_cmd(opts.workers.as_deref(), false)
+        let mut output = build_cmd(opts.workers.as_deref())
             .output()
             .context("failed to invoke uf export")?;
         let mut recovered_note = String::new();
 
         if !output.status.success() && is_teardown_abort(&output.status) {
-            if opts.workers.is_some() {
-                output = build_cmd(Some("1"), false)
-                    .output()
-                    .context("failed to invoke uf export fallback")?;
-                if output.status.success() {
-                    recovered_note = " (recovered from multi-worker abort via 1-worker resume)".to_string();
-                }
-            } else {
-                let intact = out.is_file()
-                    && std::fs::metadata(out)
-                        .map(|m| m.len() > 1024)
-                        .unwrap_or(false);
-                if intact {
-                    recovered_note = " (recovered valid output after uf teardown abort)".to_string();
-                    let elapsed_ms = started.elapsed().as_millis() as u64;
-                    return Ok(RenderResult {
-                        output: out.display().to_string(),
-                        backend: "ultrafast".to_string(),
-                        elapsed_ms,
-                        detail: format!(
-                            "{}{recovered_note}",
-                            String::from_utf8_lossy(&output.stdout).trim()
-                        ),
-                    });
-                }
-                output = build_cmd(Some("1"), false)
-                    .output()
-                    .context("failed to invoke uf export retry")?;
-                if output.status.success() {
-                    recovered_note = " (recovered from teardown abort via retry)".to_string();
-                }
+            // The destination may still contain an earlier export. Only trust a successful retry.
+            output = build_cmd(Some("1"))
+                .output()
+                .context("failed to invoke uf export retry")?;
+            if output.status.success() {
+                recovered_note = " (recovered from teardown abort via retry)".to_string();
             }
         }
 
@@ -1145,20 +1126,43 @@ fn extract_slang_stderr_error(
     ))
 }
 
+fn check_document(bin: &Path, doc_path: &Path) -> Result<UfCheckReport> {
+    let run = || {
+        Command::new(bin)
+            .arg("check")
+            .arg(doc_path)
+            .output()
+            .context("failed to invoke uf check")
+    };
+    let mut output = run()?;
+    if is_teardown_abort(&output.status) {
+        output = run()?;
+    }
+    let report = serde_json::from_slice::<UfCheckReport>(&output.stdout);
+    if let Ok(report) = report {
+        if (output.status.success() && report.ok)
+            || report
+                .issues
+                .iter()
+                .any(|i| i.severity.eq_ignore_ascii_case("error"))
+        {
+            return Ok(report);
+        }
+    }
+    Err(anyhow!(
+        "uf check failed ({}): {}{}",
+        format_exit_status(&output.status),
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    ))
+}
+
 fn check_doc_slang_errors(
     bin: &Path,
     doc_path: &Path,
     sources: &BTreeMap<String, (String, String)>,
 ) -> Result<()> {
-    let output = Command::new(bin)
-        .arg("check")
-        .arg(doc_path)
-        .output()
-        .context("failed to invoke uf check before render")?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let Ok(parsed) = serde_json::from_str::<UfCheckReport>(stdout.trim()) else {
-        return Ok(());
-    };
+    let parsed = check_document(bin, doc_path)?;
     let slang_errors: Vec<String> = parsed
         .issues
         .into_iter()

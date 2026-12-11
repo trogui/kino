@@ -1,6 +1,8 @@
 mod capture;
 mod compare;
+mod init;
 mod mcp;
+mod review;
 mod visual;
 
 use anyhow::{anyhow, Context, Result};
@@ -20,7 +22,7 @@ use kino_core::{
     fingerprint_scene, format_scene_raw, generate_spark_with_options, history_spark_stats,
     inspect_scene, load_history, load_scene_from_path, resolve_scene, scene_schema_topic,
     strip_text_nodes, Backend, CheckReport, Diagnostic, FrameOptions, MarkerTable, RenderOptions,
-    Scene, Severity, SheetOptions, SparkOptions, TimeSpec,
+    Scene, Severity, SparkOptions, TimeSpec,
 };
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -34,6 +36,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    #[command(about = "Create an editable example in a new directory")]
+    Init {
+        #[arg(value_parser = ["product-demo", "motion-graphics", "captions"])]
+        template: String,
+        /// New directory (defaults to the template name)
+        directory: Option<PathBuf>,
+        /// Also capture if needed, check the scene, create a review sheet and export video.mp4
+        #[arg(long)]
+        render: bool,
+    },
     #[command(about = "Show render backend and GPU status")]
     Info {
         #[arg(long)]
@@ -244,8 +256,15 @@ enum Commands {
         scene: PathBuf,
         #[arg(short, long)]
         out: PathBuf,
-        #[arg(long, default_value_t = 9, value_parser = clap::value_parser!(u16).range(1..=64))]
-        frames: u16,
+        /// Frame count (default 9) or automatic review limit (default 24)
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..=64))]
+        frames: Option<u16>,
+        /// Select clicks, transitions, peak zoom, text and diagnostic times
+        #[arg(long, value_parser = ["auto"], conflicts_with_all = ["times", "transition"])]
+        review: Option<String>,
+        /// Preview a transition between consecutive shots, e.g. intro:demo
+        #[arg(long, conflicts_with = "times")]
+        transition: Option<String>,
         #[arg(long, visible_alias = "at", conflicts_with = "frames", value_delimiter = ',', allow_hyphen_values = true)]
         times: Vec<String>,
         #[arg(long, visible_alias = "cols", value_parser = clap::value_parser!(u16).range(1..=16))]
@@ -256,6 +275,9 @@ enum Commands {
     #[command(about = "Export final MP4/MOV/WebM video and mixed audio")]
     Render {
         scene: PathBuf,
+        /// Export only this shot ID, including its incoming transition
+        #[arg(long)]
+        shot: Option<String>,
         #[arg(short, long)]
         out: PathBuf,
         #[arg(long, default_value = "standard")]
@@ -386,56 +408,68 @@ pub(crate) fn run_full_check(
             report.warnings += 1;
         }
     }
-    if let Ok(uf) = backend.check_compiled(&resolved, &parent_dir(path)) {
-        let has_missing_asset = report
-            .diagnostics
-            .iter()
-            .any(|d| d.code == "missing_asset");
-        let has_empty_window = report
-            .diagnostics
-            .iter()
-            .any(|d| d.code == "empty_time_window");
-        for issue in uf.issues {
-            if has_missing_asset
-                && (issue.message.contains("No such file or directory")
-                    || issue.message.contains("no font in "))
-            {
-                continue;
-            }
-            if has_empty_window && issue.message.contains("its window closes") {
-                continue;
-            }
-            let sev = match issue.severity.to_ascii_lowercase().as_str() {
-                "warning" | "warn" => Severity::Warning,
-                "info" => Severity::Info,
-                _ => Severity::Error,
-            };
+    let uf = match backend.check_compiled(&resolved, &parent_dir(path)) {
+        Ok(uf) => uf,
+        Err(err) => {
+            report.errors += 1;
+            report.ok = false;
             report.diagnostics.push(Diagnostic {
-                severity: sev,
-                code: "ultrafast_check".to_string(),
-                message: issue.message,
-                json_pointer: issue.pointer.unwrap_or_else(|| "/nodes".to_string()),
-                node_id: issue.source_node.or(issue.node),
+                severity: Severity::Error,
+                code: "ultrafast_check_failed".into(),
+                message: format!("{err:#}"),
+                json_pointer: String::new(),
+                node_id: None,
                 time: None,
-                fix_hint: Some("Fix the compiled ultrafast/shader error reported above.".to_string()),
+                fix_hint: Some("Run `kino doctor` to check the backend installation.".into()),
             });
+            return report;
         }
-        report.errors = report
-            .diagnostics
-            .iter()
-            .filter(|d| d.severity == Severity::Error)
-            .count();
-        report.warnings = report
-            .diagnostics
-            .iter()
-            .filter(|d| d.severity == Severity::Warning)
-            .count();
-        report.ok = report.errors == 0;
+    };
+    let has_missing_asset = report.diagnostics.iter().any(|d| d.code == "missing_asset");
+    let has_empty_window = report
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "empty_time_window");
+    for issue in uf.issues {
+        if has_missing_asset
+            && (issue.message.contains("No such file or directory")
+                || issue.message.contains("no font in "))
+        {
+            continue;
+        }
+        if has_empty_window && issue.message.contains("its window closes") {
+            continue;
+        }
+        let sev = match issue.severity.to_ascii_lowercase().as_str() {
+            "warning" | "warn" => Severity::Warning,
+            "info" => Severity::Info,
+            _ => Severity::Error,
+        };
+        report.diagnostics.push(Diagnostic {
+            severity: sev,
+            code: "ultrafast_check".to_string(),
+            message: issue.message,
+            json_pointer: issue.pointer.unwrap_or_else(|| "/nodes".to_string()),
+            node_id: issue.source_node.or(issue.node),
+            time: None,
+            fix_hint: Some("Fix the compiled ultrafast/shader error reported above.".to_string()),
+        });
     }
+    report.errors = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .count();
+    report.warnings = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Warning)
+        .count();
+    report.ok = report.errors == 0;
     report
 }
 
-pub(crate) fn ensure_previewable(path: &Path, scene: &Scene) -> Result<()> {
+pub(crate) fn ensure_previewable(path: &Path, scene: &Scene) -> Result<CheckReport> {
     let report = check_scene_for_path(scene, false, None, Some(path));
     let missing: Vec<String> = report
         .diagnostics
@@ -447,7 +481,7 @@ pub(crate) fn ensure_previewable(path: &Path, scene: &Scene) -> Result<()> {
         })
         .collect();
     if missing.is_empty() {
-        return Ok(());
+        return Ok(report);
     }
     Err(anyhow!(
         "not previewed: {} missing file(s). Fix them before previewing.\n{}",
@@ -733,9 +767,20 @@ pub(crate) fn collect_doctor_data(install: bool) -> DoctorData {
 }
 
 fn main() -> Result<()> {
-    let cli = Cli::parse();
+    run(Cli::parse().command)
+}
 
-    match cli.command {
+// Keep clap's parser and the command handlers in separate stack frames in debug builds.
+fn run(command: Commands) -> Result<()> {
+    match command {
+        Commands::Init {
+            template,
+            directory,
+            render,
+        } => {
+            let dir = directory.as_deref().unwrap_or_else(|| Path::new(&template));
+            println!("{}", init::create_project(&template, dir, render)?);
+        }
         Commands::Info { json } => {
             let uf = UltrafastBackend::discover();
             let info = uf.info();
@@ -1514,40 +1559,50 @@ fn main() -> Result<()> {
             scene: path,
             out,
             frames,
+            review,
+            transition,
             times,
             columns,
             json,
         } => {
             let scene = load_scene(&path)?;
-            ensure_previewable(&path, &scene)?;
+            let report = ensure_previewable(&path, &scene)?;
             let resolved = resolve_scene(&scene).map_err(|e| anyhow!("{e}"))?;
-            let mut parsed = Vec::new();
-            for part in times.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
-                parsed.push(eval_cli_time(part, &scene)?);
-            }
-            let parsed_times = if parsed.is_empty() { None } else { Some(parsed) };
-            let backend = UltrafastBackend::discover();
-            let res = backend.render_sheet(
+            let frames = frames.map(usize::from);
+            let parsed_times = if times.is_empty() {
+                review::select_times(
+                    &resolved,
+                    &report,
+                    review.as_deref(),
+                    transition.as_deref(),
+                    frames,
+                )?
+            } else {
+                Some(review::explicit_times(
+                    &scene,
+                    times.iter().map(String::as_str),
+                )?)
+            };
+            let res = review::render_sheet(
                 &resolved,
+                &path,
                 &out,
-                &SheetOptions {
-                    count: frames as usize,
-                    times: parsed_times,
-                    columns: columns.map(usize::from),
-                    base_dir: parent_dir(&path),
-                },
+                parsed_times,
+                frames,
+                columns.map(usize::from),
             )?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&res)?);
             } else {
                 println!(
                     "sheet -> {} ({} ms, backend={})",
-                    res.output, res.elapsed_ms, res.backend
+                    res.render.output, res.render.elapsed_ms, res.render.backend
                 );
             }
         }
         Commands::Render {
             scene: path,
+            shot,
             out,
             quality,
             size,
@@ -1571,10 +1626,12 @@ fn main() -> Result<()> {
                 eprintln!("note: `kino check` has {warnings} warning(s) on this scene");
             }
             let backend = UltrafastBackend::discover();
+            let record_history = !no_history && shot.is_none();
             let res = backend.render_video(
                 &resolved,
                 &out,
                 &RenderOptions {
+                    shot,
                     quality,
                     size,
                     fps,
@@ -1588,7 +1645,7 @@ fn main() -> Result<()> {
                     base_dir: parent_dir(&path),
                 },
             )?;
-            if !no_history {
+            if record_history {
                 let hpath = history.unwrap_or_else(default_history_path);
                 let fp = fingerprint_scene(&resolved);
                 if let Err(err) = append_history(&hpath, &path.display().to_string(), &fp) {
