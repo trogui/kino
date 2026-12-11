@@ -7,6 +7,7 @@ use std::process::Command;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CaptureSpec {
     pub url: String,
     #[serde(default)]
@@ -36,6 +37,7 @@ pub struct CaptureSpec {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CaptureDrag {
     #[serde(default)]
     pub from: Option<[f64; 2]>,
@@ -54,6 +56,7 @@ pub struct CaptureDrag {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CaptureType {
     #[serde(default)]
     pub selector: Option<String>,
@@ -65,6 +68,7 @@ pub struct CaptureType {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CaptureScroll {
     #[serde(default)]
     pub selector: Option<String>,
@@ -111,6 +115,7 @@ fn default_tail_ms() -> u64 {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CaptureShot {
     pub name: String,
     #[serde(default)]
@@ -144,6 +149,7 @@ pub struct CaptureShot {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CaptureClip {
     pub name: String,
     #[serde(default)]
@@ -169,7 +175,7 @@ pub struct CaptureClip {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(tag = "action", rename_all = "snake_case")]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CaptureStep {
     Wait {
         ms: u64,
@@ -403,6 +409,43 @@ fn resolve_capture_url(raw: &str, base_dir: &Path) -> String {
     format!("{}{suffix}", path_to_file_url(&resolved))
 }
 
+fn validate_clips(spec: &CaptureSpec) -> Result<()> {
+    let empty = |s: &Option<String>| s.as_deref().is_none_or(|v| v.trim().is_empty());
+    for (i, clip) in spec.clips.iter().enumerate() {
+        if !matches!(clip.mode.as_str(), "step" | "realtime") || clip.fps == 0 {
+            return Err(anyhow!(
+                "/clips/{i}: expected step or realtime mode and positive fps"
+            ));
+        }
+        for (j, step) in clip.steps.iter().enumerate() {
+            let problem = match step {
+                CaptureStep::Click {
+                    selector,
+                    pos: None,
+                    ..
+                } if empty(selector) => "click requires selector or pos",
+                CaptureStep::Move {
+                    selector, to: None, ..
+                } if empty(selector) => "move requires selector or to",
+                CaptureStep::Drag {
+                    from,
+                    to,
+                    from_selector,
+                    to_selector,
+                    ..
+                } if (from.is_none() && empty(from_selector))
+                    || (to.is_none() && empty(to_selector)) =>
+                {
+                    "drag requires both endpoints as coordinates or selectors"
+                }
+                _ => continue,
+            };
+            return Err(anyhow!("/clips/{i}/steps/{j}: {problem}"));
+        }
+    }
+    Ok(())
+}
+
 pub fn run_capture(spec_path: &Path, out_override: Option<&Path>) -> Result<CaptureReport> {
     let started = Instant::now();
     let raw = std::fs::read_to_string(spec_path)
@@ -410,6 +453,7 @@ pub fn run_capture(spec_path: &Path, out_override: Option<&Path>) -> Result<Capt
     let mut spec: CaptureSpec = serde_json::from_str(&raw)
         .with_context(|| format!("failed to parse capture spec {}", spec_path.display()))?;
 
+    validate_clips(&spec)?;
     let ffmpeg_bin = find_ffmpeg_binary();
     if !spec.clips.is_empty() && ffmpeg_bin.is_none() {
         return Err(anyhow!(
@@ -1002,7 +1046,8 @@ for (const clip of (spec.clips || [])) {
       }
       const dtMs = 1000 / fps;
       let frameIdx = 0;
-      let virtualT = 0;
+      // Events affect the next encoded frame, including after an extra snapshot.
+      const nextTime = () => r3(frameIdx / fps);
 
       const snapFrame = async () => {
         const fp = path.join(tmpDir, `f_${String(frameIdx).padStart(6, '0')}.png`);
@@ -1018,7 +1063,6 @@ for (const clip of (spec.clips || [])) {
           } else {
             await cPage.waitForTimeout(Math.max(1, Math.round(dtMs)));
           }
-          virtualT += dtMs / 1000;
           await snapFrame();
         }
       };
@@ -1026,7 +1070,7 @@ for (const clip of (spec.clips || [])) {
       const stepMoveTo = async (target, durMs) => {
         const from = [cursor[0], cursor[1]];
         const n = Math.max(1, Math.round((durMs || 360) / dtMs));
-        waypoints.push({ t: r3(virtualT), pos: [r2(from[0]), r2(from[1])], ease: 'in_out_cubic' });
+        waypoints.push({ t: r3((frameIdx - 1) / fps), pos: [r2(from[0]), r2(from[1])], ease: 'in_out_cubic' });
         for (let i = 1; i <= n; i++) {
           const u = easeInOut(i / n);
           const x = from[0] + (target[0] - from[0]) * u;
@@ -1036,10 +1080,9 @@ for (const clip of (spec.clips || [])) {
           if (clipClock && cPage.clock) {
             await cPage.clock.fastForward(dtMs);
           }
-          virtualT += dtMs / 1000;
           await snapFrame();
         }
-        waypoints.push({ t: r3(virtualT), pos: [r2(cursor[0]), r2(cursor[1])], ease: 'hold' });
+        waypoints.push({ t: r3((frameIdx - 1) / fps), pos: [r2(cursor[0]), r2(cursor[1])], ease: 'hold' });
       };
 
       await cPage.mouse.move(cursor[0], cursor[1]);
@@ -1076,7 +1119,7 @@ for (const clip of (spec.clips || [])) {
             const target = step.pos || (step.selector ? await cSelCenter(step.selector) : null);
             if (target) {
               await stepMoveTo(target, step.move_ms ?? 340);
-              const clickT = r3(virtualT);
+              const clickT = nextTime();
               await cPage.mouse.down();
               await stepTime(step.hold_ms ?? 60);
               await cPage.mouse.up();
@@ -1097,7 +1140,7 @@ for (const clip of (spec.clips || [])) {
                 const target = await cSelCenter(step.selector);
                 if (target) {
                   await stepMoveTo(target, 280);
-                  const clickT = r3(virtualT);
+                  const clickT = nextTime();
                   await cPage.click(step.selector);
                   clicks.push({ t: clickT, pos: [cursor[0], cursor[1]], target: step.selector });
                 }
@@ -1106,14 +1149,14 @@ for (const clip of (spec.clips || [])) {
             }
             const delay = Math.max(16, step.delay_ms ?? 45);
             for (const ch of step.text) {
-              keys.push({ t: r3(virtualT), key: ch });
+              keys.push({ t: nextTime(), key: ch });
               await cPage.keyboard.type(ch, { delay: 0 });
               await stepTime(delay);
             }
             break;
           }
           case 'press': {
-            keys.push({ t: r3(virtualT), key: step.key });
+            keys.push({ t: nextTime(), key: step.key });
             await cPage.keyboard.press(step.key);
             await stepTime(50);
             break;
@@ -1137,7 +1180,6 @@ for (const clip of (spec.clips || [])) {
               if (clipClock && cPage.clock) {
                 await cPage.clock.fastForward(dtMs);
               }
-              virtualT += dtMs / 1000;
               await snapFrame();
             }
             break;
@@ -1147,11 +1189,11 @@ for (const clip of (spec.clips || [])) {
             const to = step.to || (step.to_selector ? await cSelCenter(step.to_selector) : null);
             if (from && to) {
               await stepMoveTo(from, 280);
-              const fromT = r3(virtualT);
+              const fromT = nextTime();
               await cPage.mouse.down();
               const dur = step.duration_ms ?? Math.max(240, (step.steps || 30) * 16);
               await stepMoveTo(to, dur);
-              const toT = r3(virtualT);
+              const toT = nextTime();
               await cPage.mouse.up();
               drags.push({ from_t: fromT, to_t: toT, from: [r2(from[0]), r2(from[1])], to: [r2(to[0]), r2(to[1])] });
               await snapFrame();
@@ -1176,7 +1218,7 @@ for (const clip of (spec.clips || [])) {
       const targetW = Math.round(spec.viewport[0] * dpr);
       const targetH = Math.round(spec.viewport[1] * dpr);
       encodeClipSeq(ffmpeg_bin, tmpDir, fps, outMp4, targetW, targetH);
-      const duration = r3(Math.max(virtualT, frameIdx / fps));
+      const duration = nextTime();
       clips.push(outMp4);
       eventsClips[clip.name] = {
         video: `${clip.name}.mp4`,
@@ -1431,6 +1473,26 @@ process.stdout.write(JSON.stringify({
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_typos_and_missing_click_targets_before_capture() {
+        let spec = |step: serde_json::Value| {
+            serde_json::from_value::<CaptureSpec>(serde_json::json!({
+                "url":"app.html", "clips":[{"name":"demo", "steps":[step]}]
+            }))
+        };
+        let typo = spec(serde_json::json!({"action":"click","selecter":"#go"}));
+        assert!(typo.unwrap_err().to_string().contains("selecter"));
+        let missing = spec(serde_json::json!({"action":"click"})).unwrap();
+        assert!(
+            validate_clips(&missing)
+                .unwrap_err()
+                .to_string()
+                .contains("/clips/0/steps/0")
+        );
+        let valid = spec(serde_json::json!({"action":"click","pos":[0,0]})).unwrap();
+        validate_clips(&valid).unwrap();
+    }
 
     #[test]
     fn strips_windows_verbatim_prefixes() {

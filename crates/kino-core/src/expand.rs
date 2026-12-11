@@ -121,8 +121,9 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
         auto_counter: 0,
         used_ids: HashSet::new(),
         requires_gpu: false,
+        click_times: Vec::new(),
         extra_audio: Vec::new(),
-        audio_time_base: 0.0,
+        stage_start: 0.0,
         scene_seed,
         sfx_counts: std::mem::take(&mut sfx_counts),
     };
@@ -243,8 +244,9 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
                 auto_counter: ctx.auto_counter,
                 used_ids: std::mem::take(&mut ctx.used_ids),
                 requires_gpu: ctx.requires_gpu,
+                click_times: Vec::new(),
                 extra_audio: Vec::new(),
-                audio_time_base: shot_start,
+                stage_start: shot_start,
                 scene_seed,
                 sfx_counts: std::mem::take(&mut ctx.sfx_counts),
             };
@@ -275,6 +277,7 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
             ctx.used_ids = shot_ctx.used_ids;
             ctx.requires_gpu = shot_ctx.requires_gpu;
             ctx.sfx_counts = shot_ctx.sfx_counts;
+            ctx.click_times.extend(shot_ctx.click_times);
             audio.extend(shot_ctx.extra_audio);
 
             let shot_id = ctx.next_id(shot.id.as_deref(), "shot");
@@ -296,7 +299,7 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
 
     ctx.stage_nodes = &scene.hud;
     ctx.camera_zoom = None;
-    ctx.audio_time_base = 0.0;
+    ctx.stage_start = 0.0;
     let mut hud = Vec::new();
     for (idx, node) in scene.hud.iter().enumerate() {
         let ptr = format!("/hud/{idx}");
@@ -328,6 +331,7 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
         nodes,
         hud,
         requires_gpu: ctx.requires_gpu,
+        click_times: ctx.click_times,
         caption_sources: scene.caption_sources.clone(),
     })
 }
@@ -1539,8 +1543,9 @@ struct ExpandCtx<'a> {
     auto_counter: usize,
     used_ids: HashSet<String>,
     requires_gpu: bool,
+    click_times: Vec<f64>,
     extra_audio: Vec<ResolvedAudioTrack>,
-    audio_time_base: f64,
+    stage_start: f64,
     scene_seed: u64,
     sfx_counts: HashMap<String, u64>,
 }
@@ -2229,6 +2234,9 @@ impl<'a> ExpandCtx<'a> {
                 }
 
                 for (ci, &(ct, _, _, _, ref sfx_opt)) in click_times.iter().enumerate() {
+                    if ct >= time_in && ct < time_out && !node.hidden {
+                        self.click_times.push(self.stage_start + ct);
+                    }
                     if let Some(sfx_spec) = sfx_opt {
                         let (src_label, params) = resolve_sfx_spec(
                             sfx_spec,
@@ -2242,7 +2250,7 @@ impl<'a> ExpandCtx<'a> {
                             src: src_label,
                             sfx_params: Some(params),
                             bus: Some("sfx".to_string()),
-                            time_in: (self.audio_time_base + ct - 0.015).max(0.0),
+                            time_in: (self.stage_start + ct - 0.015).max(0.0),
                             duration: None,
                             trim_in: 0.0,
                             volume: ResolvedAnim::Static(0.72),
@@ -2272,7 +2280,7 @@ impl<'a> ExpandCtx<'a> {
                             src: src_label,
                             sfx_params: Some(params),
                             bus: Some("sfx".to_string()),
-                            time_in: (self.audio_time_base
+                            time_in: (self.stage_start
                                 + time_in
                                 + (ek.t - event_trim_in) / event_speed
                                 - 0.01)

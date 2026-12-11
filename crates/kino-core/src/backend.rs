@@ -37,6 +37,7 @@ pub struct SheetOptions {
 
 #[derive(Debug, Clone)]
 pub struct RenderOptions {
+    pub shot: Option<String>,
     pub quality: String,
     pub size: Option<String>,
     pub fps: Option<f64>,

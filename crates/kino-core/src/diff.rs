@@ -73,6 +73,8 @@ pub fn diff_scenes(old: &ResolvedScene, new: &ResolvedScene) -> DiffReport {
     }
     flatten_nodes(&new.hud, &mut new_map);
 
+    let old_layers = layer_positions(old, &new_map);
+    let new_layers = layer_positions(new, &old_map);
     let mut added = Vec::new();
     let mut removed = Vec::new();
     let mut modified = Vec::new();
@@ -93,6 +95,14 @@ pub fn diff_scenes(old: &ResolvedScene, new: &ResolvedScene) -> DiffReport {
             continue;
         };
         let mut changes = Vec::new();
+
+        let (old_parent, old_index) = &old_layers[id.as_str()];
+        let (new_parent, new_index) = &new_layers[id.as_str()];
+        if old_parent != new_parent {
+            changes.push(format!("parent {old_parent} -> {new_parent}"));
+        } else if old_index != new_index {
+            changes.push(format!("layer order {old_index} -> {new_index}"));
+        }
 
         let din = new_node.time_in - old_node.time_in;
         let dout = new_node.time_out - old_node.time_out;
@@ -164,6 +174,42 @@ pub fn diff_scenes(old: &ResolvedScene, new: &ResolvedScene) -> DiffReport {
         modified,
         timing_cascades,
     }
+}
+
+// Only count shared siblings so adding a layer does not mark every layer above it as moved.
+fn layer_positions<'a>(
+    scene: &'a ResolvedScene,
+    other: &BTreeMap<String, &ResolvedNode>,
+) -> BTreeMap<&'a str, (String, usize)> {
+    fn visit<'a>(
+        nodes: &'a [ResolvedNode],
+        parent: &str,
+        other: &BTreeMap<String, &ResolvedNode>,
+        positions: &mut BTreeMap<&'a str, (String, usize)>,
+    ) {
+        let mut index = 0;
+        for node in nodes {
+            if other.contains_key(&node.id) {
+                positions.insert(&node.id, (parent.to_owned(), index));
+                index += 1;
+            }
+            if let ResolvedContent::Group { children, .. } = &node.content {
+                visit(children, &format!("group {}", node.id), other, positions);
+            }
+        }
+    }
+    let mut positions = BTreeMap::new();
+    visit(&scene.nodes, "scene", other, &mut positions);
+    visit(&scene.hud, "hud", other, &mut positions);
+    for shot in &scene.shots {
+        visit(
+            &shot.nodes,
+            &format!("shot {}", shot.id),
+            other,
+            &mut positions,
+        );
+    }
+    positions
 }
 
 fn flatten_nodes<'a>(nodes: &'a [ResolvedNode], map: &mut BTreeMap<String, &'a ResolvedNode>) {
@@ -488,6 +534,31 @@ mod tests {
               ]
             }}"##
         )
+    }
+
+    #[test]
+    fn distinguishes_reordering_from_insertion() {
+        let old = scene(
+            r#"{
+            "canvas":{"width":320,"height":180,"duration":2},
+            "shots":[{"id":"intro","nodes":[{"type":"group","children":[
+                {"id":"a","type":"rect"},{"id":"b","type":"rect"}
+            ]}]}]
+        }"#,
+        );
+        let mut new = old.clone();
+        let ResolvedContent::Group { children, .. } = &mut new.shots[0].nodes[0].content else {
+            unreachable!()
+        };
+        children.reverse();
+        assert!(diff_scenes(&old, &new).modified.iter().any(|m| m.id == "b"));
+        let ResolvedContent::Group { children, .. } = &mut new.shots[0].nodes[0].content else {
+            unreachable!()
+        };
+        children.remove(0);
+        let diff = diff_scenes(&old, &new);
+        assert_eq!(diff.removed, ["b"]);
+        assert!(diff.modified.is_empty());
     }
 
     #[test]

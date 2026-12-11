@@ -222,9 +222,30 @@ pub struct EventClick {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(from = "DragTiming")]
 pub struct EventDrag {
     pub from: f64,
     pub to: f64,
+}
+
+// Capture stores coordinates in from/to. Inline event data uses those keys for times.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum DragTiming {
+    Captured { from_t: f64, to_t: f64 },
+    Inline { from: f64, to: f64 },
+}
+
+impl From<DragTiming> for EventDrag {
+    fn from(value: DragTiming) -> Self {
+        match value {
+            DragTiming::Captured { from_t, to_t } => Self {
+                from: from_t,
+                to: to_t,
+            },
+            DragTiming::Inline { from, to } => Self { from, to },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -2362,6 +2383,9 @@ pub struct ResolvedScene {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hud: Vec<ResolvedNode>,
     pub requires_gpu: bool,
+    /// Visible pointer clicks in seconds on the composition timeline.
+    #[serde(skip)]
+    pub click_times: Vec<f64>,
     #[serde(skip)]
     pub caption_sources: BTreeMap<String, String>,
 }

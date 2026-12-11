@@ -105,6 +105,18 @@ kino render examples/showcase/01_blue_note_vinyl.kino.json -o vinyl.mp4
 
 </details>
 
+## Render your first video
+
+From a source checkout, create an editable project and export its video in one command.
+
+```sh
+cargo run -- init motion-graphics --render
+```
+
+With the CLI installed, use `kino init motion-graphics --render`. Open `motion-graphics/video.mp4` or inspect the frames in `motion-graphics/review.png`.
+
+Choose `motion-graphics` for an animated chart, `captions` for silent karaoke text, or `product-demo` for a local browser recording. The last option requires Node.js, Playwright, Chromium and FFmpeg. Omit `--render` to create only the editable files. An optional second argument names a new directory. Kino refuses existing directories.
+
 ## Get started with an AI agent
 
 Paste this into **Claude Code**, **Codex**, **Cursor**, or **T3 Code** (after adding the MCP server below):
@@ -114,7 +126,7 @@ Use the kino MCP server (`npx -y @trogui/kino mcp`) and read `skill://kino-craft
 Capture a live 60 fps product demo of [your URL or local .html file] with `kino capture`,
 then build a 3-shot launch video: opening hook, live captured app inside a window frame
 with synced cursor + click zoom, and closing metric cards laid out with Flexbox.
-Run `kino check`, inspect a 9-frame contact sheet, fix any warnings, and export the final 1080p60 MP4.
+Run `kino check`, inspect a contact sheet with `kino_preview` and `"review":"auto"`, fix any warnings, and export the final 1080p60 MP4.
 ```
 
 ## What it can make
@@ -195,6 +207,32 @@ kino check examples/showcase/10_tp4_browser_capture/scene.kino.json
 kino sheet examples/showcase/10_tp4_browser_capture/scene.kino.json --frames 9 -o tp4_sheet.png
 kino render examples/showcase/10_tp4_browser_capture/scene.kino.json -o tp4_demo.mp4
 ```
+
+### Review a change to a product demo
+
+Run these commands from a `product-demo` project after capture.
+
+```sh
+kino sheet scene.kino.json --review auto -o review.png --json
+kino sheet scene.kino.json --transition hook:live_app -o transition.png
+kino render scene.kino.json --shot live_app -o app.mp4
+```
+
+Automatic review prioritizes timed diagnostics. It samples before, at and after pointer clicks, transition midpoints, peak zoom keys and text entrances and exits. It uses evenly spaced samples when events are sparse. Use `--frames` to change the limit from 24 to any value from 1 to 64. The JSON result includes the selected times in seconds.
+
+A transition sheet shows both sides of a boundary between consecutive shots. It defaults to nine frames. A shot export uses the full composition timeline, including the incoming transition, camera, overlays and audio. It ends at the end of that shot. A partial export adds no entry to the video history.
+
+MCP clients can use the same features with the existing tools.
+
+| Tool | Arguments |
+| --- | --- |
+| `kino_utils` | `{"action":"init","topic":"product-demo","out":"demo"}` |
+| `kino_utils` | `{"action":"capture","spec":"demo/capture.json"}` |
+| `kino_preview` | `{"scene":"demo/scene.kino.json","review":"auto"}` |
+| `kino_preview` | `{"scene":"demo/scene.kino.json","transition":"hook:live_app"}` |
+| `kino_render` | `{"scene":"demo/scene.kino.json","shot":"live_app","out":"app.mp4"}` |
+
+Capture rejects unknown fields. Each click requires a selector or a position. Step mode timestamps events against the encoded frames. Repeat existing captures to update their event times.
 
 ### Download a binary (no Node/npm required)
 
