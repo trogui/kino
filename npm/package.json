@@ -1,6 +1,6 @@
 {
   "name": "@trogui/kino",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "mcpName": "io.github.trogui/kino",
   "description": "Open-source live 60 fps product demo and motion graphics engine (CLI + MCP server) for AI agents",
   "license": "Apache-2.0 OR MIT",

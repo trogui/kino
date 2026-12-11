@@ -22,7 +22,7 @@ brand-kit/
   - **Kinetic law (Rule 1-3-1):** 1 signature easing/motion feel and at most 2 allowed shot transition verbs (e.g. `cut` + `push`).
   - **Typography:** exact font IDs or `.ttf`/`.otf` paths for display, body, and mono, weight pairing, and minimum readable sizes.
   - **Color roles (70/25/5):** locked `ground`, `surface`, `ink`, `muted`, `accent` hexes and figure-ground polarity.
-  - **Copy & audio rules:** tone, max words per beat, loudness (`-14 LUFS`, `-1 dBTP`), and music BPM or approved bed tracks.
+  - **Copy & audio rules:** tone, max words per beat, loudness (`-14 LUFS`, `-1 dBTP` for mixes with music or voice; silent or no `mix.loudness` for pieces with no real audio), and music BPM or approved bed tracks.
 - **`base.kino.json` (starter skeleton, NOT a full scene):**
   - Freeze only `canvas` defaults, `vars` (palette, fonts, safe margins), `mix` (bus gains, loudness, ducking), optional `hud` (corner watermark or persistent lower-third), and 2–4 reusable `defs` (e.g. `pill`, `browser_card`, `stat_callout`, `end_card`).
   - Never clone a 300-line previous episode and patch it ad-hoc — dead markers, stale keyframes, and spacing drift accumulate immediately.

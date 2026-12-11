@@ -26,9 +26,5 @@
     { "id": "note", "type": "group", "in": "@note", "box": { "x": 120, "y": 920 }, "layout": { "padding": [16, 32], "align": "center", "justify": "center" }, "fill": "{{accent}}", "radius": 40, "children": [
       { "type": "text", "text": "2.7x in two years", "size": 40, "weight": 600, "color": "#ffffff" }
     ] }
-  ],
-  "audio": [
-    { "sfx": "ratchet", "in": "@bars", "pitch": -3, "gain_db": -8 },
-    { "sfx": "chain_rattle", "in": "@note", "pitch": 2, "gain_db": -6 }
   ]
 }

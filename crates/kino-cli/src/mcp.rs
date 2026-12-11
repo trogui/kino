@@ -750,7 +750,8 @@ pub fn tool_definitions() -> Value {
                         "type": "boolean"
                     },
                     "has_audio": {
-                        "type": "boolean"
+                        "type": "boolean",
+                        "description": "For spark: true only when the user asked for sound or the project has music, voice or recordings. Without it, spark gives no sound rules"
                     }
                 }
             }

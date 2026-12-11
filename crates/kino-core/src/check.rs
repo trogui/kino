@@ -163,6 +163,7 @@ pub fn check_scene_for_path(
     }
     lint_mix_buses(&resolved, &mut diagnostics);
     crate::sound_check::lint_sound_variety(scene, &mut diagnostics);
+    diagnostics.extend(crate::sound_check::sound_restraint(&resolved, "naked_sfx_spam", "sparse_loudness_pump"));
     lint_caption_backdrops(&resolved, &mut diagnostics);
 
     if let Some(cues) = &resolved.cues {
@@ -332,7 +333,12 @@ pub fn check_scene_for_path(
 
     if include_taste {
         if let Some(ref fp_ref) = fp {
-            diagnostics.extend(analyze_slop_with(&resolved, &layout, &rhythm, fp_ref).findings);
+            diagnostics.extend(
+                analyze_slop_with(&resolved, &layout, &rhythm, fp_ref)
+                    .findings
+                    .into_iter()
+                    .filter(|d| !matches!(d.code.as_str(), "S4" | "S5")),
+            );
         }
     }
 

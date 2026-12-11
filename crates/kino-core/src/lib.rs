@@ -2325,6 +2325,161 @@ mod tests {
         }
     }
 
+    fn restraint_codes(top: &str, audio: &str) -> Vec<String> {
+        let raw = format!(
+            r##"{{ "canvas": {{ "width": 1920, "height": 1080, "duration": 10 }}, {top} "nodes": [], "audio": [{audio}] }}"##
+        );
+        check_codes(&raw)
+            .into_iter()
+            .filter(|c| c == "naked_sfx_spam" || c == "sparse_loudness_pump")
+            .collect()
+    }
+
+    fn cues(name: &str, times: &[f64]) -> String {
+        times
+            .iter()
+            .map(|t| format!(r#"{{ "sfx": "{name}", "in": {t}, "pitch": {t} }}"#))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    #[test]
+    fn many_synthetic_sounds_over_silence_are_reported() {
+        let naked = ["naked_sfx_spam"];
+        let spread = [0.5, 2.0, 3.5, 5.0, 6.5, 8.0];
+        assert_eq!(restraint_codes("", &cues("wood_tap", &spread)), naked);
+        assert_eq!(restraint_codes("", &cues("wood_tap", &[1.0, 1.15, 1.3, 1.45])), naked);
+        assert_eq!(restraint_codes("", &cues("marimba", &[1.0, 4.0])), naked);
+        assert_eq!(restraint_codes("", r#"{ "sfx": "tape_hum", "in": 0, "out": 10 }"#), naked);
+        let recorded_effect = format!(r#"{}, {{ "src": "door.wav", "bus": "sfx", "in": 9 }}"#, cues("wood_tap", &spread));
+        assert_eq!(restraint_codes("", &recorded_effect), naked);
+
+        let with_music = format!(r#"{}, {{ "src": "music.wav", "bus": "music", "in": 0 }}"#, cues("wood_tap", &spread));
+        for clean in [
+            String::new(),
+            cues("wood_tap", &[1.0, 4.0, 7.0]),
+            cues("wood_tap", &[1.0, 1.2, 1.4]),
+            cues("chime", &[6.0]),
+            with_music,
+        ] {
+            assert!(restraint_codes("", &clean).is_empty(), "{clean}");
+        }
+    }
+
+    fn click_demo(mix: &str) -> String {
+        let clicks: Vec<String> = (1..=8).map(|i| format!(r#"{{ "t": {i}, "pos": [640, 360] }}"#)).collect();
+        format!(
+            r##"{{ "canvas": {{ "width": 1920, "height": 1080, "duration": 10 }}, {mix}
+            "events": {{ "add": {{ "video": "add.mp4", "viewport": [1280, 720],
+                "waypoints": [{{ "t": 0, "pos": [640, 360] }}], "clicks": [{}] }} }},
+            "nodes": [{{ "id": "cur", "type": "pointer", "events": "add", "click_sfx": "wood_tap" }}] }}"##,
+            clicks.join(", ")
+        )
+    }
+
+    #[test]
+    fn captured_clicks_are_not_reported_as_too_many_sounds() {
+        let scene = resolve_scene(&parse_scene(&click_demo("")).unwrap()).unwrap();
+        assert_eq!(scene.audio.iter().filter(|t| t.pointer_event).count(), 8);
+        let codes = check_codes(&click_demo(""));
+        assert!(!codes.iter().any(|c| c == "naked_sfx_spam" || c == "sparse_loudness_pump"), "{codes:?}");
+        assert!(check_codes(&click_demo(r#""mix": { "loudness": -14 },"#)).contains(&"sparse_loudness_pump".to_string()));
+    }
+
+    #[test]
+    fn a_high_loudness_target_on_a_few_effects_is_reported() {
+        let pump = ["sparse_loudness_pump"];
+        let two = cues("wood_tap", &[2.0, 6.0]);
+        assert_eq!(restraint_codes(r#""mix": { "loudness": -14 },"#, &two), pump);
+        assert_eq!(restraint_codes(r#""mix": { "loudness": -16, "true_peak": -1 },"#, &two), pump);
+        assert!(restraint_codes(r#""mix": { "loudness": -20 },"#, &two).is_empty());
+        assert!(restraint_codes(r#""mix": { "true_peak": -1.5 },"#, &two).is_empty());
+        assert!(restraint_codes("", &two).is_empty());
+        let with_music = format!(r#"{two}, {{ "src": "music.wav", "bus": "music", "in": 0 }}"#);
+        assert!(restraint_codes(r#""mix": { "loudness": -14 },"#, &with_music).is_empty());
+        let with_bed = format!(r#"{two}, {{ "sfx": "room_tone", "in": 0, "out": 10 }}"#);
+        assert_eq!(restraint_codes(r#""mix": { "loudness": -14 },"#, &with_bed), ["naked_sfx_spam"]);
+        let short_bed = format!(r#"{two}, {{ "sfx": "room_tone", "in": 0, "out": 2 }}"#);
+        assert_eq!(restraint_codes(r#""mix": { "loudness": -14 },"#, &short_bed), ["naked_sfx_spam", "sparse_loudness_pump"]);
+        let long_notes = cues("metal_gong", &[0.5, 2.5, 4.5, 6.5, 8.5]);
+        assert_eq!(restraint_codes(r#""mix": { "loudness": -14 },"#, &long_notes), pump);
+    }
+
+    #[test]
+    fn slop_reports_sound_restraint_once() {
+        let raw = format!(
+            r##"{{ "canvas": {{ "width": 1920, "height": 1080, "duration": 10 }}, "mix": {{ "loudness": -14 }},
+            "nodes": [{{ "id": "t", "type": "text", "text": "Launch", "size": 72, "box": {{ "x": 120, "y": 240 }} }}],
+            "audio": [{}] }}"##,
+            cues("wood_tap", &[0.5, 2.0, 3.5, 5.0, 6.5, 8.0])
+        );
+        let scene = parse_scene(&raw).unwrap();
+        let slop = analyze_slop(&resolve_scene(&scene).unwrap());
+        for code in ["S4", "S5"] {
+            assert!(slop.findings.iter().any(|d| d.code == code), "{code}: {:?}", slop.findings);
+        }
+        let taste: Vec<String> = check_scene_with_options(&scene, true, None).diagnostics.into_iter().map(|d| d.code).collect();
+        for code in ["naked_sfx_spam", "sparse_loudness_pump"] {
+            assert_eq!(taste.iter().filter(|c| *c == code).count(), 1, "{taste:?}");
+        }
+        assert!(!taste.iter().any(|c| c == "S4" || c == "S5"), "{taste:?}");
+
+        let silent = r##"{ "canvas": { "width": 1920, "height": 1080, "duration": 4 },
+            "nodes": [{ "id": "t", "type": "text", "text": "Launch", "size": 72, "box": { "x": 120, "y": 240 } }] }"##;
+        let quiet = analyze_slop(&resolve_scene(&parse_scene(silent).unwrap()).unwrap());
+        assert!(!quiet.findings.iter().any(|d| d.code.starts_with('S')), "{:?}", quiet.findings);
+    }
+
+    #[test]
+    fn the_basic_sounds_hint_allows_silence() {
+        let raw = r##"{ "canvas": { "width": 1920, "height": 1080, "duration": 4 }, "nodes": [],
+            "audio": [{ "sfx": "pop", "in": 1 }, { "sfx": "chime", "in": 2 }] }"##;
+        let report = check_scene(&parse_scene(raw).unwrap());
+        let hint = report.diagnostics.iter().find(|d| d.code == "basic_sounds").unwrap().fix_hint.clone().unwrap();
+        assert!(hint.contains("silent") && hint.contains("remove"), "{hint}");
+    }
+
+    #[test]
+    fn spark_gives_sound_rules_only_when_the_brief_has_audio() {
+        let sound_ids: Vec<String> = spark_catalog().into_iter().filter(|c| c.axis == "sound").map(|c| c.id).collect();
+        assert_eq!(sound_ids, ["S1", "S2", "S3", "S4", "S5", "S6"]);
+        let draw = |seed: u64, has_audio: bool, recent: &[&str]| {
+            generate_spark_with_options(&SparkOptions {
+                seed,
+                duration: Some(8.0),
+                has_asset: true,
+                has_audio,
+                max_cost: 6,
+                recent_ids: recent.iter().map(|s| s.to_string()).collect(),
+                ..Default::default()
+            })
+        };
+        let mut with_audio = 0;
+        for seed in 0..400 {
+            let silent = draw(seed, false, &[]);
+            assert!(silent.constraints.iter().all(|c| c.axis != "sound" && c.id != "R4"), "seed {seed}: {:?}", silent.constraints);
+            assert!(silent.slots.keys().all(|k| !k.starts_with("sound.")), "seed {seed}: {:?}", silent.slots);
+            with_audio += draw(seed, true, &[]).constraints.iter().filter(|c| c.axis == "sound").count();
+        }
+        assert!(with_audio > 0);
+
+        let all_but_sound: Vec<String> = spark_catalog().into_iter().filter(|c| c.axis != "sound").map(|c| c.id).collect();
+        let recent: Vec<&str> = all_but_sound.iter().map(String::as_str).collect();
+        for seed in 0..50 {
+            assert!(draw(seed, false, &recent).constraints.iter().all(|c| c.axis != "sound"));
+        }
+    }
+
+    #[test]
+    fn spark_sound_rules_ask_for_restraint() {
+        let rule = |id: &str| spark_catalog().into_iter().find(|c| c.id == id).unwrap().rule;
+        assert!(rule("S2").contains("never add a toy melody"));
+        assert!(rule("S6").contains("no harsh saw or square sweeps"));
+        for id in ["S1", "S2", "S6"] {
+            assert!(rule(id).contains("at most 3"), "{id}");
+        }
+    }
+
     #[test]
     fn basic_sounds_are_canonical_presets() {
         for name in crate::sfx::BASIC_SFX {
