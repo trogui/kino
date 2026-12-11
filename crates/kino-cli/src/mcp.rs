@@ -1142,17 +1142,24 @@ mod tests {
     fn sfx_action_lists_presets() {
         let res = call_tool("kino_utils", &json!({ "action": "sfx" })).unwrap();
         let text = res["content"][0]["text"].as_str().unwrap();
+        assert!(text.len() < 16384, "sfx schema grew to {} bytes", text.len());
         let val: Value = serde_json::from_str(text).unwrap();
-        let presets = val["presets"].as_array().unwrap();
-        let names: Vec<&str> = presets
+        let groups = val["by_use"].as_array().unwrap();
+        let names: Vec<&str> = groups
             .iter()
-            .filter_map(|p| p["name"].as_str())
+            .flat_map(|g| g["presets"].as_array().unwrap().iter())
+            .filter_map(Value::as_str)
             .collect();
+        assert_eq!(names.len(), kino_core::sfx_catalog_info().len());
         assert!(names.contains(&"click_soft"));
+        assert!(names.contains(&"btn_pill"));
         assert!(names.contains(&"whoosh_soft"));
+        assert!(names.contains(&"card_slide"));
         assert!(names.contains(&"wood_tap"));
         assert!(names.contains(&"ocean"));
+        assert!(val["timing_dur_peak_s"]["click_soft"].is_array());
         assert!(val["sculpt_params"]["pitch"].is_string());
+        assert!(val["sculpt_params"]["sound_seed"].is_string());
         assert!(val["synth"]["waves"].is_array());
     }
 

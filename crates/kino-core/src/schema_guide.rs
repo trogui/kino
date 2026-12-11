@@ -1,4 +1,4 @@
-use crate::sfx::sfx_catalog_by_category;
+use crate::sfx::sfx_catalog_by_use;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 
@@ -82,6 +82,7 @@ const NOTES: &[(&str, &str)] = &[
     ("scene.hud", "nodes over all shots, not moved by the camera"),
     ("scene.events_file", "events.json from a capture"),
     ("scene.mix", "loudness, true_peak, and settings for each bus; see topic `audio`"),
+    ("scene.sound_seed", "pin per-video SFX variation (integer or string) so a series shares identical preset character; omit to derive from scene structure"),
     ("ShotSpec.duration", "seconds; shots play one after the other"),
     ("ShotSpec.transition", "how this shot comes in"),
     ("ShotTransition.sfx", "sfx preset"),
@@ -254,8 +255,8 @@ pub(crate) fn example(topic: &str) -> Option<Value> {
             "topic": "example",
             "about": "Counters, growing bars, one `def` repeated with a stagger, a pill that fits its text, and two sounds. Topics `example:demo` and `example:captions` have more.",
             "sounds": {
-                "rule": "Choose sounds from what your video shows: its material, tool or place. This one is about bikes, so it uses a freewheel (`ratchet`) and a `bell`. Do not copy them to another subject, and do not use `pop`, `whoosh` and `chime` by habit. Topic `sfx` has lengths, pitch and timbre controls, and custom synthesis.",
-                "presets": sfx_catalog_by_category().into_iter().map(|c| (c.category.to_string(), json!(c.presets))).collect::<Map<String, Value>>(),
+                "rule": "Choose sounds from what your video shows: its material, tool or place. This one is about bikes, so it uses a freewheel (`ratchet`) and a chain (`chain_rattle`). Do not copy them to another subject, and do not reuse `pop`, `whoosh` and `chime` by habit. Give each shot change its own sound. Topic `sfx` has durations/peaks, pitch and timbre controls, `sound_seed`, and custom synthesis.",
+                "presets": sfx_catalog_by_use().into_iter().map(|g| (g.use_group.to_string(), json!(g.presets))).collect::<Map<String, Value>>(),
             },
             "scene": parse(include_str!("guide/basic.kino.json")),
         })),

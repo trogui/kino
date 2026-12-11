@@ -1,7 +1,7 @@
 {
   "name": "kino",
   "displayName": "kino",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Open-source live 60 fps product demos, launch videos, and motion graphics for AI agents. Bundles the kino-craft skill and local `kino mcp` server.",
   "author": {
     "name": "trogui",

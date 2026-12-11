@@ -43,15 +43,16 @@ pub use scene::{
     hydrate_events, hydrate_targets, load_scene_from_path, parse_scene, AudioBusSpec,
     AudioDuckSpec, AudioMixSpec, CameraFollowSpec, ClipEvents, CuesSpec, ResolvedContent,
     ResolvedCues, ResolvedNode, ResolvedScene, ResolvedShot, Scene, SceneMeta, ShotSpec,
-    ShotTransition, SparkMeta, TransitionKind, TreatmentMeta,
+    ShotTransition, SoundSeed, SparkMeta, TransitionKind, TreatmentMeta,
 };
 pub use sfx::{
     canonical_sfx_name, is_atmosphere_preset, is_valid_material, is_valid_sfx,
-    materialize_sfx_params_wav, materialize_sfx_wav, parse_note_hz, sfx_catalog_by_category,
-    sfx_catalog_info, sfx_params_duration_and_peak, sfx_params_slug, sfx_peak_seconds,
-    sfx_seconds, synthesize_sfx_params_wav, synthesize_sfx_wav, validate_sfx_params,
-    SfxCategoryInfo, SfxParams, SfxPresetInfo, SfxSpec, SynthSpec, SFX_MATERIALS, SFX_PRESETS,
-    SYNTH_FILTERS, SYNTH_WAVES,
+    materialize_sfx_params_wav, materialize_sfx_wav, parse_note_hz, render_sfx_stereo,
+    sfx_catalog_by_category, sfx_catalog_by_use, sfx_catalog_info,
+    sfx_params_duration_and_peak, sfx_params_slug, sfx_peak_seconds, sfx_seconds,
+    synthesize_sfx_params_wav, synthesize_sfx_wav, validate_sfx_params, PresetMeta,
+    SfxCategoryInfo, SfxParams, SfxPresetInfo, SfxSpec, SfxUseGroupInfo, SynthSpec,
+    PRESET_CATALOG, SFX_MATERIALS, SFX_PRESETS, SYNTH_FILTERS, SYNTH_WAVES,
 };
 pub use slop::{analyze_slop, SlopReport};
 pub use spark::{
@@ -1589,12 +1590,12 @@ mod tests {
     }
 
     #[test]
-    fn sfx_engine_all_56_presets_are_distinct_stereo_and_sculptable() {
+    fn sfx_engine_all_presets_are_distinct_stereo_and_sculptable() {
         let info = sfx_catalog_info();
-        assert_eq!(info.len(), 56);
+        assert!(info.len() >= 160, "expected >= 160 presets, got {}", info.len());
         let categories: std::collections::HashSet<&str> =
             info.iter().map(|i| i.category).collect();
-        assert_eq!(categories.len(), 6);
+        assert_eq!(categories.len(), 7);
 
         for entry in &info {
             assert!(entry.duration_s > 0.0, "zero duration for {}", entry.name);
@@ -1609,10 +1610,42 @@ mod tests {
             let (ch, sr, l, r) = wav_stereo_samples(&wav);
             assert_eq!(ch, 2, "expected stereo for {}", entry.name);
             assert_eq!(sr, 48_000);
+            let rms_l = rms(&l);
+            let rms_r = rms(&r);
+            assert!(rms_l > 0.003 || rms_r > 0.003, "too quiet preset {}", entry.name);
+            let max_allowed_rms = if entry.atmosphere { 0.14 } else { 0.30 };
             assert!(
-                rms(&l) > 1e-4 || rms(&r) > 1e-4,
-                "silent preset {}",
+                rms_l <= max_allowed_rms && rms_r <= max_allowed_rms,
+                "excessive RMS for {}: L={rms_l:.3} R={rms_r:.3}",
                 entry.name
+            );
+            let mean_l = l.iter().map(|v| *v as f64).sum::<f64>() / l.len().max(1) as f64;
+            let mean_r = r.iter().map(|v| *v as f64).sum::<f64>() / r.len().max(1) as f64;
+            assert!(
+                mean_l.abs() < 0.002 && mean_r.abs() < 0.002,
+                "DC offset on {}: L={mean_l:.5} R={mean_r:.5}",
+                entry.name
+            );
+            let peak = l
+                .iter()
+                .chain(r.iter())
+                .map(|v| v.abs() as f64)
+                .fold(0.0_f64, f64::max);
+            assert!(peak <= 0.97, "hard clipping on {}: peak={peak:.4}", entry.name);
+            assert!(
+                l[0].abs() < 0.01 && r[0].abs() < 0.01,
+                "start click on {}: ({}, {})",
+                entry.name,
+                l[0],
+                r[0]
+            );
+            let last = l.len() - 1;
+            assert!(
+                l[last].abs() < 0.01 && r[last].abs() < 0.01,
+                "end click on {}: ({}, {})",
+                entry.name,
+                l[last],
+                r[last]
             );
         }
 
@@ -1736,6 +1769,181 @@ mod tests {
         .unwrap();
         let (_, _, lyl, lyr) = wav_stereo_samples(&layered);
         assert!(rms(&lyl) > 1e-3 && rms(&lyr) > 1e-3);
+    }
+
+    #[test]
+    fn sfx_presets_all_pairs_are_acoustically_distinct() {
+        let analyzer = crate::sfx::similarity::Analyzer::new();
+        let catalog = sfx_catalog_info();
+        let mut feats = Vec::with_capacity(catalog.len());
+        for entry in &catalog {
+            let params = SfxParams {
+                preset: Some(entry.name.to_string()),
+                ..Default::default()
+            };
+            let stereo = render_sfx_stereo(&params).expect(entry.name);
+            feats.push((entry.name, analyzer.extract_stereo(&stereo)));
+        }
+
+        let mut violations = Vec::new();
+        for i in 0..feats.len() {
+            for j in (i + 1)..feats.len() {
+                let d = crate::sfx::similarity::feature_distance(&feats[i].1, &feats[j].1);
+                if d.total < crate::sfx::similarity::SIMILARITY_THRESHOLD {
+                    violations.push((d.total, feats[i].0, feats[j].0, d));
+                }
+            }
+        }
+        violations.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if !violations.is_empty() {
+            let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+            for &(_, a, b, _) in &violations {
+                *counts.entry(a).or_insert(0) += 1;
+                *counts.entry(b).or_insert(0) += 1;
+            }
+            let mut hubs: Vec<(&str, usize)> = counts.into_iter().collect();
+            hubs.sort_by(|a, b| b.1.cmp(&a.1));
+            let mut msg = format!(
+                "{} preset pairs below similarity threshold {:.2}:\nTop hubs: {:?}\n",
+                violations.len(),
+                crate::sfx::similarity::SIMILARITY_THRESHOLD,
+                &hubs[..hubs.len().min(25)]
+            );
+            for (tot, a, b, d) in violations.iter().take(45) {
+                msg.push_str(&format!(
+                    "  {tot:.3}  {a:18} / {b:18} (spec={:.1}dB env={:.2} move={:.2} flat={:.2})\n",
+                    d.spec_db, d.env, d.movement, d.flatness
+                ));
+            }
+            panic!("{msg}");
+        }
+    }
+
+    #[test]
+    fn sfx_per_video_variation_stability_pinning_and_tuning() {
+        let scene_a_raw = r##"{
+          "meta": { "treatment": { "subject": "coffee roaster telemetry", "sound": "warm ceramics" } },
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 5.0, "background": "#111111" },
+          "nodes": [
+            { "id": "roast_title", "type": "text", "text": "Batch 42", "color": "#ffffff", "size": 72, "box": { "x": 100, "y": 100 } }
+          ],
+          "audio": [
+            { "id": "c1", "sfx": "click_soft", "in": 0.4 },
+            { "id": "c2", "sfx": "click_soft", "in": 0.9 },
+            { "id": "w1", "sfx": "whoosh_soft", "in": 1.5 },
+            { "id": "p1", "sfx": "chime", "note": "A4", "in": 2.2 },
+            { "id": "locked_seed", "sfx": "wood_tap", "seed": 99, "in": 3.0 },
+            { "id": "locked_vary", "sfx": "wood_tap", "vary": 0.0, "in": 3.5 }
+          ]
+        }"##;
+        let scene_a_edited_raw = r##"{
+          "meta": { "treatment": { "subject": "coffee roaster telemetry", "sound": "warm ceramics" } },
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 6.5, "background": "#223344" },
+          "nodes": [
+            { "id": "roast_title", "type": "text", "text": "Batch 99 revised copy", "color": "#ffaa00", "size": 84, "box": { "x": 140, "y": 120 } }
+          ],
+          "audio": [
+            { "id": "c1", "sfx": "click_soft", "in": 0.6 },
+            { "id": "c2", "sfx": "click_soft", "in": 1.1 },
+            { "id": "w1", "sfx": "whoosh_soft", "in": 1.8 },
+            { "id": "p1", "sfx": "chime", "note": "A4", "in": 2.4 },
+            { "id": "locked_seed", "sfx": "wood_tap", "seed": 99, "in": 3.2 },
+            { "id": "locked_vary", "sfx": "wood_tap", "vary": 0.0, "in": 3.7 },
+            { "id": "extra_cue", "sfx": "page_turn", "in": 4.2 }
+          ]
+        }"##;
+        let scene_b_raw = r##"{
+          "meta": { "treatment": { "subject": "satellite orbital tracker", "sound": "crisp telemetry" } },
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 5.0, "background": "#05070a" },
+          "nodes": [
+            { "id": "orbit_hud", "type": "rect", "fill": "#1e293b", "box": { "x": 100, "y": 100, "width": 400, "height": 200 } },
+            { "id": "orbit_title", "type": "text", "text": "LEO Pass", "color": "#ffffff", "size": 72, "box": { "x": 120, "y": 140 } }
+          ],
+          "audio": [
+            { "id": "c1", "sfx": "click_soft", "in": 0.4 },
+            { "id": "c2", "sfx": "click_soft", "in": 0.9 },
+            { "id": "w1", "sfx": "whoosh_soft", "in": 1.5 },
+            { "id": "p1", "sfx": "chime", "note": "A4", "in": 2.2 },
+            { "id": "locked_seed", "sfx": "wood_tap", "seed": 99, "in": 3.0 },
+            { "id": "locked_vary", "sfx": "wood_tap", "vary": 0.0, "in": 3.5 }
+          ]
+        }"##;
+
+        let res_a1 = resolve_scene(&parse_scene(scene_a_raw).unwrap()).unwrap();
+        let res_a2 = resolve_scene(&parse_scene(scene_a_raw).unwrap()).unwrap();
+        let res_a_edit = resolve_scene(&parse_scene(scene_a_edited_raw).unwrap()).unwrap();
+        let res_b = resolve_scene(&parse_scene(scene_b_raw).unwrap()).unwrap();
+
+        let wav_of = |res: &ResolvedScene, id: &str| {
+            let tr = res.audio.iter().find(|a| a.id == id).unwrap();
+            synthesize_sfx_params_wav(tr.sfx_params.as_ref().unwrap()).unwrap()
+        };
+
+        for id in ["c1", "c2", "w1", "p1", "locked_seed", "locked_vary"] {
+            assert_eq!(wav_of(&res_a1, id), wav_of(&res_a2, id), "non-deterministic for {id}");
+            assert_eq!(wav_of(&res_a1, id), wav_of(&res_a_edit, id), "small edit changed {id}");
+        }
+
+        assert_ne!(wav_of(&res_a1, "c1"), wav_of(&res_b, "c1"));
+        assert_ne!(wav_of(&res_a1, "w1"), wav_of(&res_b, "w1"));
+        assert_ne!(wav_of(&res_a1, "c1"), wav_of(&res_a1, "c2"));
+        assert_eq!(wav_of(&res_a1, "locked_seed"), wav_of(&res_b, "locked_seed"));
+        assert_eq!(wav_of(&res_a1, "locked_vary"), wav_of(&res_b, "locked_vary"));
+
+        let p_a = res_a1.audio.iter().find(|a| a.id == "p1").unwrap().sfx_params.as_ref().unwrap();
+        let p_b = res_b.audio.iter().find(|a| a.id == "p1").unwrap().sfx_params.as_ref().unwrap();
+        assert_eq!(p_a.pitch, None);
+        assert_eq!(p_b.pitch, None);
+        assert_ne!(wav_of(&res_a1, "p1"), wav_of(&res_b, "p1"));
+
+        let peak_hz = |wav: &[u8]| -> f64 {
+            let (_, _, l, r) = wav_stereo_samples(wav);
+            let n = l.len().min(r.len()).min(16384);
+            let mut best_f = 0.0;
+            let mut best_mag = -1.0;
+            for hz in 400..=480 {
+                let f = hz as f64;
+                let mut re = 0.0;
+                let mut im = 0.0;
+                for i in 0..n {
+                    let s = 0.5 * (l[i] as f64 + r[i] as f64);
+                    let ang = 2.0 * std::f64::consts::PI * f * (i as f64) / 48_000.0;
+                    re += s * ang.cos();
+                    im -= s * ang.sin();
+                }
+                let mag = re * re + im * im;
+                if mag > best_mag {
+                    best_mag = mag;
+                    best_f = f;
+                }
+            }
+            best_f
+        };
+        let fa = peak_hz(&wav_of(&res_a1, "p1"));
+        let fb = peak_hz(&wav_of(&res_b, "p1"));
+        assert!((fa - 440.0).abs() <= 4.0, "scene A pitched cue drifted to {fa} Hz");
+        assert!((fb - 440.0).abs() <= 4.0, "scene B pitched cue drifted to {fb} Hz");
+
+        let c1_p = res_a1.audio.iter().find(|a| a.id == "c1").unwrap().sfx_params.as_ref().unwrap();
+        let c2_p = res_a1.audio.iter().find(|a| a.id == "c2").unwrap().sfx_params.as_ref().unwrap();
+        assert_ne!(c1_p.seed, c2_p.seed);
+        assert!(c2_p.vary.unwrap_or(0.0) >= 0.40);
+        let analyzer = crate::sfx::similarity::Analyzer::new();
+        let f_c1 = analyzer.extract_stereo(&render_sfx_stereo(c1_p).unwrap());
+        let f_c2 = analyzer.extract_stereo(&render_sfx_stereo(c2_p).unwrap());
+        let d_rep = crate::sfx::similarity::feature_distance(&f_c1, &f_c2);
+        assert!(
+            d_rep.total > 0.08 && d_rep.total < 0.75,
+            "repeated hit distance should be audible yet cohesive: {:.3}",
+            d_rep.total
+        );
+
+        let pinned_a = scene_a_raw.replacen("{", r#"{ "sound_seed": "brand-series-1","#, 1);
+        let pinned_b = scene_b_raw.replacen("{", r#"{ "sound_seed": "brand-series-1","#, 1);
+        let rp_a = resolve_scene(&parse_scene(&pinned_a).unwrap()).unwrap();
+        let rp_b = resolve_scene(&parse_scene(&pinned_b).unwrap()).unwrap();
+        assert_eq!(wav_of(&rp_a, "c1"), wav_of(&rp_b, "c1"));
+        assert_eq!(wav_of(&rp_a, "w1"), wav_of(&rp_b, "w1"));
     }
 
     #[test]
@@ -2040,7 +2248,7 @@ mod tests {
         );
         check_codes(&raw)
             .into_iter()
-            .filter(|c| c == "basic_sounds" || c == "repeated_sound")
+            .filter(|c| c == "basic_sounds" || c.starts_with("repeated_"))
             .collect()
     }
 
@@ -2076,6 +2284,45 @@ mod tests {
         assert_eq!(taps([""; 4]), ["repeated_sound"]);
         assert_eq!(taps(["", r#", "pan": -0.5"#, r#", "pan": 0.5"#, r#", "seed": 3"#]), ["repeated_sound"]);
         assert!(taps(["", r#", "pitch": 2"#, r#", "pitch": 4"#, r#", "pitch": 5"#]).is_empty());
+    }
+
+    #[test]
+    fn the_same_transition_sound_three_times_is_reported() {
+        let cuts = |sounds: [&str; 3]| {
+            let shots: Vec<String> = sounds
+                .iter()
+                .map(|s| format!(r#"{{ "duration": 1, "nodes": [], "transition": {{ "kind": "push", "duration": 0.3, "sfx": "{s}" }} }}"#))
+                .collect();
+            sound_codes("", &format!(r#"{{ "duration": 1, "nodes": [] }}, {}"#, shots.join(", ")))
+        };
+        assert_eq!(cuts(["card_slide"; 3]), ["repeated_transition"]);
+        assert!(cuts(["card_slide", "page_turn", "card_slide"]).is_empty());
+    }
+
+    #[test]
+    fn every_common_sound_changes_audibly_between_videos() {
+        let analyzer = crate::sfx::similarity::Analyzer::new();
+        for name in ["click_soft", "key_tap", "pop", "wood_tap", "whoosh_soft", "btn_pill", "card_slide"] {
+            let takes: Vec<_> = (0..8)
+                .map(|i| {
+                    let raw = format!(
+                        r#"{{ "sound_seed": "video {i}", "canvas": {{ "width": 1920, "height": 1080, "duration": 2 }}, "nodes": [], "audio": [{{ "id": "a", "sfx": "{name}", "in": 0.2 }}] }}"#
+                    );
+                    let scene = resolve_scene(&parse_scene(&raw).unwrap()).unwrap();
+                    let params = scene.audio[0].sfx_params.clone().unwrap();
+                    analyzer.extract_stereo(&render_sfx_stereo(&params).unwrap())
+                })
+                .collect();
+            let mut distances = Vec::new();
+            for i in 0..takes.len() {
+                for j in (i + 1)..takes.len() {
+                    distances.push(crate::sfx::similarity::feature_distance(&takes[i], &takes[j]).total);
+                }
+            }
+            distances.sort_by(f64::total_cmp);
+            let median = distances[distances.len() / 2];
+            assert!(median >= 0.25, "{name} barely changes between videos: {median:.3}");
+        }
     }
 
     #[test]

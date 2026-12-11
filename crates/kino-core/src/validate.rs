@@ -204,6 +204,7 @@ fn join_pointer(parent: &str, key: &str) -> String {
 const SCENE_KEYS: &[&str] = &[
     "version",
     "meta",
+    "sound_seed",
     "canvas",
     "markers",
     "cues",
@@ -668,6 +669,15 @@ impl<'a> Validator<'a> {
         if let Some(meta) = obj.get("meta") {
             if !meta.is_null() {
                 self.validate_meta(meta, "/meta")?;
+            }
+        }
+        if let Some(ss) = obj.get("sound_seed") {
+            if !ss.is_null() && !ss.is_string() && ss.as_u64().is_none() {
+                return Err(self.err(
+                    "/sound_seed",
+                    "expected non-negative integer or string for `sound_seed`",
+                    None,
+                ));
             }
         }
         if let Some(markers) = obj.get("markers") {

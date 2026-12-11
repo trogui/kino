@@ -29,6 +29,6 @@
   ],
   "audio": [
     { "sfx": "ratchet", "in": "@bars", "pitch": -3, "gain_db": -8 },
-    { "sfx": "bell", "note": "E6", "in": "@note", "gain_db": -4 }
+    { "sfx": "chain_rattle", "in": "@note", "pitch": 2, "gain_db": -6 }
   ]
 }

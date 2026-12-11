@@ -16,7 +16,7 @@
   <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-232833?style=flat-square&labelColor=0B0D12" alt="License" /></a>
 </p>
 
-Give Claude Code, Codex, Cursor, or any MCP-compatible agent everything it needs to ship real videos locally on your GPU — **live 60 fps browser product demos with synced cursor & click zoom, Flexbox/Grid layout with `<5 ms` overlap checks, multi-shot transitions, and 56 procedural stereo sound effects with automatic ducking**.
+Give Claude Code, Codex, Cursor, or any MCP-compatible agent everything it needs to ship real videos locally on your GPU — **live 60 fps browser product demos with synced cursor & click zoom, Flexbox/Grid layout with `<5 ms` overlap checks, multi-shot transitions, and 172 procedural stereo sound effects with automatic ducking**.
 
 No locked-in templates, no cloud render queues, no hosted-service restrictions. Dual-licensed under **MIT / Apache-2.0**.
 
@@ -66,7 +66,7 @@ warnings, and export the final 1080p60 MP4.
 
 - **Live 60 fps product demos:** Record real browser flows (remote URLs, localhost, or local `.html` files) with Playwright (`kino capture`), frame footage in a `window_frame`, sync a cursor to real clicks with `click_sfx`/`key_sfx`, and auto-zoom the camera onto the action.
 - **Flexbox/Grid motion graphics & 2.5D:** Multi-shot timelines, 11 transitions, `taffy` Flexbox/Grid layout, variable typography, path morphing, Lottie, 2.5D camera parallax, lightweight rasterized 3D (`mesh` + `render3d` + `pin3d` callouts), and custom Slang GPU shaders.
-- **Audio, captions & 56 procedural SFX:** Mix music and voiceover with automatic ducking and loudness normalization (`-14 LUFS`), render timed captions, or sculpt stereo procedural sound effects and 10 DSP synths without hunting for audio files.
+- **Audio, captions & 172 procedural SFX:** Mix music and voiceover with automatic ducking and loudness normalization (`-14 LUFS`), render timed captions, or sculpt stereo procedural sound effects and 10 DSP synths without hunting for audio files.
 - **Fast local iteration:** Layout, contrast, camera-crop, and overlap checks run in `<5 ms` on CPU; contact sheets render in `<1 s`; 1080p60 MP4 export runs locally on your GPU (70–200 fps on Apple Silicon via [ultrafast](https://github.com/ultrafastmov/ultrafast)).
 - **Built-in creative direction:** Ships with a compact 5-tool MCP server and the embedded [`kino-craft`](skills/kino-craft/SKILL.md) + [`kino-critic`](skills/kino-critic/SKILL.md) skills (concepting, style frames, `kino slop` / `--rhythm` analysis, Brand Kit series mode, and visual critique).
 
@@ -76,7 +76,7 @@ Different agent-video engines optimize for different jobs ([full honest comparis
 
 | Tool | Best for | 2D layout & checks | Live browser capture | Procedural audio/SFX | 3D / VFX | License |
 | --- | --- | --- | --- | --- | --- | --- |
-| **`kino`** | **Product demos, launch videos, 2D/2.5D motion graphics** | **Flexbox/Grid + overlap/crop checks** | **Built-in 60 fps Playwright + synced cursor/zoom** | **56 stereo SFX + 10 synths + ducking** | 2.5D + light `render3d`/shaders | **MIT / Apache-2.0** |
+| **`kino`** | **Product demos, launch videos, 2D/2.5D motion graphics** | **Flexbox/Grid + overlap/crop checks** | **Built-in 60 fps Playwright + synced cursor/zoom** | **172 stereo SFX + 10 synths + ducking** | 2.5D + light `render3d`/shaders | **MIT / Apache-2.0** |
 | **`vork`** | Ray-traced 3D, VFX, physics sims, low-level 2D canvas | Manual coords/SVG (`vork ask` reads bounds) | None | External files + linear gain | **Full path-tracing & sims** | Source-available preview (no hosted services) |
 | **Remotion** | Reusing existing React / Tailwind components; CPU/Lambda | Browser CSS | DIY | External files | Three.js in Chrome | Paid company license (>3 people) |
 | **HyperFrames** | Filming web pages/decks, human Studio timeline, CPU/Lambda | Browser CSS | HTML page capture | External files | Three.js in Chrome | Apache-2.0 (+ paid Studio Pro) |
@@ -157,7 +157,7 @@ kino sheet examples/hello_motion.kino.json --frames 9 -o sheet.png
 kino frame examples/hello_motion.kino.json --at 1.5s -o frame.png
 kino render examples/hello_motion.kino.json -o hello.mp4
 kino schema [topic]                         # compact schema docs (nodes, shots, capture, gpu:render3d, ...)
-kino sfx --list                             # list all 56 built-in stereo SFX presets
+kino sfx --list                             # list all 172 built-in stereo SFX presets grouped by use
 kino fonts                                  # list bundled fonts
 kino mcp                                    # start stdio MCP server
 ```

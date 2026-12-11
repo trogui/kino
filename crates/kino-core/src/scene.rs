@@ -275,12 +275,30 @@ pub struct CameraFollowSpec {
     pub clamp_to_canvas: Option<bool>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum SoundSeed {
+    Int(u64),
+    Text(String),
+}
+
+impl SoundSeed {
+    pub fn to_u64(&self) -> u64 {
+        match self {
+            SoundSeed::Int(n) => crate::sfx::mix64(*n ^ 0x50A7_D5EE_D123_4567),
+            SoundSeed::Text(s) => crate::sfx::mix64(crate::sfx::fnv1a_64(s.as_bytes())),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Scene {
     #[serde(default = "default_version")]
     pub version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meta: Option<SceneMeta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound_seed: Option<SoundSeed>,
     pub canvas: Canvas,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub markers: BTreeMap<String, TimeSpec>,

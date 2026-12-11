@@ -1281,20 +1281,23 @@ fn main() -> Result<()> {
                     println!(
                         "{}",
                         serde_json::to_string_pretty(&serde_json::json!({
+                            "count": info.len(),
+                            "by_use": kino_core::sfx_catalog_by_use(),
                             "presets": info,
                             "materials": kino_core::SFX_MATERIALS,
                             "synth_waves": kino_core::SYNTH_WAVES,
                         }))?
                     );
                 } else {
-                    let mut cur_cat = "";
+                    let mut cur_group = ("", "");
                     for item in &info {
-                        if item.category != cur_cat {
-                            if !cur_cat.is_empty() {
+                        let key = (item.category, item.use_group);
+                        if key != cur_group {
+                            if !cur_group.0.is_empty() {
                                 println!();
                             }
-                            cur_cat = item.category;
-                            println!("[{cur_cat}]");
+                            cur_group = key;
+                            println!("[{} / {}]", item.category, item.use_group);
                         }
                         let tag = if item.pitched {
                             " [pitched]"
@@ -1304,12 +1307,13 @@ fn main() -> Result<()> {
                             ""
                         };
                         println!(
-                            "  {:<16} dur={:.3}s  peak={:.3}s{tag}",
+                            "  {:<18} dur={:.3}s  peak={:.3}s{tag}",
                             item.name, item.duration_s, item.peak_s
                         );
                     }
                     println!(
-                        "\nsculpt: --pitch <st> --note <C4> --chord <C4,E4,G4> --duration <s> --brightness <0..1> --damping <0..1> --material <{}> --pan <-1..1> --pan-to <-1..1> --space <0..1> --drive <0..1> --reverse --seed <n>",
+                        "\n{} presets across 7 families. sculpt: --pitch <st> --note <C4> --chord <C4,E4,G4> --duration <s> --brightness <0..1> --damping <0..1> --material <{}> --pan <-1..1> --pan-to <-1..1> --space <0..1> --drive <0..1> --reverse --seed <n>",
+                        info.len(),
                         kino_core::SFX_MATERIALS.join("|")
                     );
                 }
