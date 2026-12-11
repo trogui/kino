@@ -162,6 +162,7 @@ pub fn check_scene_for_path(
         lint_audio(track, idx, base_dir, &mut diagnostics);
     }
     lint_mix_buses(&resolved, &mut diagnostics);
+    crate::sound_check::lint_sound_variety(scene, &mut diagnostics);
     lint_caption_backdrops(&resolved, &mut diagnostics);
 
     if let Some(cues) = &resolved.cues {

@@ -1263,75 +1263,8 @@ fn resolve_audio(
     ptr: &str,
     sfx_counts: &mut HashMap<String, u64>,
 ) -> Result<ResolvedAudioTrack, ExpandError> {
-    let is_procedural = tr.sfx.is_some() || tr.synth.is_some() || !tr.layers.is_empty();
-
-    let mut params_opt: Option<SfxParams> = if is_procedural {
-        let mut p = tr
-            .sfx
-            .as_ref()
-            .map(SfxSpec::to_params)
-            .unwrap_or_default();
-        if tr.pitch.is_some() {
-            p.pitch = tr.pitch;
-        }
-        if tr.note.is_some() {
-            p.note = tr.note.clone();
-        }
-        if !tr.chord.is_empty() {
-            p.chord = tr.chord.clone();
-        }
-        if tr.strum.is_some() {
-            p.strum = tr.strum;
-        }
-        if tr.freq.is_some() {
-            p.freq = tr.freq;
-        }
-        if tr.duration.is_some() {
-            p.duration = tr.duration;
-        }
-        if tr.brightness.is_some() {
-            p.brightness = tr.brightness;
-        }
-        if tr.damping.is_some() {
-            p.damping = tr.damping;
-        }
-        if tr.material.is_some() {
-            p.material = tr.material.clone();
-        }
-        if tr.pan.is_some() {
-            p.pan = tr.pan;
-        }
-        if tr.pan_to.is_some() {
-            p.pan_to = tr.pan_to;
-        }
-        if tr.space.is_some() {
-            p.space = tr.space;
-        }
-        if tr.drive.is_some() {
-            p.drive = tr.drive;
-        }
-        if tr.reverse {
-            p.reverse = true;
-        }
-        if tr.seed.is_some() {
-            p.seed = tr.seed;
-        }
-        if tr.vary.is_some() {
-            p.vary = tr.vary;
-        }
-        if tr.bpm.is_some() {
-            p.bpm = tr.bpm;
-        }
-        if tr.synth.is_some() {
-            p.synth = tr.synth.clone();
-        }
-        if !tr.layers.is_empty() {
-            p.layers = tr.layers.clone();
-        }
-        Some(p)
-    } else {
-        None
-    };
+    let mut params_opt = tr.sfx_params();
+    let is_procedural = params_opt.is_some();
 
     let resolved_out = match &tr.time_out {
         Some(spec) => Some(

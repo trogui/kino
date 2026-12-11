@@ -16,6 +16,7 @@ pub mod rhythm;
 pub mod scene;
 pub mod sfx;
 pub mod slop;
+mod sound_check;
 pub mod spark;
 pub mod time;
 pub mod validate;
@@ -2030,6 +2031,76 @@ mod tests {
             let parsed = parse_scene(&scene.to_string()).unwrap();
             let report = check_scene(&parsed);
             assert!(report.ok && report.warnings == 0, "{topic}: {:?}", report.diagnostics);
+        }
+    }
+
+    fn sound_codes(audio: &str, shots: &str) -> Vec<String> {
+        let raw = format!(
+            r##"{{ "canvas": {{ "width": 1920, "height": 1080, "duration": 4 }}, "audio": [{audio}], "shots": [{shots}] }}"##
+        );
+        check_codes(&raw)
+            .into_iter()
+            .filter(|c| c == "basic_sounds" || c == "repeated_sound")
+            .collect()
+    }
+
+    #[test]
+    fn basic_sounds_are_reported_until_one_fits_the_subject() {
+        let shots = r#"{ "duration": 2, "nodes": [] },
+            { "duration": 2, "nodes": [], "transition": { "kind": "push", "duration": 0.4, "sfx": "whoosh" } }"#;
+        let basic = ["basic_sounds"];
+        assert_eq!(sound_codes(r#"{ "sfx": "pop", "in": 1 }"#, shots), basic);
+        assert_eq!(sound_codes(r#"{ "sfx": "pop", "in": 1 }, { "sfx": "chime", "pan": 0.4, "in": 2 }"#, ""), basic);
+        assert_eq!(sound_codes(r#"{ "sfx": "pop", "in": 1 }, { "sfx": "chime", "in": 2 }, { "sfx": "wind", "in": 0, "out": 4 }"#, ""), basic);
+        for clean in [
+            r#"{ "sfx": "pop", "in": 1 }"#,
+            r#"{ "sfx": "pop", "in": 1 }, { "sfx": "chime", "in": 2 }, { "sfx": "wood_tap", "in": 3 }"#,
+            r#"{ "sfx": "pop", "pitch": -5, "in": 1 }, { "sfx": "chime", "note": "A4", "in": 2 }"#,
+            r#"{ "sfx": "pop", "in": 1 }, { "sfx": "chime", "in": 2 }, { "synth": { "wave": "fm", "note": "A4" }, "in": 3 }"#,
+            r#"{ "sfx": "pop", "in": 1 }, { "sfx": "chime", "in": 2 }, { "src": "door.wav", "bus": "sfx", "in": 3 }"#,
+        ] {
+            assert!(sound_codes(clean, "").is_empty(), "{clean}");
+        }
+    }
+
+    #[test]
+    fn the_same_sound_four_times_is_reported_unless_it_changes() {
+        let taps = |extra: [&str; 4]| {
+            let cues: Vec<String> = extra
+                .iter()
+                .enumerate()
+                .map(|(i, e)| format!(r#"{{ "sfx": "wood_tap", "in": {i}{e} }}"#))
+                .collect();
+            sound_codes(&cues.join(", "), "")
+        };
+        assert_eq!(taps([""; 4]), ["repeated_sound"]);
+        assert_eq!(taps(["", r#", "pan": -0.5"#, r#", "pan": 0.5"#, r#", "seed": 3"#]), ["repeated_sound"]);
+        assert!(taps(["", r#", "pitch": 2"#, r#", "pitch": 4"#, r#", "pitch": 5"#]).is_empty());
+    }
+
+    #[test]
+    fn basic_sounds_are_canonical_presets() {
+        for name in crate::sfx::BASIC_SFX {
+            assert_eq!(crate::sfx::canonical_sfx_name(name), Some(*name));
+        }
+    }
+
+    #[test]
+    fn example_topic_lists_every_sound_and_guides_avoid_basic_ones() {
+        let example = scene_schema_topic(Some("example")).unwrap();
+        let listed: usize = example["sounds"]["presets"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|v| v.as_array().unwrap().len())
+            .sum();
+        assert_eq!(listed, crate::sfx::sfx_catalog_info().len());
+
+        for topic in ["example", "example:demo", "example:captions"] {
+            let scene = scene_schema_topic(Some(topic)).unwrap()["scene"].to_string();
+            for name in crate::sfx::BASIC_SFX.iter().chain(&["click", "whoosh"]) {
+                assert!(!scene.contains(&format!("\"{name}\"")), "{topic} uses `{name}`");
+            }
         }
     }
 

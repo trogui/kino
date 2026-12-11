@@ -27,5 +27,8 @@
       { "type": "text", "text": "2.7x in two years", "size": 40, "weight": 600, "color": "#ffffff" }
     ] }
   ],
-  "audio": [{ "sfx": "pop", "in": "@note" }]
+  "audio": [
+    { "sfx": "ratchet", "in": "@bars", "pitch": -3, "gain_db": -8 },
+    { "sfx": "bell", "note": "E6", "in": "@note", "gain_db": -4 }
+  ]
 }
