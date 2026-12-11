@@ -767,9 +767,12 @@ pub(crate) fn collect_doctor_data(install: bool) -> DoctorData {
 }
 
 fn main() -> Result<()> {
-    let cli = Cli::parse();
+    run(Cli::parse().command)
+}
 
-    match cli.command {
+// Keep clap's parser and the command handlers in separate stack frames in debug builds.
+fn run(command: Commands) -> Result<()> {
+    match command {
         Commands::Init {
             template,
             directory,
