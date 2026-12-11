@@ -16,38 +16,96 @@
   <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-232833?style=flat-square&labelColor=0B0D12" alt="License" /></a>
 </p>
 
-Give Claude Code, Codex, Cursor, or any MCP-compatible agent everything it needs to ship real videos locally on your GPU — **live 60 fps browser product demos with synced cursor & click zoom, Flexbox/Grid layout with `<5 ms` overlap checks, multi-shot transitions, and 172 procedural stereo sound effects with automatic ducking**.
+Give Claude Code, Codex, Cursor, or any MCP-compatible agent everything it needs to ship real videos locally on your GPU — **live 60 fps browser product demos with synced cursor & click zoom, Flexbox/Grid layout with `<5 ms` overlap checks, custom Slang GPU shaders, multi-shot transitions, and optional music, voiceover, or procedural stereo SFX**.
 
 No locked-in templates, no cloud render queues, no hosted-service restrictions. Dual-licensed under **MIT / Apache-2.0**.
 
 ## Made with `kino`
 
+<p align="center">
+  <img src="assets/showcase/demo-sheet.jpg" alt="9-frame contact sheet of the kino launch demo: prompt, JSON scene, overlap check, contact sheet, full-screen vinyl playback, and 10-clip showcase" />
+  <br />
+  <em>31 s launch demo — one prompt through <code>scene.kino.json</code>, <code>kino_check</code>, <code>kino_preview</code>, <code>kino_render</code>, and a 10-clip showcase, rendered locally at 1080p60 with <code>kino</code>.</em>
+</p>
+
+Every scene below is a single runnable JSON file in [`examples/showcase/`](examples/showcase/) (zero external fonts, zero external media except the Playwright capture example):
+
 <table>
   <tr>
     <td width="50%">
-      <a href="examples/product_demo/"><img src="assets/showcase/product-demo.png" alt="Live 60 fps product demo captured with Playwright and auto-zoomed in kino" /></a>
+      <a href="examples/showcase/01_blue_note_vinyl.kino.json"><img src="assets/showcase/01-blue-note-vinyl.jpg" alt="1962 Blue Note jazz vinyl sleeve and spinning LP rendered in kino" /></a>
       <br />
-      <strong>Live 60 fps product demo</strong> (<a href="examples/product_demo/"><code>examples/product_demo/</code></a>) — Playwright capture, <code>window_frame</code>, synced cursor, click zoom, Flexbox HUD, and procedural click/key SFX.
+      <strong>1962 Blue Note Vinyl</strong> (<a href="examples/showcase/01_blue_note_vinyl.kino.json"><code>01_blue_note_vinyl</code></a>) — custom Slang anisotropic groove shader, sliding sleeve, swinging tonearm, and archival print typography.
     </td>
     <td width="50%">
-      <a href="examples/product_demo/"><img src="assets/showcase/product-demo-sheet.png" alt="9-frame storyboard contact sheet rendered in under a second" /></a>
+      <a href="examples/showcase/10_tp4_browser_capture/"><img src="assets/showcase/10-tp4-browser-capture.jpg" alt="Live 60 fps Playwright capture of the TP-4 drum sequencer framed and zoomed in kino" /></a>
       <br />
-      <strong>Sub-second storyboard sheet</strong> — 9-frame multi-shot arc (dark hook → daylight live app → metric payoff) validated with 0 warnings before exporting 1080p60 MP4 in 3.9 s.
+      <strong>Live 60 fps Browser Capture</strong> (<a href="examples/showcase/10_tp4_browser_capture/"><code>10_tp4_browser_capture/</code></a>) — deterministic Playwright <code>kino capture</code> inside a <code>window_frame</code> with synced <code>pointer</code> clicks and <code>camera.follow</code> zoom.
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <a href="examples/showcase/02_analog_print_data.kino.json"><img src="assets/showcase/analog-data.jpg" alt="Editorial risograph data animation built with kino" /></a>
+      <a href="examples/showcase/02_shinkansen_split_flap.kino.json"><img src="assets/showcase/02-shinkansen-split-flap.jpg" alt="Japanese Shinkansen Solari split-flap departure board built in kino" /></a>
       <br />
-      <strong>Editorial data &amp; print</strong> (<a href="examples/showcase/02_analog_print_data.kino.json"><code>02_analog_print_data</code></a>) — Flexbox layout, Fraunces &amp; Geist typography, stepped cadence, and tactile print grain.
+      <strong>Shinkansen Split-Flap Board</strong> (<a href="examples/showcase/02_shinkansen_split_flap.kino.json"><code>02_shinkansen_split_flap</code></a>) — staggered 2.5D <code>rotate_x</code> perspective flaps, shutter motion blur, and brushed aluminum texture.
     </td>
     <td width="50%">
-      <a href="examples/showcase/05_tactile_shader_glass.kino.json"><img src="assets/showcase/tactile-glass.jpg" alt="Tactile GPU shader glass composition built with kino" /></a>
+      <a href="examples/showcase/03_biscay_weather_radar.kino.json"><img src="assets/showcase/03-biscay-weather-radar.jpg" alt="Bay of Biscay marine storm radar and pressure isobar chart rendered in kino" /></a>
       <br />
-      <strong>Custom GPU shaders &amp; glass</strong> (<a href="examples/showcase/05_tactile_shader_glass.kino.json"><code>05_tactile_shader_glass</code></a>) — procedural Slang backdrop refracted live through <code>taffy</code>-positioned optical cards.
+      <strong>Bay of Biscay Storm Radar</strong> (<a href="examples/showcase/03_biscay_weather_radar.kino.json"><code>03_biscay_weather_radar</code></a>) — vector coastlines, pressure isobars, flexing wind barbs, and a custom Slang Doppler precipitation shader.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <a href="examples/showcase/06_watch_escapement.kino.json"><img src="assets/showcase/06-watch-escapement.jpg" alt="Mechanical watch movement CAL. 321 with interlocking gears built in kino" /></a>
+      <br />
+      <strong>Mechanical Watch <code>CAL. 321</code></strong> (<a href="examples/showcase/06_watch_escapement.kino.json"><code>06_watch_escapement</code></a>, 1:1) — 5 phase-locked procedural gear wheels, 4 Hz Swiss lever escapement, and Breguet hairspring.
+    </td>
+    <td width="50%">
+      <a href="examples/showcase/07_optical_caustics.kino.json"><img src="assets/showcase/07-optical-caustics.jpg" alt="Custom Slang optical caustics and fluted glass refraction rendered in kino" /></a>
+      <br />
+      <strong>Optical Caustics Study</strong> (<a href="examples/showcase/07_optical_caustics.kino.json"><code>07_optical_caustics</code></a>, 1:1) — custom Slang GPU fluted crystal refraction and live interference caustics.
     </td>
   </tr>
 </table>
+
+<details>
+<summary>More runnable showcase scenes (4:5 portrait, telemetry &amp; blueprints)</summary>
+
+<table>
+  <tr>
+    <td width="50%">
+      <a href="examples/showcase/04_espresso_telemetry.kino.json"><img src="assets/showcase/04-espresso-telemetry.jpg" alt="Specialty espresso extraction telemetry chart rendered in kino" /></a>
+      <br />
+      <strong>Espresso Extraction Telemetry</strong> (<a href="examples/showcase/04_espresso_telemetry.kino.json"><code>04_espresso_telemetry</code></a>, 16:9) — live pressure &amp; flow curves, tabular counters, and bone-ceramic editorial grid.
+    </td>
+    <td width="50%">
+      <a href="examples/showcase/05_orbital_transfer.kino.json"><img src="assets/showcase/05-orbital-transfer.jpg" alt="Apollo Hohmann orbital transfer cyanotype blueprint rendered in kino" /></a>
+      <br />
+      <strong>Apollo Orbital Transfer</strong> (<a href="examples/showcase/05_orbital_transfer.kino.json"><code>05_orbital_transfer</code></a>, 16:9) — Prussian cyanotype blueprint with Keplerian transfer ellipse and burn telemetry.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <a href="examples/showcase/08_bauhaus_cantilever.kino.json"><img src="assets/showcase/08-bauhaus-cantilever.jpg" alt="Bauhaus Cantilever No. 33 architectural monograph rendered in kino" /></a>
+      <br />
+      <strong>Bauhaus Cantilever No. 33</strong> (<a href="examples/showcase/08_bauhaus_cantilever.kino.json"><code>08_bauhaus_cantilever</code></a>, 4:5) — architectural drafting plate with animated stroke construction and cross-section callout.
+    </td>
+    <td width="50%">
+      <a href="examples/showcase/09_suzuka_telemetry.kino.json"><img src="assets/showcase/09-suzuka-telemetry.jpg" alt="Suzuka GP motorsport lap telemetry rendered in kino" /></a>
+      <br />
+      <strong>Suzuka GP Lap Telemetry</strong> (<a href="examples/showcase/09_suzuka_telemetry.kino.json"><code>09_suzuka_telemetry</code></a>, 4:5) — arc-length synced figure-8 circuit trace, sector splits, and live braking/throttle HUD.
+    </td>
+  </tr>
+</table>
+
+Render any self-contained showcase scene locally:
+
+```sh
+kino render examples/showcase/01_blue_note_vinyl.kino.json -o vinyl.mp4
+```
+
+</details>
 
 ## Get started with an AI agent
 
@@ -57,9 +115,8 @@ Paste this into **Claude Code**, **Codex**, **Cursor**, or **T3 Code** (after ad
 Use the kino MCP server (`npx -y @trogui/kino mcp`) and read `skill://kino-craft/SKILL.md`.
 Capture a live 60 fps product demo of [your URL or local .html file] with `kino capture`,
 then build a 3-shot launch video: opening hook, live captured app inside a window frame
-with synced cursor + click zoom, and closing metric cards laid out with Flexbox and
-procedural stereo SFX. Run `kino check`, inspect a 9-frame contact sheet, fix any
-warnings, and export the final 1080p60 MP4.
+with synced cursor + click zoom, and closing metric cards laid out with Flexbox.
+Run `kino check`, inspect a 9-frame contact sheet, fix any warnings, and export the final 1080p60 MP4.
 ```
 
 ## What it can make
@@ -125,14 +182,20 @@ codex mcp add kino -- npx -y @trogui/kino mcp
 <details>
 <summary>Try the examples, manual binary download, build from source, and CLI reference</summary>
 
-### Try the live product demo example
+### Try a showcase scene or live product demo
 
 ```sh
 kino doctor --install
-kino capture examples/product_demo/capture.json
-kino check examples/product_demo/demo.kino.json
-kino sheet examples/product_demo/demo.kino.json --frames 9 -o demo_sheet.png
-kino render examples/product_demo/demo.kino.json -o product_demo.mp4
+kino render examples/showcase/01_blue_note_vinyl.kino.json -o vinyl.mp4
+```
+
+Or record and render a live browser capture demo:
+
+```sh
+kino capture examples/showcase/10_tp4_browser_capture/capture.json
+kino check examples/showcase/10_tp4_browser_capture/scene.kino.json
+kino sheet examples/showcase/10_tp4_browser_capture/scene.kino.json --frames 9 -o tp4_sheet.png
+kino render examples/showcase/10_tp4_browser_capture/scene.kino.json -o tp4_demo.mp4
 ```
 
 ### Download a binary (no Node/npm required)

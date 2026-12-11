@@ -1,0 +1,2112 @@
+{
+  "version": "0.1",
+  "meta": {
+    "treatment": {
+      "subject": "1927 Bauhaus Tubular Steel Cantilever Chair No. 33 orthographic side elevation",
+      "tension": "Continuous cantilevered steel tension floating over open negative space",
+      "verb": "Draft and measure",
+      "material": "Mineral-sage archival lithography paper, carbon ink, cold-drawn chrome steel, Prussian blueprint cobalt",
+      "type_voice": "Instrument Serif display paired with Geist Mono architectural telemetry",
+      "arc": "Live drafting mid-sweep at frame 0 -> continuous steel cantilever tube -> taut leather slings -> metrology & Section A-A cutaway climax -> poised museum hold",
+      "staging": "Asymmetric 4:5 Vitra exhibition plate with tall left backrest balancing upper-right 5:1 tube cross-section",
+      "lens": "technical-blueprint"
+    }
+  },
+  "canvas": {
+    "width": 1080,
+    "height": 1350,
+    "fps": 60,
+    "duration": 5.0,
+    "background": "#CED4CB"
+  },
+  "markers": {
+    "draft": 0.0,
+    "bends": 0.62,
+    "slings": 1.6,
+    "metrology": 2.0,
+    "section": 2.2,
+    "colophon": 2.42,
+    "settle": 3.0
+  },
+  "camera": {
+    "zoom": [
+      {
+        "t": 0.0,
+        "v": 1.018,
+        "ease": "heavy_settle"
+      },
+      {
+        "t": 2.35,
+        "v": 1.0
+      }
+    ],
+    "pan": [
+      {
+        "t": 0.0,
+        "v": [
+          -4.0,
+          -6.0
+        ],
+        "ease": "heavy_settle"
+      },
+      {
+        "t": 2.35,
+        "v": [
+          0.0,
+          0.0
+        ]
+      }
+    ],
+    "effects": [
+      {
+        "type": "grain",
+        "amount": 0.018
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "paper_grain_fine",
+      "type": "gpu",
+      "op": "noise",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "width": 1080,
+        "height": 1350
+      },
+      "opacity": 0.42,
+      "blend": "multiply",
+      "params": {
+        "a": "#E7ECE4",
+        "b": "#FBFCFA",
+        "scale": [
+          36,
+          36
+        ],
+        "octaves": 6,
+        "evolution": 0.0
+      }
+    },
+    {
+      "id": "paper_grain_broad",
+      "type": "gpu",
+      "op": "noise",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "width": 1080,
+        "height": 1350
+      },
+      "opacity": 0.3,
+      "blend": "multiply",
+      "params": {
+        "a": "#E3E9E0",
+        "b": "#F8FAF7",
+        "scale": [
+          340,
+          340
+        ],
+        "octaves": 4,
+        "evolution": 0.0
+      }
+    },
+    {
+      "id": "plate_border",
+      "type": "rect",
+      "box": {
+        "x": 56,
+        "y": 52,
+        "width": 968,
+        "height": 1246
+      },
+      "stroke": {
+        "color": "#151B18",
+        "width": 1.6
+      },
+      "opacity": 0.9
+    },
+    {
+      "id": "registration_marks",
+      "type": "path",
+      "box": {
+        "x": 32,
+        "y": 28,
+        "width": 1016,
+        "height": 1294
+      },
+      "d": "M 18.0 24.0 L 6.0 24.0 M 24.0 18.0 L 24.0 6.0 M 998.0 24.0 L 1010.0 24.0 M 992.0 18.0 L 992.0 6.0 M 18.0 1270.0 L 6.0 1270.0 M 24.0 1276.0 L 24.0 1288.0 M 998.0 1270.0 L 1010.0 1270.0 M 992.0 1276.0 L 992.0 1288.0",
+      "stroke": {
+        "color": "#46524C",
+        "width": 1.2
+      },
+      "opacity": 0.75
+    },
+    {
+      "id": "drafting_grid",
+      "type": "path",
+      "box": {
+        "x": 56,
+        "y": 118,
+        "width": 968,
+        "height": 842
+      },
+      "d": "M 88.0 0.0 L 88.0 842.0 M 176.0 0.0 L 176.0 842.0 M 264.0 0.0 L 264.0 842.0 M 352.0 0.0 L 352.0 842.0 M 440.0 0.0 L 440.0 842.0 M 528.0 0.0 L 528.0 842.0 M 616.0 0.0 L 616.0 842.0 M 704.0 0.0 L 704.0 842.0 M 792.0 0.0 L 792.0 842.0 M 880.0 0.0 L 880.0 842.0 M 0.0 84.0 L 968.0 84.0 M 0.0 168.0 L 968.0 168.0 M 0.0 252.0 L 968.0 252.0 M 0.0 336.0 L 968.0 336.0 M 0.0 420.0 L 968.0 420.0 M 0.0 504.0 L 968.0 504.0 M 0.0 588.0 L 968.0 588.0 M 0.0 672.0 L 968.0 672.0 M 0.0 756.0 L 968.0 756.0",
+      "stroke": {
+        "color": "#151B1816",
+        "width": 1.0
+      }
+    },
+    {
+      "id": "ruler_ticks",
+      "type": "path",
+      "box": {
+        "x": 56,
+        "y": 118,
+        "width": 968,
+        "height": 842
+      },
+      "d": "M 22.0 0.0 L 22.0 5.0 M 44.0 0.0 L 44.0 5.0 M 66.0 0.0 L 66.0 5.0 M 88.0 0.0 L 88.0 9.0 M 110.0 0.0 L 110.0 5.0 M 132.0 0.0 L 132.0 5.0 M 154.0 0.0 L 154.0 5.0 M 176.0 0.0 L 176.0 9.0 M 198.0 0.0 L 198.0 5.0 M 220.0 0.0 L 220.0 5.0 M 242.0 0.0 L 242.0 5.0 M 264.0 0.0 L 264.0 9.0 M 286.0 0.0 L 286.0 5.0 M 308.0 0.0 L 308.0 5.0 M 330.0 0.0 L 330.0 5.0 M 352.0 0.0 L 352.0 9.0 M 374.0 0.0 L 374.0 5.0 M 396.0 0.0 L 396.0 5.0 M 418.0 0.0 L 418.0 5.0 M 440.0 0.0 L 440.0 9.0 M 462.0 0.0 L 462.0 5.0 M 484.0 0.0 L 484.0 5.0 M 506.0 0.0 L 506.0 5.0 M 528.0 0.0 L 528.0 9.0 M 550.0 0.0 L 550.0 5.0 M 572.0 0.0 L 572.0 5.0 M 594.0 0.0 L 594.0 5.0 M 616.0 0.0 L 616.0 9.0 M 638.0 0.0 L 638.0 5.0 M 660.0 0.0 L 660.0 5.0 M 682.0 0.0 L 682.0 5.0 M 704.0 0.0 L 704.0 9.0 M 726.0 0.0 L 726.0 5.0 M 748.0 0.0 L 748.0 5.0 M 770.0 0.0 L 770.0 5.0 M 792.0 0.0 L 792.0 9.0 M 814.0 0.0 L 814.0 5.0 M 836.0 0.0 L 836.0 5.0 M 858.0 0.0 L 858.0 5.0 M 880.0 0.0 L 880.0 9.0 M 902.0 0.0 L 902.0 5.0 M 924.0 0.0 L 924.0 5.0 M 946.0 0.0 L 946.0 5.0 M 0.0 21.0 L 5.0 21.0 M 0.0 42.0 L 5.0 42.0 M 0.0 63.0 L 5.0 63.0 M 0.0 84.0 L 9.0 84.0 M 0.0 105.0 L 5.0 105.0 M 0.0 126.0 L 5.0 126.0 M 0.0 147.0 L 5.0 147.0 M 0.0 168.0 L 9.0 168.0 M 0.0 189.0 L 5.0 189.0 M 0.0 210.0 L 5.0 210.0 M 0.0 231.0 L 5.0 231.0 M 0.0 252.0 L 9.0 252.0 M 0.0 273.0 L 5.0 273.0 M 0.0 294.0 L 5.0 294.0 M 0.0 315.0 L 5.0 315.0 M 0.0 336.0 L 9.0 336.0 M 0.0 357.0 L 5.0 357.0 M 0.0 378.0 L 5.0 378.0 M 0.0 399.0 L 5.0 399.0 M 0.0 420.0 L 9.0 420.0 M 0.0 441.0 L 5.0 441.0 M 0.0 462.0 L 5.0 462.0 M 0.0 483.0 L 5.0 483.0 M 0.0 504.0 L 9.0 504.0 M 0.0 525.0 L 5.0 525.0 M 0.0 546.0 L 5.0 546.0 M 0.0 567.0 L 5.0 567.0 M 0.0 588.0 L 9.0 588.0 M 0.0 609.0 L 5.0 609.0 M 0.0 630.0 L 5.0 630.0 M 0.0 651.0 L 5.0 651.0 M 0.0 672.0 L 9.0 672.0 M 0.0 693.0 L 5.0 693.0 M 0.0 714.0 L 5.0 714.0 M 0.0 735.0 L 5.0 735.0 M 0.0 756.0 L 9.0 756.0 M 0.0 777.0 L 5.0 777.0 M 0.0 798.0 L 5.0 798.0 M 0.0 819.0 L 5.0 819.0",
+      "stroke": {
+        "color": "#151B1848",
+        "width": 1.0
+      }
+    },
+    {
+      "id": "plate_dividers",
+      "type": "path",
+      "box": {
+        "x": 54,
+        "y": 50,
+        "width": 972,
+        "height": 1250
+      },
+      "d": "M 2 68 L 970 68 M 712 2 L 712 68 M 2 910 L 970 910 M 2 1092 L 970 1092 M 522 1092 L 522 1248",
+      "stroke": {
+        "color": "#151B18",
+        "width": 1.4
+      },
+      "opacity": 0.88
+    },
+    {
+      "id": "header_plate_title",
+      "type": "text",
+      "text": "PLATE IV \u00b7 CANTILEVER NO. 33 \u00b7 DESSAU, 1927",
+      "font": "ultrafast:mono",
+      "size": 20,
+      "weight": 500,
+      "tracking": 1.1,
+      "color": "#151B18",
+      "box": {
+        "x": 80,
+        "y": 73,
+        "width": 674
+      }
+    },
+    {
+      "id": "header_scale",
+      "type": "text",
+      "text": "SCALE 1 : 1.35",
+      "font": "ultrafast:mono",
+      "size": 20,
+      "weight": 500,
+      "tracking": 1.1,
+      "align": "right",
+      "color": "#46524C",
+      "skim": true,
+      "box": {
+        "x": 776,
+        "y": 73,
+        "width": 226
+      }
+    },
+    {
+      "id": "floor_datum_line",
+      "type": "path",
+      "box": {
+        "x": 110,
+        "y": 848,
+        "width": 860,
+        "height": 10
+      },
+      "d": "M 2 4 L 858 4",
+      "stroke": {
+        "color": "#151B18",
+        "width": 1.8
+      },
+      "trim_end": [
+        {
+          "t": -0.35,
+          "v": 0.0,
+          "ease": "out_cubic"
+        },
+        {
+          "t": 0.45,
+          "v": 1.0
+        }
+      ]
+    },
+    {
+      "id": "floor_ground_hatch",
+      "type": "path",
+      "box": {
+        "x": 200,
+        "y": 850,
+        "width": 565,
+        "height": 18
+      },
+      "d": "M 16.0 2.0 L 6.0 13.0 M 31.0 2.0 L 21.0 13.0 M 46.0 2.0 L 36.0 13.0 M 61.0 2.0 L 51.0 13.0 M 76.0 2.0 L 66.0 13.0 M 91.0 2.0 L 81.0 13.0 M 106.0 2.0 L 96.0 13.0 M 121.0 2.0 L 111.0 13.0 M 136.0 2.0 L 126.0 13.0 M 151.0 2.0 L 141.0 13.0 M 166.0 2.0 L 156.0 13.0 M 181.0 2.0 L 171.0 13.0 M 196.0 2.0 L 186.0 13.0 M 211.0 2.0 L 201.0 13.0 M 226.0 2.0 L 216.0 13.0 M 241.0 2.0 L 231.0 13.0 M 256.0 2.0 L 246.0 13.0 M 271.0 2.0 L 261.0 13.0 M 286.0 2.0 L 276.0 13.0 M 301.0 2.0 L 291.0 13.0 M 316.0 2.0 L 306.0 13.0 M 331.0 2.0 L 321.0 13.0 M 346.0 2.0 L 336.0 13.0 M 361.0 2.0 L 351.0 13.0 M 376.0 2.0 L 366.0 13.0 M 391.0 2.0 L 381.0 13.0 M 406.0 2.0 L 396.0 13.0 M 421.0 2.0 L 411.0 13.0 M 436.0 2.0 L 426.0 13.0 M 451.0 2.0 L 441.0 13.0 M 466.0 2.0 L 456.0 13.0 M 481.0 2.0 L 471.0 13.0 M 496.0 2.0 L 486.0 13.0 M 511.0 2.0 L 501.0 13.0 M 526.0 2.0 L 516.0 13.0 M 541.0 2.0 L 531.0 13.0",
+      "stroke": {
+        "color": "#151B1855",
+        "width": 1.1
+      },
+      "in": 0.25,
+      "trim_end": [
+        {
+          "t": 0.25,
+          "v": 0.0,
+          "ease": "out_cubic"
+        },
+        {
+          "t": 1.15,
+          "v": 1.0
+        }
+      ]
+    },
+    {
+      "id": "guide_plumb_line",
+      "type": "path",
+      "box": {
+        "x": 244,
+        "y": 279,
+        "width": 8,
+        "height": 577
+      },
+      "d": "M 4.00 4.00 L 4.00 573.00",
+      "stroke": {
+        "color": "#46524C70",
+        "width": 1.1
+      },
+      "dash": [
+        5,
+        6
+      ],
+      "trim_end": [
+        {
+          "t": -0.45,
+          "v": 0.0,
+          "ease": "out_cubic"
+        },
+        {
+          "t": 0.55,
+          "v": 1.0
+        }
+      ]
+    },
+    {
+      "id": "guide_knee_radius_circle",
+      "type": "path",
+      "box": {
+        "x": 597.0,
+        "y": 526.78,
+        "width": 108,
+        "height": 108
+      },
+      "d": "M 54.00 6.00 C 80.51 6.00 102.00 27.49 102.00 54.00 C 102.00 80.51 80.51 102.00 54.00 102.00 C 27.49 102.00 6.00 80.51 6.00 54.00 C 6.00 27.49 27.49 6.00 54.00 6.00 Z M 47.00 54.00 L 61.00 54.00 M 54.00 47.00 L 54.00 61.00 M 54.00 54.00 L 87.90 20.10",
+      "stroke": {
+        "color": "#46524C70",
+        "width": 1.1
+      },
+      "dash": [
+        4,
+        5
+      ],
+      "in": "@bends",
+      "trim_end": [
+        {
+          "t": "@bends",
+          "v": 0.0,
+          "ease": "snappy"
+        },
+        {
+          "t": "@bends + 0.50s",
+          "v": 1.0
+        }
+      ]
+    },
+    {
+      "id": "guide_bot_radius_circle",
+      "type": "path",
+      "box": {
+        "x": 597.0,
+        "y": 740.0,
+        "width": 108,
+        "height": 108
+      },
+      "d": "M 102.00 54.00 C 102.00 80.51 80.51 102.00 54.00 102.00 C 27.49 102.00 6.00 80.51 6.00 54.00 C 6.00 27.49 27.49 6.00 54.00 6.00 C 80.51 6.00 102.00 27.49 102.00 54.00 Z M 47.00 54.00 L 61.00 54.00 M 54.00 47.00 L 54.00 61.00",
+      "stroke": {
+        "color": "#46524C70",
+        "width": 1.1
+      },
+      "dash": [
+        4,
+        5
+      ],
+      "in": "@bends + 0.42s",
+      "trim_end": [
+        {
+          "t": "@bends + 0.42s",
+          "v": 0.0,
+          "ease": "snappy"
+        },
+        {
+          "t": "@bends + 0.90s",
+          "v": 1.0
+        }
+      ]
+    },
+    {
+      "id": "label_radius_r64",
+      "type": "text",
+      "text": "R 64",
+      "font": "ultrafast:mono",
+      "size": 20,
+      "weight": 500,
+      "color": "#46524C",
+      "skim": true,
+      "in": "@bends + 0.48s",
+      "box": {
+        "x": 546,
+        "y": 594,
+        "width": 58
+      }
+    },
+    {
+      "id": "guide_rake_arc",
+      "type": "path",
+      "box": {
+        "x": 244,
+        "y": 486,
+        "width": 56,
+        "height": 22
+      },
+      "d": "M 48.69 8.09 C 34.02 11.35 19.03 13.00 4.00 13.00",
+      "stroke": {
+        "color": "#1B4D7A",
+        "width": 1.5
+      },
+      "in": 0.45,
+      "trim_end": [
+        {
+          "t": 0.45,
+          "v": 0.0,
+          "ease": "snappy"
+        },
+        {
+          "t": 0.85,
+          "v": 1.0
+        }
+      ]
+    },
+    {
+      "id": "label_rake_deg",
+      "type": "text",
+      "text": "12.5\u00b0",
+      "font": "ultrafast:mono",
+      "size": 20,
+      "weight": 500,
+      "align": "right",
+      "color": "#1B4D7A",
+      "skim": true,
+      "in": 0.82,
+      "box": {
+        "x": 172,
+        "y": 484,
+        "width": 68
+      }
+    },
+    {
+      "id": "joint_under_seat_ring",
+      "type": "path",
+      "box": {
+        "x": 360.2,
+        "y": 547.7,
+        "width": 23.6,
+        "height": 23.6
+      },
+      "d": "M 20.60 11.80 C 20.60 16.66 16.66 20.60 11.80 20.60 C 6.94 20.60 3.00 16.66 3.00 11.80 C 3.00 6.94 6.94 3.00 11.80 3.00 C 16.66 3.00 20.60 6.94 20.60 11.80 Z",
+      "fill": "#E7EBE4",
+      "stroke": {
+        "color": "#151B18",
+        "width": 2.6
+      },
+      "in": 0.34,
+      "opacity": [
+        {
+          "t": 0.34,
+          "v": 0.0,
+          "ease": "snappy"
+        },
+        {
+          "t": 0.48000000000000004,
+          "v": 1.0
+        }
+      ]
+    },
+    {
+      "id": "joint_under_seat_bore",
+      "type": "path",
+      "box": {
+        "x": 363.2,
+        "y": 550.7,
+        "width": 17.6,
+        "height": 17.6
+      },
+      "d": "M 13.38 8.80 C 13.38 11.33 11.33 13.38 8.80 13.38 C 6.27 13.38 4.22 11.33 4.22 8.80 C 4.22 6.27 6.27 4.22 8.80 4.22 C 11.33 4.22 13.38 6.27 13.38 8.80 Z",
+      "fill": "#CED4CB",
+      "stroke": {
+        "color": "#151B18",
+        "width": 1.6
+      },
+      "in": 0.34,
+      "opacity": [
+        {
+          "t": 0.38,
+          "v": 0.0,
+          "ease": "snappy"
+        },
+        {
+          "t": 0.5,
+          "v": 1.0
+        }
+      ]
+    },
+    {
+      "id": "chair_centerline",
+      "type": "path",
+      "box": {
+        "x": 232,
+        "y": 268,
+        "width": 496,
+        "height": 598
+      },
+      "d": "M 26.00 25.00 L 74.05 241.24 C 78.66 261.96 97.40 276.44 118.61 275.67 L 417.26 264.81 C 444.43 263.82 467.00 285.58 467.00 312.78 L 467.00 526.00 C 467.00 552.51 445.51 574.00 419.00 574.00 L 42.00 574.00",
+      "stroke": {
+        "color": "#1B4D7A",
+        "width": 1.6
+      },
+      "dash": [
+        14,
+        5,
+        3,
+        5
+      ],
+      "opacity": 0.78,
+      "trim_end": [
+        {
+          "t": -0.78,
+          "v": 0.0,
+          "ease": {
+            "bezier": [
+              0.22,
+              0.14,
+              0.34,
+              1.0
+            ]
+          }
+        },
+        {
+          "t": 0.92,
+          "v": 1.0
+        }
+      ]
+    },
+    {
+      "id": "chair_tube_outer",
+      "type": "path",
+      "box": {
+        "x": 232,
+        "y": 268,
+        "width": 496,
+        "height": 598
+      },
+      "d": "M 26.00 25.00 L 74.05 241.24 C 78.66 261.96 97.40 276.44 118.61 275.67 L 417.26 264.81 C 444.43 263.82 467.00 285.58 467.00 312.78 L 467.00 526.00 C 467.00 552.51 445.51 574.00 419.00 574.00 L 42.00 574.00",
+      "stroke": {
+        "color": "#151B18",
+        "width": 20.0
+      },
+      "cap": "round",
+      "join": "round",
+      "trim_end": [
+        {
+          "t": -0.46,
+          "v": 0.0,
+          "ease": {
+            "bezier": [
+              0.22,
+              0.14,
+              0.34,
+              1.0
+            ]
+          }
+        },
+        {
+          "t": 1.64,
+          "v": 1.0
+        }
+      ]
+    },
+    {
+      "id": "chair_tube_core",
+      "type": "path",
+      "box": {
+        "x": 232,
+        "y": 268,
+        "width": 496,
+        "height": 598
+      },
+      "d": "M 26.00 25.00 L 74.05 241.24 C 78.66 261.96 97.40 276.44 118.61 275.67 L 417.26 264.81 C 444.43 263.82 467.00 285.58 467.00 312.78 L 467.00 526.00 C 467.00 552.51 445.51 574.00 419.00 574.00 L 42.00 574.00",
+      "stroke": {
+        "color": "#E7EBE4",
+        "width": 14.4
+      },
+      "cap": "round",
+      "join": "round",
+      "trim_end": [
+        {
+          "t": -0.415,
+          "v": 0.0,
+          "ease": {
+            "bezier": [
+              0.22,
+              0.14,
+              0.34,
+              1.0
+            ]
+          }
+        },
+        {
+          "t": 1.685,
+          "v": 1.0
+        }
+      ]
+    },
+    {
+      "id": "chair_tube_shade",
+      "type": "path",
+      "box": {
+        "x": 232,
+        "y": 268,
+        "width": 496,
+        "height": 598
+      },
+      "d": "M 28.20 27.20 L 76.25 243.44 C 80.86 264.16 99.60 278.64 120.81 277.87 L 419.46 267.01 C 446.63 266.02 469.20 287.78 469.20 314.98 L 469.20 528.20 C 469.20 554.71 447.71 576.20 421.20 576.20 L 44.20 576.20",
+      "stroke": {
+        "color": "#B2BCB0",
+        "width": 2.8
+      },
+      "cap": "round",
+      "join": "round",
+      "opacity": 0.85,
+      "trim_end": [
+        {
+          "t": -0.39,
+          "v": 0.0,
+          "ease": {
+            "bezier": [
+              0.22,
+              0.14,
+              0.34,
+              1.0
+            ]
+          }
+        },
+        {
+          "t": 1.71,
+          "v": 1.0
+        }
+      ]
+    },
+    {
+      "id": "chair_tube_specular",
+      "type": "path",
+      "box": {
+        "x": 232,
+        "y": 268,
+        "width": 496,
+        "height": 598
+      },
+      "d": "M 23.60 22.60 L 71.65 238.84 C 76.26 259.56 95.00 274.04 116.21 273.27 L 414.86 262.41 C 442.03 261.42 464.60 283.18 464.60 310.38 L 464.60 523.60 C 464.60 550.11 443.11 571.60 416.60 571.60 L 39.60 571.60",
+      "stroke": {
+        "color": "#F7F9F5",
+        "width": 2.6
+      },
+      "cap": "round",
+      "join": "round",
+      "opacity": 0.95,
+      "trim_end": [
+        {
+          "t": -0.37,
+          "v": 0.0,
+          "ease": {
+            "bezier": [
+              0.22,
+              0.14,
+              0.34,
+              1.0
+            ]
+          }
+        },
+        {
+          "t": 1.73,
+          "v": 1.0
+        }
+      ]
+    },
+    {
+      "id": "joint_back_top_ring",
+      "type": "path",
+      "box": {
+        "x": 245.0,
+        "y": 280.0,
+        "width": 26.0,
+        "height": 26.0
+      },
+      "d": "M 23.00 13.00 C 23.00 18.52 18.52 23.00 13.00 23.00 C 7.48 23.00 3.00 18.52 3.00 13.00 C 3.00 7.48 7.48 3.00 13.00 3.00 C 18.52 3.00 23.00 7.48 23.00 13.00 Z",
+      "fill": "#E7EBE4",
+      "stroke": {
+        "color": "#151B18",
+        "width": 2.6
+      },
+      "opacity": [
+        {
+          "t": -0.1,
+          "v": 0.0,
+          "ease": "snappy"
+        },
+        {
+          "t": 0.04000000000000001,
+          "v": 1.0
+        }
+      ]
+    },
+    {
+      "id": "joint_back_top_bore",
+      "type": "path",
+      "box": {
+        "x": 248.0,
+        "y": 283.0,
+        "width": 20.0,
+        "height": 20.0
+      },
+      "d": "M 15.20 10.00 C 15.20 12.87 12.87 15.20 10.00 15.20 C 7.13 15.20 4.80 12.87 4.80 10.00 C 4.80 7.13 7.13 4.80 10.00 4.80 C 12.87 4.80 15.20 7.13 15.20 10.00 Z",
+      "fill": "#CED4CB",
+      "stroke": {
+        "color": "#151B18",
+        "width": 1.6
+      },
+      "opacity": [
+        {
+          "t": -0.060000000000000005,
+          "v": 0.0,
+          "ease": "snappy"
+        },
+        {
+          "t": 0.06,
+          "v": 1.0
+        }
+      ]
+    },
+    {
+      "id": "joint_runner_end_ring",
+      "type": "path",
+      "box": {
+        "x": 261.0,
+        "y": 829.0,
+        "width": 26.0,
+        "height": 26.0
+      },
+      "d": "M 23.00 13.00 C 23.00 18.52 18.52 23.00 13.00 23.00 C 7.48 23.00 3.00 18.52 3.00 13.00 C 3.00 7.48 7.48 3.00 13.00 3.00 C 18.52 3.00 23.00 7.48 23.00 13.00 Z",
+      "fill": "#E7EBE4",
+      "stroke": {
+        "color": "#151B18",
+        "width": 2.6
+      },
+      "in": 1.56,
+      "opacity": [
+        {
+          "t": 1.56,
+          "v": 0.0,
+          "ease": "snappy"
+        },
+        {
+          "t": 1.7000000000000002,
+          "v": 1.0
+        }
+      ]
+    },
+    {
+      "id": "joint_runner_end_bore",
+      "type": "path",
+      "box": {
+        "x": 264.0,
+        "y": 832.0,
+        "width": 20.0,
+        "height": 20.0
+      },
+      "d": "M 15.20 10.00 C 15.20 12.87 12.87 15.20 10.00 15.20 C 7.13 15.20 4.80 12.87 4.80 10.00 C 4.80 7.13 7.13 4.80 10.00 4.80 C 12.87 4.80 15.20 7.13 15.20 10.00 Z",
+      "fill": "#CED4CB",
+      "stroke": {
+        "color": "#151B18",
+        "width": 1.6
+      },
+      "in": 1.56,
+      "opacity": [
+        {
+          "t": 1.6,
+          "v": 0.0,
+          "ease": "snappy"
+        },
+        {
+          "t": 1.72,
+          "v": 1.0
+        }
+      ]
+    },
+    {
+      "id": "floor_glide_0",
+      "type": "rect",
+      "in": 1.18,
+      "box": {
+        "x": 608,
+        "y": 849,
+        "width": 28,
+        "height": 4
+      },
+      "fill": "#151B18"
+    },
+    {
+      "id": "floor_glide_1",
+      "type": "rect",
+      "in": 1.44,
+      "box": {
+        "x": 348,
+        "y": 849,
+        "width": 28,
+        "height": 4
+      },
+      "fill": "#151B18"
+    },
+    {
+      "id": "slings_group",
+      "type": "group",
+      "in": "@slings",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "width": 1080,
+        "height": 1350
+      },
+      "children": [
+        {
+          "id": "leather_seat_sling",
+          "type": "path",
+          "box": {
+            "x": 352,
+            "y": 514,
+            "width": 298,
+            "height": 42
+          },
+          "d": "M 5.58 17.91 L 291.58 7.51 L 291.95 17.50 L 5.95 27.90 Z",
+          "fill": "#1B211F",
+          "stroke": {
+            "color": "#151B18",
+            "width": 1.6
+          },
+          "mask": {
+            "mode": "alpha",
+            "node": {
+              "type": "rect",
+              "box": {
+                "x": 352,
+                "y": 514,
+                "width": 298,
+                "height": 42
+              },
+              "fill": "#ffffff",
+              "transform": {
+                "anchor": [
+                  0.0,
+                  0.5
+                ],
+                "scale": [
+                  {
+                    "t": "@slings",
+                    "v": [
+                      0.0,
+                      1.0
+                    ],
+                    "ease": "snappy"
+                  },
+                  {
+                    "t": "@slings + 0.48s",
+                    "v": [
+                      1.0,
+                      1.0
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "id": "leather_seat_stitch",
+          "type": "path",
+          "box": {
+            "x": 352,
+            "y": 514,
+            "width": 298,
+            "height": 42
+          },
+          "d": "M 11.77 23.20 L 285.77 12.80",
+          "stroke": {
+            "color": "#5A6760",
+            "width": 1.4
+          },
+          "dash": [
+            5,
+            4
+          ],
+          "trim_end": [
+            {
+              "t": "@slings + 0.14s",
+              "v": 0.0,
+              "ease": "snappy"
+            },
+            {
+              "t": "@slings + 0.52s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "seat_strap_0",
+          "type": "rect",
+          "box": {
+            "x": 412.0,
+            "y": 550.1,
+            "width": 16,
+            "height": 6
+          },
+          "fill": "#1B211F",
+          "opacity": [
+            {
+              "t": 1.94,
+              "v": 0.0,
+              "ease": "hold"
+            },
+            {
+              "t": 1.96,
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "seat_strap_1",
+          "type": "rect",
+          "box": {
+            "x": 494.0,
+            "y": 547.2,
+            "width": 16,
+            "height": 6
+          },
+          "fill": "#1B211F",
+          "opacity": [
+            {
+              "t": 2.01,
+              "v": 0.0,
+              "ease": "hold"
+            },
+            {
+              "t": 2.03,
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "seat_strap_2",
+          "type": "rect",
+          "box": {
+            "x": 576.0,
+            "y": 544.2,
+            "width": 16,
+            "height": 6
+          },
+          "fill": "#1B211F",
+          "opacity": [
+            {
+              "t": 2.08,
+              "v": 0.0,
+              "ease": "hold"
+            },
+            {
+              "t": 2.1,
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "leather_backrest_sling",
+          "type": "path",
+          "box": {
+            "x": 244,
+            "y": 300,
+            "width": 72,
+            "height": 184
+          },
+          "d": "M 29.24 3.95 L 63.95 160.14 L 39.54 165.57 L 4.83 9.38 Z",
+          "fill": "#1B211F",
+          "stroke": {
+            "color": "#151B18",
+            "width": 1.6
+          },
+          "mask": {
+            "mode": "alpha",
+            "node": {
+              "type": "rect",
+              "box": {
+                "x": 244,
+                "y": 300,
+                "width": 72,
+                "height": 184
+              },
+              "fill": "#ffffff",
+              "transform": {
+                "anchor": [
+                  0.5,
+                  0.0
+                ],
+                "scale": [
+                  {
+                    "t": "@slings + 0.12s",
+                    "v": [
+                      1.0,
+                      0.0
+                    ],
+                    "ease": "heavy_settle"
+                  },
+                  {
+                    "t": "@slings + 0.62s",
+                    "v": [
+                      1.0,
+                      1.0
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "id": "leather_backrest_stitch",
+          "type": "path",
+          "box": {
+            "x": 244,
+            "y": 300,
+            "width": 72,
+            "height": 184
+          },
+          "d": "M 23.38 11.26 L 58.09 155.45",
+          "stroke": {
+            "color": "#5A6760",
+            "width": 1.4
+          },
+          "dash": [
+            5,
+            4
+          ],
+          "trim_end": [
+            {
+              "t": "@slings + 0.24s",
+              "v": 0.0,
+              "ease": "snappy"
+            },
+            {
+              "t": "@slings + 0.66s",
+              "v": 1.0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "metrology_group",
+      "type": "group",
+      "in": "@metrology",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "width": 1080,
+        "height": 1350
+      },
+      "children": [
+        {
+          "id": "dim_790_ext",
+          "type": "path",
+          "box": {
+            "x": 132,
+            "y": 278,
+            "width": 112,
+            "height": 580
+          },
+          "d": "M 108 5 L 2 5 M 108 574 L 2 574",
+          "stroke": {
+            "color": "#46524C",
+            "width": 1.2
+          },
+          "trim_end": [
+            {
+              "t": "@metrology",
+              "v": 0.0,
+              "ease": "snappy"
+            },
+            {
+              "t": "@metrology + 0.28s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "dim_790_shaft",
+          "type": "path",
+          "box": {
+            "x": 140,
+            "y": 280,
+            "width": 12,
+            "height": 576
+          },
+          "d": "M 6 254 L 6 3 M 6 320 L 6 572",
+          "stroke": {
+            "color": "#151B18",
+            "width": 1.5
+          },
+          "trim_end": [
+            {
+              "t": "@metrology + 0.14s",
+              "v": 0.0,
+              "ease": "out_expo"
+            },
+            {
+              "t": "@metrology + 0.56s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "dim_790_ticks",
+          "type": "path",
+          "box": {
+            "x": 134,
+            "y": 272,
+            "width": 24,
+            "height": 592
+          },
+          "d": "M 4.00 19.00 L 20.00 3.00 M 4.00 588.00 L 20.00 572.00",
+          "stroke": {
+            "color": "#151B18",
+            "width": 2.2
+          },
+          "opacity": [
+            {
+              "t": "@metrology + 0.42s",
+              "v": 0.0,
+              "ease": "hold"
+            },
+            {
+              "t": "@metrology + 0.44s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "dim_790_value",
+          "type": "text",
+          "number": [
+            {
+              "t": "@metrology + 0.20s",
+              "v": 0,
+              "ease": "out_expo"
+            },
+            {
+              "t": "@metrology + 0.66s",
+              "v": 790
+            }
+          ],
+          "decimals": 0,
+          "suffix": " mm",
+          "font": "ultrafast:mono",
+          "size": 24,
+          "weight": 600,
+          "features": "tnum",
+          "align": "center",
+          "color": "#151B18",
+          "box": {
+            "x": 76,
+            "y": 553,
+            "width": 140
+          },
+          "opacity": [
+            {
+              "t": "@metrology + 0.18s",
+              "v": 0.0,
+              "ease": "hold"
+            },
+            {
+              "t": "@metrology + 0.20s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "dim_460_ext",
+          "type": "path",
+          "box": {
+            "x": 670,
+            "y": 518,
+            "width": 190,
+            "height": 338
+          },
+          "d": "M 2 3 L 186 3 M 46 334 L 186 334",
+          "stroke": {
+            "color": "#1B4D7A",
+            "width": 1.25
+          },
+          "opacity": 0.82,
+          "trim_end": [
+            {
+              "t": "@metrology + 0.12s",
+              "v": 0.0,
+              "ease": "snappy"
+            },
+            {
+              "t": "@metrology + 0.40s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "dim_460_shaft",
+          "type": "path",
+          "box": {
+            "x": 836,
+            "y": 518,
+            "width": 12,
+            "height": 338
+          },
+          "d": "M 6 136 L 6 3 M 6 202 L 6 334",
+          "stroke": {
+            "color": "#1B4D7A",
+            "width": 1.6
+          },
+          "trim_end": [
+            {
+              "t": "@metrology + 0.26s",
+              "v": 0.0,
+              "ease": "out_expo"
+            },
+            {
+              "t": "@metrology + 0.68s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "dim_460_ticks",
+          "type": "path",
+          "box": {
+            "x": 830,
+            "y": 510,
+            "width": 24,
+            "height": 354
+          },
+          "d": "M 4.00 19.00 L 20.00 3.00 M 4.00 350.00 L 20.00 334.00",
+          "stroke": {
+            "color": "#1B4D7A",
+            "width": 2.2
+          },
+          "opacity": [
+            {
+              "t": "@metrology + 0.54s",
+              "v": 0.0,
+              "ease": "hold"
+            },
+            {
+              "t": "@metrology + 0.56s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "dim_460_value",
+          "type": "text",
+          "number": [
+            {
+              "t": "@metrology + 0.30s",
+              "v": 0,
+              "ease": "out_expo"
+            },
+            {
+              "t": "@metrology + 0.76s",
+              "v": 460
+            }
+          ],
+          "decimals": 0,
+          "suffix": " mm",
+          "font": "ultrafast:mono",
+          "size": 24,
+          "weight": 600,
+          "features": "tnum",
+          "align": "center",
+          "color": "#1B4D7A",
+          "box": {
+            "x": 772,
+            "y": 673,
+            "width": 140
+          },
+          "opacity": [
+            {
+              "t": "@metrology + 0.28s",
+              "v": 0.0,
+              "ease": "hold"
+            },
+            {
+              "t": "@metrology + 0.30s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "dim_640_ext",
+          "type": "path",
+          "box": {
+            "x": 244,
+            "y": 862,
+            "width": 470,
+            "height": 62
+          },
+          "d": "M 4 2 L 4 58 M 465 2 L 465 58",
+          "stroke": {
+            "color": "#46524C",
+            "width": 1.2
+          },
+          "trim_end": [
+            {
+              "t": "@metrology + 0.20s",
+              "v": 0.0,
+              "ease": "snappy"
+            },
+            {
+              "t": "@metrology + 0.44s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "dim_640_shaft",
+          "type": "path",
+          "box": {
+            "x": 246,
+            "y": 902,
+            "width": 466,
+            "height": 12
+          },
+          "d": "M 166 6 L 2 6 M 300 6 L 463 6",
+          "stroke": {
+            "color": "#46524C",
+            "width": 1.4
+          },
+          "trim_end": [
+            {
+              "t": "@metrology + 0.32s",
+              "v": 0.0,
+              "ease": "out_expo"
+            },
+            {
+              "t": "@metrology + 0.70s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "dim_640_ticks",
+          "type": "path",
+          "box": {
+            "x": 238,
+            "y": 898,
+            "width": 482,
+            "height": 20
+          },
+          "d": "M 2.50 17.50 L 17.50 2.50 M 463.50 17.50 L 478.50 2.50",
+          "stroke": {
+            "color": "#46524C",
+            "width": 1.8
+          },
+          "opacity": [
+            {
+              "t": "@metrology + 0.60s",
+              "v": 0.0,
+              "ease": "hold"
+            },
+            {
+              "t": "@metrology + 0.62s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "dim_640_value",
+          "type": "text",
+          "number": [
+            {
+              "t": "@metrology + 0.34s",
+              "v": 0,
+              "ease": "out_expo"
+            },
+            {
+              "t": "@metrology + 0.74s",
+              "v": 640
+            }
+          ],
+          "decimals": 0,
+          "suffix": " mm",
+          "font": "ultrafast:mono",
+          "size": 22,
+          "weight": 500,
+          "features": "tnum",
+          "align": "center",
+          "color": "#46524C",
+          "skim": true,
+          "box": {
+            "x": 412,
+            "y": 895,
+            "width": 134
+          },
+          "opacity": [
+            {
+              "t": "@metrology + 0.32s",
+              "v": 0.0,
+              "ease": "hold"
+            },
+            {
+              "t": "@metrology + 0.34s",
+              "v": 1.0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "section_group",
+      "type": "group",
+      "in": "@section",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "width": 1080,
+        "height": 1350
+      },
+      "children": [
+        {
+          "id": "section_cut_plane",
+          "type": "path",
+          "box": {
+            "x": 526,
+            "y": 497.07,
+            "width": 12,
+            "height": 80
+          },
+          "d": "M 6 4.0 L 6 22.0 M 6 56.0 L 6 74.0",
+          "stroke": {
+            "color": "#1B4D7A",
+            "width": 2.4
+          }
+        },
+        {
+          "id": "section_cut_label_a",
+          "type": "text",
+          "text": "A",
+          "font": "ultrafast:mono",
+          "size": 20,
+          "weight": 600,
+          "color": "#1B4D7A",
+          "skim": true,
+          "align": "center",
+          "box": {
+            "x": 518,
+            "y": 473.1,
+            "width": 28
+          }
+        },
+        {
+          "id": "section_callout_leader",
+          "type": "path",
+          "box": {
+            "x": 540,
+            "y": 350,
+            "width": 228,
+            "height": 150
+          },
+          "d": "M 4 146 L 146 4 L 224 4",
+          "stroke": {
+            "color": "#1B4D7A",
+            "width": 1.4
+          },
+          "dash": [
+            6,
+            4
+          ],
+          "trim_end": [
+            {
+              "t": "@section + 0.04s",
+              "v": 0.0,
+              "ease": "snappy"
+            },
+            {
+              "t": "@section + 0.34s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "section_tube_wall_fill",
+          "type": "path",
+          "box": {
+            "x": 774.0,
+            "y": 230.0,
+            "width": 136.0,
+            "height": 136.0
+          },
+          "d": "M 132.00 68.00 C 132.00 103.35 103.35 132.00 68.00 132.00 C 32.65 132.00 4.00 103.35 4.00 68.00 C 4.00 32.65 32.65 4.00 68.00 4.00 C 103.35 4.00 132.00 32.65 132.00 68.00 Z",
+          "fill": "#E7EBE4",
+          "opacity": [
+            {
+              "t": "@section + 0.38s",
+              "v": 0.0,
+              "ease": "snappy"
+            },
+            {
+              "t": "@section + 0.56s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "section_tube_bore_fill",
+          "type": "path",
+          "box": {
+            "x": 787.0,
+            "y": 243.0,
+            "width": 110.0,
+            "height": 110.0
+          },
+          "d": "M 106.00 55.00 C 106.00 83.17 83.17 106.00 55.00 106.00 C 26.83 106.00 4.00 83.17 4.00 55.00 C 4.00 26.83 26.83 4.00 55.00 4.00 C 83.17 4.00 106.00 26.83 106.00 55.00 Z",
+          "fill": "#CED4CB",
+          "opacity": [
+            {
+              "t": "@section + 0.38s",
+              "v": 0.0,
+              "ease": "snappy"
+            },
+            {
+              "t": "@section + 0.56s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "section_tube_hatch",
+          "type": "path",
+          "box": {
+            "x": 774.0,
+            "y": 230.0,
+            "width": 136.0,
+            "height": 136.0
+          },
+          "d": "M 11.99 39.16 L 39.16 11.99 M 55.32 6.29 L 6.29 55.32 M 5.01 67.07 L 17.86 54.22 M 54.22 17.86 L 67.07 5.01 M 16.02 66.52 L 5.63 76.91 M 76.91 5.63 L 66.52 16.02 M 7.49 85.52 L 16.67 76.34 M 76.34 16.67 L 85.52 7.49 M 18.76 84.71 L 10.26 93.21 M 93.21 10.26 L 84.71 18.76 M 13.81 100.13 L 21.89 92.05 M 92.05 21.89 L 100.13 13.81 M 25.89 98.51 L 18.03 106.37 M 106.37 18.03 L 98.51 25.89 M 22.89 111.98 L 30.67 104.20 M 104.20 30.67 L 111.98 22.89 M 36.19 109.14 L 28.36 116.97 M 116.97 28.36 L 109.14 36.19 M 34.47 121.33 L 42.49 113.31 M 113.31 42.49 L 121.33 34.47 M 49.62 116.64 L 41.23 125.03 M 125.03 41.23 L 116.64 49.62 M 48.74 127.99 L 57.75 118.98 M 118.98 57.75 L 127.99 48.74 M 67.20 119.99 L 57.14 130.06 M 130.06 57.14 L 119.99 67.20 M 66.67 130.99 L 78.79 118.87 M 118.87 78.79 L 130.99 66.67 M 96.89 111.24 L 77.91 130.22 M 130.22 77.91 L 111.24 96.89 M 92.59 126.00 L 126.00 92.59",
+          "stroke": {
+            "color": "#1B4D7A",
+            "width": 1.5
+          },
+          "trim_end": [
+            {
+              "t": "@section + 0.42s",
+              "v": 0.0,
+              "ease": "linear"
+            },
+            {
+              "t": "@section + 0.74s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "section_outer_ring",
+          "type": "path",
+          "box": {
+            "x": 774.0,
+            "y": 230.0,
+            "width": 136.0,
+            "height": 136.0
+          },
+          "d": "M 68.00 4.00 C 103.35 4.00 132.00 32.65 132.00 68.00 C 132.00 103.35 103.35 132.00 68.00 132.00 C 32.65 132.00 4.00 103.35 4.00 68.00 C 4.00 32.65 32.65 4.00 68.00 4.00 Z",
+          "stroke": {
+            "color": "#151B18",
+            "width": 2.6
+          },
+          "trim_end": [
+            {
+              "t": "@section + 0.22s",
+              "v": 0.0,
+              "ease": "out_cubic"
+            },
+            {
+              "t": "@section + 0.60s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "section_inner_ring",
+          "type": "path",
+          "box": {
+            "x": 787.0,
+            "y": 243.0,
+            "width": 110.0,
+            "height": 110.0
+          },
+          "d": "M 55.00 106.00 C 83.17 106.00 106.00 83.17 106.00 55.00 C 106.00 26.83 83.17 4.00 55.00 4.00 C 26.83 4.00 4.00 26.83 4.00 55.00 C 4.00 83.17 26.83 106.00 55.00 106.00 Z",
+          "stroke": {
+            "color": "#151B18",
+            "width": 2.0
+          },
+          "trim_end": [
+            {
+              "t": "@section + 0.26s",
+              "v": 0.0,
+              "ease": "out_cubic"
+            },
+            {
+              "t": "@section + 0.64s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "section_centerlines",
+          "type": "path",
+          "box": {
+            "x": 758.0,
+            "y": 216.0,
+            "width": 168,
+            "height": 164
+          },
+          "d": "M 2.0 82.0 L 166.0 82.0 M 84.0 2.0 L 84.0 162.0",
+          "stroke": {
+            "color": "#46524C70",
+            "width": 1.1
+          },
+          "dash": [
+            12,
+            5,
+            3,
+            5
+          ],
+          "trim_end": [
+            {
+              "t": "@section + 0.30s",
+              "v": 0.0,
+              "ease": "snappy"
+            },
+            {
+              "t": "@section + 0.60s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "section_diam_dim",
+          "type": "path",
+          "box": {
+            "x": 774.0,
+            "y": 190,
+            "width": 136.0,
+            "height": 40
+          },
+          "d": "M 4.0 36 L 4.0 4 M 132.0 36 L 132.0 4 M 4.0 14 L 20.0 14 M 116.0 14 L 132.0 14",
+          "stroke": {
+            "color": "#46524C",
+            "width": 1.25
+          },
+          "trim_end": [
+            {
+              "t": "@section + 0.44s",
+              "v": 0.0,
+              "ease": "snappy"
+            },
+            {
+              "t": "@section + 0.70s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "section_title",
+          "type": "text",
+          "text": "SECTION A\u2013A \u00b7 5:1",
+          "font": "ultrafast:mono",
+          "size": 20,
+          "weight": 600,
+          "tracking": 1.4,
+          "align": "center",
+          "color": "#1B4D7A",
+          "skim": true,
+          "box": {
+            "x": 706,
+            "y": 146,
+            "width": 272
+          },
+          "opacity": [
+            {
+              "t": "@section + 0.26s",
+              "v": 0.0,
+              "ease": "hold"
+            },
+            {
+              "t": "@section + 0.28s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "section_diam_label",
+          "type": "text",
+          "text": "\u00d8 25.0",
+          "font": "ultrafast:mono",
+          "size": 20,
+          "weight": 600,
+          "align": "center",
+          "color": "#151B18",
+          "skim": true,
+          "box": {
+            "x": 792,
+            "y": 191,
+            "width": 100
+          },
+          "opacity": [
+            {
+              "t": "@section + 0.54s",
+              "v": 0.0,
+              "ease": "hold"
+            },
+            {
+              "t": "@section + 0.56s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "section_wall_leader",
+          "type": "path",
+          "box": {
+            "x": 866.75,
+            "y": 343.8,
+            "width": 28,
+            "height": 44
+          },
+          "d": "M 4.0 4.0 L 21.2 36.2",
+          "stroke": {
+            "color": "#1B4D7A",
+            "width": 1.5
+          },
+          "trim_end": [
+            {
+              "t": "@section + 0.56s",
+              "v": 0.0,
+              "ease": "snappy"
+            },
+            {
+              "t": "@section + 0.72s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "section_wall_dot",
+          "type": "path",
+          "box": {
+            "x": 865.75,
+            "y": 342.8,
+            "width": 10,
+            "height": 10
+          },
+          "d": "M 8.20 5.00 C 8.20 6.77 6.77 8.20 5.00 8.20 C 3.23 8.20 1.80 6.77 1.80 5.00 C 1.80 3.23 3.23 1.80 5.00 1.80 C 6.77 1.80 8.20 3.23 8.20 5.00 Z",
+          "fill": "#1B4D7A",
+          "opacity": [
+            {
+              "t": "@section + 0.54s",
+              "v": 0.0,
+              "ease": "hold"
+            },
+            {
+              "t": "@section + 0.56s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "section_wall_label",
+          "type": "text",
+          "text": "2.0 mm WALL",
+          "font": "ultrafast:mono",
+          "size": 20,
+          "weight": 500,
+          "tracking": 1.0,
+          "align": "center",
+          "color": "#46524C",
+          "skim": true,
+          "box": {
+            "x": 742,
+            "y": 388,
+            "width": 200
+          },
+          "opacity": [
+            {
+              "t": "@section + 0.64s",
+              "v": 0.0,
+              "ease": "hold"
+            },
+            {
+              "t": "@section + 0.66s",
+              "v": 1.0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hero_title_clip",
+      "type": "group",
+      "clip": true,
+      "box": {
+        "x": 82,
+        "y": 976,
+        "width": 790,
+        "height": 152
+      },
+      "children": [
+        {
+          "id": "hero_title_serif",
+          "type": "text",
+          "text": "Cantilever *No. 33*",
+          "font": "ultrafast:serif",
+          "size": 120,
+          "weight": 400,
+          "tracking": -1.5,
+          "color": "#151B18",
+          "markup": true,
+          "em_style": "italic",
+          "box": {
+            "x": 0,
+            "y": 14,
+            "width": 790
+          },
+          "transform": {
+            "translate": [
+              {
+                "t": -0.2,
+                "v": [
+                  0,
+                  32
+                ],
+                "ease": "heavy_settle"
+              },
+              {
+                "t": 0.42,
+                "v": [
+                  0,
+                  0
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "plate_index_roman",
+      "type": "text",
+      "text": "IV",
+      "font": "ultrafast:serif",
+      "style": "italic",
+      "size": 60,
+      "weight": 400,
+      "align": "right",
+      "color": "#1B4D7A",
+      "skim": true,
+      "box": {
+        "x": 890,
+        "y": 992,
+        "width": 110
+      }
+    },
+    {
+      "id": "plate_index_year",
+      "type": "text",
+      "text": "1927",
+      "font": "ultrafast:mono",
+      "size": 20,
+      "weight": 500,
+      "tracking": 2.0,
+      "align": "right",
+      "color": "#46524C",
+      "skim": true,
+      "box": {
+        "x": 890,
+        "y": 1064,
+        "width": 110
+      }
+    },
+    {
+      "id": "colophon_left_clip",
+      "type": "group",
+      "clip": true,
+      "in": "@colophon",
+      "box": {
+        "x": 82,
+        "y": 1162,
+        "width": 474,
+        "height": 118
+      },
+      "children": [
+        {
+          "id": "colophon_eyebrow",
+          "type": "text",
+          "text": "BAUHAUS \u00b7 DESSAU",
+          "font": "ultrafast:mono",
+          "size": 20,
+          "weight": 500,
+          "tracking": 1.4,
+          "color": "#46524C",
+          "skim": true,
+          "box": {
+            "x": 0,
+            "y": 8,
+            "width": 474
+          },
+          "transform": {
+            "translate": [
+              {
+                "t": "@colophon",
+                "v": [
+                  0,
+                  26
+                ],
+                "ease": "snappy"
+              },
+              {
+                "t": "@colophon + 0.34s",
+                "v": [
+                  0,
+                  0
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "colophon_subtitle",
+          "type": "text",
+          "text": "Tubular steel & leather",
+          "font": "ultrafast:serif",
+          "size": 42,
+          "weight": 400,
+          "color": "#151B18",
+          "box": {
+            "x": 0,
+            "y": 46,
+            "width": 474
+          },
+          "transform": {
+            "translate": [
+              {
+                "t": "@colophon + 0.08s",
+                "v": [
+                  0,
+                  34
+                ],
+                "ease": "snappy"
+              },
+              {
+                "t": "@colophon + 0.44s",
+                "v": [
+                  0,
+                  0
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "colophon_right_group",
+      "type": "group",
+      "in": "@colophon",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "width": 1080,
+        "height": 1350
+      },
+      "children": [
+        {
+          "id": "spec_lbl_0",
+          "type": "text",
+          "text": "TUBE",
+          "font": "ultrafast:mono",
+          "size": 20,
+          "weight": 400,
+          "tracking": 1.3,
+          "color": "#46524C",
+          "skim": true,
+          "box": {
+            "x": 604,
+            "y": 1172,
+            "width": 150
+          },
+          "opacity": [
+            {
+              "t": "@colophon + 0.12s",
+              "v": 0.0,
+              "ease": "hold"
+            },
+            {
+              "t": "@colophon + 0.14s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "spec_val_0",
+          "type": "text",
+          "text": "\u00d8 25 \u00d7 2.0 mm",
+          "font": "ultrafast:mono",
+          "size": 20,
+          "weight": 500,
+          "tracking": 0.4,
+          "align": "right",
+          "color": "#151B18",
+          "skim": true,
+          "box": {
+            "x": 760,
+            "y": 1172,
+            "width": 240
+          },
+          "opacity": [
+            {
+              "t": "@colophon + 0.12s",
+              "v": 0.0,
+              "ease": "hold"
+            },
+            {
+              "t": "@colophon + 0.14s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "spec_lbl_1",
+          "type": "text",
+          "text": "ELEVATION",
+          "font": "ultrafast:mono",
+          "size": 20,
+          "weight": 400,
+          "tracking": 1.3,
+          "color": "#46524C",
+          "skim": true,
+          "box": {
+            "x": 604,
+            "y": 1218,
+            "width": 150
+          },
+          "opacity": [
+            {
+              "t": "@colophon + 0.26s",
+              "v": 0.0,
+              "ease": "hold"
+            },
+            {
+              "t": "@colophon + 0.28s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "spec_val_1",
+          "type": "text",
+          "text": "790 \u00d7 640 mm",
+          "font": "ultrafast:mono",
+          "size": 20,
+          "weight": 600,
+          "tracking": 0.4,
+          "align": "right",
+          "color": "#1B4D7A",
+          "skim": true,
+          "box": {
+            "x": 760,
+            "y": 1218,
+            "width": 240
+          },
+          "opacity": [
+            {
+              "t": "@colophon + 0.26s",
+              "v": 0.0,
+              "ease": "hold"
+            },
+            {
+              "t": "@colophon + 0.28s",
+              "v": 1.0
+            }
+          ]
+        },
+        {
+          "id": "archive_final_rule",
+          "type": "path",
+          "box": {
+            "x": 602,
+            "y": 1263,
+            "width": 400,
+            "height": 6
+          },
+          "d": "M 2 3 L 398 3",
+          "stroke": {
+            "color": "#1B4D7A",
+            "width": 2.0
+          },
+          "trim_end": [
+            {
+              "t": "@colophon + 0.25s",
+              "v": 0.0,
+              "ease": "snappy"
+            },
+            {
+              "t": "@settle - 0.02s",
+              "v": 1.0
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

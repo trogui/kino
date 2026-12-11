@@ -1,0 +1,158 @@
+{
+  "version": "0.1",
+  "meta": {
+    "treatment": {
+      "subject": "Live 60fps browser capture of the TP-4 Dieter-Rams inspired 16-step drum sequencer",
+      "tension": "Static Braun matte-stone hardware housing vs live glowing LED pulses and tactile clicks",
+      "verb": "depress and illuminate",
+      "material": "Anodized charcoal aluminum, matte warm-stone housing, glass phosphor scope, tactile LEDs",
+      "type_voice": "Helvetica Neue industrial grotesk + tabular monospace telemetry inside live HTML",
+      "arc": "Wide architectural establishing beat -> 3 rhythmic pad illuminations -> 136 BPM turbo shift climax -> Accent Fill B -> architectural wide settle",
+      "staging": "Single-take continuous live browser capture inside anodized window_frame on Ulm concrete-slate architectural wall",
+      "risk": "Zero floating promo copy outside the window; the real 60fps interactive hardware carries 100% of the visual story"
+    }
+  },
+  "canvas": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 60,
+    "duration": 5.0,
+    "background": {
+      "kind": "linear",
+      "angle": 152,
+      "stops": [
+        { "at": 0.0, "color": "#282C31" },
+        { "at": 0.44, "color": "#1A1C20" },
+        { "at": 1.0, "color": "#101215" }
+      ]
+    }
+  },
+  "events_file": "captures/events.json",
+  "camera": {
+    "follow": {
+      "pointer": "cursor",
+      "zoom": [
+        { "t": 0.0, "v": 1.0, "ease": "heavy_settle" },
+        { "t": 0.35, "v": 1.0, "ease": "in_out_cubic" },
+        { "t": 0.72, "v": 1.14, "ease": "in_out_cubic" },
+        { "t": 3.55, "v": 1.14, "ease": "heavy_settle" },
+        { "t": 4.45, "v": 1.0 }
+      ],
+      "click_zoom": 1.45,
+      "click_hold": 0.56,
+      "dead_zone": 72,
+      "smoothing": 0.26,
+      "clamp_to_canvas": true
+    },
+    "effects": [
+      { "type": "grain", "amount": 0.011 }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "light_slab_left",
+      "type": "path",
+      "depth": 0.45,
+      "box": { "x": 0, "y": 0, "width": 1920, "height": 1080 },
+      "d": "M 0 0 L 960 0 L 600 1080 L 0 1080 Z",
+      "fill": {
+        "kind": "linear",
+        "angle": 135,
+        "stops": [
+          { "at": 0.0, "color": "#FFFFFF12" },
+          { "at": 0.65, "color": "#FFFFFF05" },
+          { "at": 1.0, "color": "#FFFFFF00" }
+        ]
+      }
+    },
+    {
+      "id": "light_slab_diag",
+      "type": "path",
+      "depth": 0.55,
+      "box": { "x": 0, "y": 0, "width": 1920, "height": 1080 },
+      "d": "M 1220 0 L 1920 0 L 1920 1080 L 1540 1080 Z",
+      "fill": {
+        "kind": "linear",
+        "angle": 180,
+        "stops": [
+          { "at": 0.0, "color": "#0000002B" },
+          { "at": 1.0, "color": "#0000004C" }
+        ]
+      }
+    },
+    {
+      "id": "arch_grid",
+      "type": "path",
+      "depth": 0.65,
+      "box": { "x": 0, "y": 0, "width": 1920, "height": 1080 },
+      "d": "M 240 0 L 240 1080 M 1680 0 L 1680 1080 M 0 108 L 1920 108 M 0 954 L 1920 954 M 84 48 L 1836 48 L 1836 1032 L 84 1032 Z M 226 108 L 254 108 M 240 94 L 240 122 M 1666 108 L 1694 108 M 1680 94 L 1680 122 M 226 954 L 254 954 M 240 940 L 240 968 M 1666 954 L 1694 954 M 1680 940 L 1680 968 M 102 108 L 122 108 M 102 132 L 114 132 M 102 156 L 114 156 M 102 180 L 114 180 M 102 204 L 122 204",
+      "stroke": { "color": "#FFFFFF1C", "width": 1 }
+    },
+    {
+      "id": "arch_datum_accent",
+      "type": "rect",
+      "depth": 0.72,
+      "box": { "x": 84, "y": 108, "width": 4, "height": 96 },
+      "fill": "#E85418",
+      "radius": 2
+    },
+    {
+      "id": "arch_datum_right",
+      "type": "rect",
+      "depth": 0.72,
+      "box": { "x": 1832, "y": 858, "width": 4, "height": 96 },
+      "fill": "#FFFFFF2E",
+      "radius": 2
+    },
+    {
+      "id": "window_plinth_shadow",
+      "type": "rect",
+      "box": { "x": 244, "y": 122, "width": 1432, "height": 838 },
+      "fill": "#090A0C",
+      "radius": 16,
+      "effects": [
+        { "type": "drop_shadow", "color": "#000000", "offset": [0, 28], "opacity": 0.65, "radius": 52 }
+      ]
+    },
+    {
+      "id": "app_window",
+      "type": "window_frame",
+      "title": "TP-4 — Rhythm Sequencer",
+      "title_font": "ultrafast:mono",
+      "chrome": "macos_mono",
+      "bar_height": 36,
+      "bar_color": "#1B1D20",
+      "title_color": "#C2C6CE",
+      "separator_color": "#2D3036",
+      "dot_colors": ["#E85418", "#4A4E55", "#4A4E55"],
+      "border_color": "#42464F",
+      "border_width": 1.5,
+      "radius": 14,
+      "shadow": true,
+      "box": { "x": 240, "y": 108, "width": 1440, "height": 846 },
+      "children": [
+        {
+          "id": "footage",
+          "type": "video",
+          "src": "captures/sequencer.mp4",
+          "fit": "cover",
+          "box": { "width": 1440, "height": 810 }
+        }
+      ]
+    },
+    {
+      "id": "cursor",
+      "type": "pointer",
+      "events": "sequencer",
+      "style": "arrow",
+      "size": 36,
+      "fill": "#141517",
+      "stroke": "#F7F7F4",
+      "shadow": true,
+      "constant_screen_size": true,
+      "click_ring_color": "#E85418",
+      "click_ring_radius": 42,
+      "click_ring_duration": 0.45
+    }
+  ]
+}

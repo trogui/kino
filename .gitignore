@@ -8,3 +8,4 @@ out/
 .DS_Store
 .kino/
 examples/product_demo/captures/
+examples/showcase/*/captures/

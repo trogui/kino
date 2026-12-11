@@ -1,0 +1,33 @@
+{
+  "url": "sequencer.html",
+  "out_dir": "captures",
+  "viewport": [1280, 720],
+  "scale": 2.0,
+  "color_scheme": "light",
+  "clips": [
+    {
+      "name": "sequencer",
+      "fps": 60,
+      "mode": "step",
+      "settle_ms": 140,
+      "tail_ms": 1650,
+      "selectors": {
+        "display": ".instrument-display",
+        "controls": ".control-cluster",
+        "matrix": ".matrix-section"
+      },
+      "steps": [
+        { "action": "wait", "ms": 220 },
+        { "action": "click", "selector": "#pad-1-2", "move_ms": 420, "hold_ms": 60 },
+        { "action": "wait", "ms": 180 },
+        { "action": "click", "selector": "#pad-3-9", "move_ms": 440, "hold_ms": 60 },
+        { "action": "wait", "ms": 170 },
+        { "action": "click", "selector": "#pad-0-13", "move_ms": 430, "hold_ms": 60 },
+        { "action": "wait", "ms": 160 },
+        { "action": "click", "selector": "#btn-bpm", "move_ms": 420, "hold_ms": 70 },
+        { "action": "wait", "ms": 260 },
+        { "action": "click", "selector": "#btn-groove", "move_ms": 360, "hold_ms": 70 }
+      ]
+    }
+  ]
+}
