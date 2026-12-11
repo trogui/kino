@@ -22,11 +22,9 @@ No locked-in templates, no cloud render queues, no hosted-service restrictions. 
 
 ## Made with `kino`
 
-<p align="center">
-  <img src="assets/showcase/demo-sheet.jpg" alt="9-frame contact sheet of the kino launch demo: prompt, JSON scene, overlap check, contact sheet, full-screen vinyl playback, and 10-clip showcase" />
-  <br />
-  <em>31 s launch demo — one prompt through <code>scene.kino.json</code>, <code>kino_check</code>, <code>kino_preview</code>, <code>kino_render</code>, and a 10-clip showcase, rendered locally at 1080p60 with <code>kino</code>.</em>
-</p>
+https://github.com/user-attachments/assets/0a8e8009-7c7c-441d-8197-f3a8b70401e6
+
+*31 s launch demo — one prompt through `scene.kino.json`, `kino_check`, `kino_preview`, `kino_render`, and a 10-clip showcase, rendered locally at 1080p60 with `kino`.*
 
 Every scene below is a single runnable JSON file in [`examples/showcase/`](examples/showcase/) (zero external fonts, zero external media except the Playwright capture example):
 
