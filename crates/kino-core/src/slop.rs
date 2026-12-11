@@ -480,10 +480,12 @@ pub fn analyze_slop_with(
                 "S3",
                 "Default sound-kit cliché: unvaried `riser` + `sub_hit`/`boom` + `chime` with zero material, pitch, or synth sculpting.",
                 "/audio",
-                "Match the subject's physical material world (wood, glass, paper, metal, water, stone), tune `note`/`chord`/`pitch`, or shape `brightness`/`space`/`pan`.",
+                "Remove the kit and stay silent, or keep a few sounds from the subject's physical material world (wood, glass, paper, metal, water, stone) with shaped `pitch`/`brightness`/`space`/`pan`.",
             );
         }
     }
+
+    findings.extend(crate::sound_check::sound_restraint(scene, "S4", "S5"));
 
     let count = findings.len();
     SlopReport { count, findings }

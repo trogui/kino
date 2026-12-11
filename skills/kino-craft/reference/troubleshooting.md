@@ -51,7 +51,7 @@ Do not debug a 300-line scene when the GPU driver or cache is broken. Narrow the
 | **Black or blank frame** | Node outside `in`/`out` window (remember shot-local `0..duration` clock), `opacity: 0`, missing `box` size, or missing relative asset (`svg`/`image`/`video`) | Run `kino_check` and `kino_inspect` at that timestamp; verify asset paths are relative to the scene file. |
 | **Wrong font or missing glyphs (e.g. CJK)** | Unknown font ID or bundled Latin font used for CJK | Check `kino_utils {"action": "fonts"}` for bundled IDs (`ultrafast:sans/display/serif/wide/mono`); pass an explicit `.ttf`/`.otf`/`.ttc` path for custom or CJK fonts. |
 | **`kino capture` fails** | Missing Node >= 18, Playwright, Chromium, or `ffmpeg` | Install Playwright & Chromium (`npm i -D playwright && npx playwright install chromium`); verify `mode: "step"` vs `"realtime"`, selector timeouts, and auth state. |
-| **Audio silent or distorted** | Missing audio file, wrong `mix` bus gain, or clipping | Verify paths in `kino_check`; add top-level `mix` with `loudness: -14` and `true_peak: -1`. |
+| **Audio silent or distorted** | Missing audio file, wrong `mix` bus gain, or clipping | Verify paths in `kino_check`; add top-level `mix` with `true_peak: -1`, plus `loudness: -14` only when the mix has music or voice (a few effects alone become harsh at `-14`; omit it or use `-20..-22`). |
 
 ## 5. Check Upstream & Draft a Clean Bug Report
 

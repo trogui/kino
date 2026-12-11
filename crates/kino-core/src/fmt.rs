@@ -155,12 +155,11 @@ pub fn scene_schema_topic(topic: Option<&str>) -> Result<Value> {
                 "fields": ["wave", "freq", "freq_to", "note", "note_to", "mod_ratio", "mod_index", "modes", "filter", "cutoff", "cutoff_to", "q", "attack", "decay", "sustain", "release", "detune", "duration"],
                 "layers": "array of nested SFX/synth specs with optional 'delay' (s) and 'gain'"
             },
+            "when_to_use": "Sound is optional, and silent is the default. These presets are synthetic, and you cannot hear the render: over silence, toy notes (`marimba`, `kalimba`, `harp_pluck`), noise brushes (`cloth_brush`, `paper_rustle`), hums (`tape_hum`) and chains of clicks often sound cheap. Use at most 3 quiet effects on the main moments, or put them 10 to 18 dB under real music or voice (`src`). With only a few effects, leave out `mix.loudness` or use -20 to -22.",
             "examples": [
-                { "sfx": "btn_rubber", "brightness": 0.4, "pan": -0.2, "in": "@tap" },
-                { "sfx": "card_slide", "duration": 0.28, "peak_at": "@reveal", "pan": -0.5, "pan_to": 0.5 },
-                { "sfx": "harp_pluck", "chord": ["D3", "A3", "F#4"], "strum": 0.045, "space": 0.35, "in": "@reveal" },
-                { "sfx": "cafe_murmur", "in": 0.0, "out": 8.0, "volume": 0.35 },
-                { "synth": { "wave": "fm", "note": "A4", "mod_ratio": 2.756, "mod_index": 3.5, "duration": 0.7 }, "space": 0.3, "in": "@ping" }
+                { "sfx": "btn_rubber", "brightness": 0.4, "pan": -0.2, "in": "@tap", "gain_db": -10 },
+                { "sfx": "card_slide", "duration": 0.28, "peak_at": "@reveal", "pan": -0.5, "pan_to": 0.5, "gain_db": -12 },
+                { "sfx": "wood_thud", "pitch": -2, "damping": 0.7, "in": "@land", "gain_db": -8 }
             ]
         }));
     }
@@ -183,7 +182,7 @@ pub fn scene_schema_topic(topic: Option<&str>) -> Result<Value> {
             "usage": "Start with topic `example`: it is a complete scene. Then read `scene` and `nodes`, and the name of a node type (such as `text` or `gpu`, plus `gpu:<op>` for a GPU op's params). CLI users can print the creative skill with `kino skill` (`--list`). `all` is the full JSON Schema and is very large.",
             "topics": SCHEMA_TOPICS,
             "node_types": node_names,
-            "sfx_note": "Run `kino schema sfx` for 172 presets grouped by use (with durations/peaks), sculpting params, `sound_seed`, and bespoke `synth`/`layers`.",
+            "sfx_note": "Sound is optional and most videos need none. If the video needs it, run `kino schema sfx` for 172 presets grouped by use (with durations/peaks), sculpting params, `sound_seed`, and bespoke `synth`/`layers`.",
             "notation": schema_guide::legend(),
         }));
     }
@@ -210,7 +209,7 @@ pub fn scene_schema_topic(topic: Option<&str>) -> Result<Value> {
                 out["notes"] = json!("Each shot has its own clock from 0 to its duration. Topics `camera` and `audio` describe those fields. Top-level `hud` draws over all shots.");
             }
             "audio" => {
-                out["notes"] = json!("Put bus settings directly under `mix` by bus name: {\"mix\": {\"loudness\": -14, \"music\": {\"gain_db\": -6, \"duck\": {\"under\": \"sfx\", \"by\": 4}}}}. Use `sfx` (preset or sculpted object), `synth`, or `layers`, `peak_at: \"@marker\"` to align swells/risers, and top-level `sound_seed` to pin per-video SFX variation across a series. Topic `sfx` lists all 172 presets grouped by use with durations/peaks.");
+                out["notes"] = json!("Sound is optional, and silent is the default: add `audio` when the user asks for sound, when the project has real audio (`src` music, voice or recordings), or for quiet clicks in a captured demo. Procedural `sfx` is synthetic and you cannot hear the render, so use at most 3 quiet effects, or put them 10 to 18 dB under real music or voice. Put bus settings directly under `mix` by bus name: {\"mix\": {\"loudness\": -14, \"music\": {\"gain_db\": -6, \"duck\": {\"under\": \"sfx\", \"by\": 4}}}}. Keep `loudness` -14 or -16 for mixes with music or voice; with only a few effects, omit it or use -20 to -22, or the effects become too loud. Use `sfx` (preset or sculpted object), `synth`, or `layers`, `peak_at: \"@marker\"` to align swells/risers, and top-level `sound_seed` to pin per-video SFX variation across a series. Topic `sfx` lists all 172 presets grouped by use with durations/peaks.");
                 let by_use: Map<String, Value> = crate::sfx::sfx_catalog_by_use()
                     .into_iter()
                     .map(|g| (g.use_group.to_string(), json!(g.presets)))

@@ -1939,6 +1939,8 @@ pub struct ResolvedAudioTrack {
     pub fade_in: f64,
     pub fade_out: f64,
     pub rate: f64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pointer_event: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

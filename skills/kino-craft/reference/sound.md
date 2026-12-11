@@ -1,6 +1,31 @@
 # Reference: Sound, Beats & Temporal Sync in `kino`
 
-Audio is half the perceived speed and precision of motion graphics — and silence is its sharpest punctuation.
+Real audio is half the perceived speed and precision of motion graphics. Bad audio costs more than no audio: one cheap synthetic sound makes high-craft visuals feel like a toy.
+
+## 0. Silence First (Read Before Adding Any Sound)
+
+**Default: silent.** Editorial, typographic, social/X, and pure motion pieces ship with `SOUND: silent` and **no `audio` array**. Social and web playback starts muted, so a silent piece loses nothing. Add sound only when one of these is true:
+
+- **(a) The user explicitly asks** for sound, music, or SFX.
+- **(b) The project supplies real audio** via `src`: music, voiceover, or recorded foley.
+- **(c) It is a live `kino capture` browser demo**, where sparse, quiet UI clicks (`click_sfx`) match the real cursor clicks.
+
+**The Deaf-Agent Rule.** You cannot hear the audio you generate. You can check a frame, but you cannot check a mix. Every procedural cue you add is an unverified guess, and 20 unverified guesses are a soundboard, not sound design. When you cannot verify, do less.
+
+**The Naked-DSP Trap.** Procedural SFX are synthesized DSP. Under real music or voice they blend in. Exposed alone over digital silence they sound synthetic and goofy. The worst cases:
+
+- **Tonal toys:** `marimba`, `harp_pluck`, `kalimba`, `glockenspiel`, `steel_drum`, chords and strums. A melody made from these presets sounds like a children's app.
+- **Filtered-noise brushes:** `cloth_brush`, `paper_rustle`, `paper_flick`, soft whooshes. Alone, they are bursts of white noise.
+- **Continuous beds:** `tape_hum`, `server_hum`, `room_tone`, `drone`. Alone, they are an audible hiss or buzz under the whole video.
+- **Busy click chains:** 10–30 clicks, ticks, and taps on every small movement.
+
+**If the piece has sound, keep it restrained:**
+
+- **No real `src` track:** at most **1–3 quiet accents** on structural moments (the climax, one key landing), each `gain_db` `-8` or lower, dry, and from one material. No beds, no melodies.
+- **With real music or VO:** tuck procedural effects **`-10` to `-18 dB`** under the track, and still use few of them.
+- **Never add a sound to satisfy a linter.** To remove a sound is always a valid fix for `basic_sounds`, `repeated_sound`, `naked_sfx_spam`, and `S3`/`S4`.
+
+**`mix.loudness` on sparse mixes.** Loudness normalization measures the whole video. Reserve `-14` / `-16 LUFS` for mixes with music or VO. On a sparse SFX-only mix (silence for 80–90% of the time), a `-14` target raises the gain by `+12` to `+17 dB` and pushes quiet foley into the limiter, so whispers and brushes become loud and harsh. For those mixes **omit `mix.loudness`** (keep `true_peak`), or use **`-20` to `-22 LUFS`**.
 
 ## 1. Lock Timeline to Real Beats
 
@@ -27,7 +52,7 @@ Anchor structural `markers` directly to measured downbeats and phrase boundaries
 
 ## 4. Subject-Native Sound Design & Procedural SFX
 
-Treat sound with the same craft as typography and color: derive the sonic palette from the **subject's physical world** (`meta.treatment.sound`), never from a generic `riser + boom + chime` starter kit (`S3`).
+This section applies **only after §0 allows sound**. Then treat the few sounds with the same craft as typography and color: derive them from the **subject's physical world** (`meta.treatment.sound`), never from a generic `riser + boom + chime` starter kit (`S3`). The catalog below is a menu for 1–3 choices, not a set to use up.
 
 ### Choose From the Subject's Acoustic World
 
@@ -41,11 +66,17 @@ Run `kino sfx --list` (MCP: `kino_utils {"action":"sfx"}` or `kino schema sfx`) 
 - **Tonal & Musical (20):** *melodic percussion & bells* (`chime`, `marimba`, `kalimba`, `bell`, `vibraphone`, `glockenspiel`, `steel_drum`), *plucked strings* (`pluck`, `harp_pluck`, `pizzicato`, `koto_pluck`, `muted_guitar`), *synths, keys & brass* (`synth_ping`, `brass_stab`, `pad_chord`, `bass_note`, `epiano_tone`, `flute_breath`, `synth_arp`, `glass_harp`)
 - **Atmosphere Beds (16, auto-size to `out - in`):** *room, analog & urban* (`room_tone`, `vinyl_crackle`, `tape_hum`, `server_hum`, `fluorescent_buzz`, `cafe_murmur`), *nature & organic* (`wind`, `ocean`, `rain`, `fire_crackle`, `underwater_bed`, `night_crickets`), *musical & tonal* (`drone`, `pulse_bed`, `shimmer_bed`, `sub_rumble_bed`)
 
-Prefer real field recordings, foley, or music via `"src"` whenever the project provides audio assets; combine them with procedural SFX for micro-sync and punctuation.
+Prefer real field recordings, foley, or music via `"src"` whenever the project provides audio assets; add a few procedural SFX under them for micro-sync and punctuation.
 
-`kino check` adds three notices that do not stop a render: `basic_sounds` when every effect is an unchanged common default (`pop`, `whoosh_soft`, `chime`, `click_soft`...), `repeated_sound` when the same sound plays 4 or more times without a change, and `repeated_transition` when 3 or more shot changes use the same preset. Treat `basic_sounds` as a sign that the sound was not designed.
+`kino check` adds five sound notices that do not stop a render:
 
-Balance small sounds against transitions: keys, ticks and clicks are short, so they already seem quieter than a whoosh at the same peak. Keep them within about 6 dB of the transitions (`gain_db` `-2..-8`) and lower the transitions instead of burying the small sounds.
+- `basic_sounds`: every effect is an unchanged common default (`pop`, `whoosh_soft`, `chime`, `click_soft`...). First ask if the video needs these sounds at all. To remove them is a valid fix; do not swap them for more unusual synthetic sounds only to clear the notice.
+- `repeated_sound`: the same sound plays 4 or more times without a change.
+- `repeated_transition`: 3 or more shot changes use the same preset. Most shot changes need no sound.
+- `naked_sfx_spam` (`S4` in `kino slop`): no music or voice `src` track, and the mix has 6 or more procedural effects, 4 or more inside 0.6 s, 2 or more synthetic notes, or a synthetic bed. Stay silent, add real audio, or keep at most 3 quiet accents. Clicks from a captured pointer (`click_sfx`, `key_sfx`) do not count.
+- `sparse_loudness_pump` (`S5` in `kino slop`): `mix.loudness` is above `-19 LUFS`, there is no `src` track, and no atmosphere bed covers at least half of the video, so the mix is only short effects. Captured pointer clicks count here. Remove `mix.loudness` or use `-20..-22`.
+
+Balance small sounds against transitions: keys, ticks and clicks are short, so they already seem quieter than a whoosh at the same peak. Lower the transitions instead of raising the small sounds, and keep every procedural cue quiet (`gain_db` `-8` or lower when no music covers it).
 
 ### Sculpt Every Cue (No Two Videos or Hits Need to Sound Identical)
 
@@ -68,11 +99,11 @@ Never guess start times or render temporary WAVs to find when a riser or whoosh 
 
 ### Bespoke Synthesis & Multi-Layer Foley (`synth` & `layers`)
 
-When no preset captures the subject's sound, synthesize it directly from DSP primitives (`kino schema audio` / `kino schema sfx`) or stack multiple timed elements into one cohesive cue:
+A custom synth is the highest-risk sound you can add, because nobody hears it before it ships: raw `saw`/`square` waves and fast filter sweeps are harsh, and FM tones sound like novelty effects. Use one only when the user asked for designed sound, keep it quiet and short, and prefer `sine`, `modal`, or filtered noise. When no preset captures the subject's sound, synthesize it directly from DSP primitives (`kino schema audio` / `kino schema sfx`) or stack multiple timed elements into one cohesive cue:
 
 - **`synth`:** `wave` (`sine|triangle|saw|square|fm|noise_white|noise_pink|noise_brown|pluck|modal`), `freq`/`freq_to` or `note`/`note_to` pitch sweeps, FM `mod_ratio`/`mod_index`, physical `modes` (Hz array), resonant `filter` (`lowpass|highpass|bandpass`) + `cutoff`/`cutoff_to`/`q`, ADSR (`attack`/`decay`/`sustain`/`release`), `detune`, `duration`.
 - **`layers`:** Array of preset or `synth` components with per-layer `delay`, `gain`, `pan`, `pitch`, `brightness`, `material` — e.g. crisp `wood_tap` attack (`delay: 0`) + dark `sub_hit` body (`delay: 0.012`, `brightness: 0.2`) + quiet room tail (`space: 0.4`).
 
 ### Voiceover Hygiene
 
-- **No robotic OS TTS in deliverables:** Never generate synthetic OS TTS (e.g. macOS `say` or `espeak`) for product videos. Default to clean music or subject-native atmospheres + sculpted procedural SFX + crisp on-screen typography, or use a real human recording / external neural TTS file with Whisper/SRT/VTT timing for `cues`/`captions` and `mix` ducking (`loudness: -14`, `true_peak: -1`).
+- **No robotic OS TTS in deliverables:** Never generate synthetic OS TTS (e.g. macOS `say` or `espeak`) for product videos. Default to silence or real music + crisp on-screen typography, or use a real human recording / external neural TTS file with Whisper/SRT/VTT timing for `cues`/`captions` and `mix` ducking (`loudness: -14`, `true_peak: -1`; this loudness target is correct here because the mix has voice).

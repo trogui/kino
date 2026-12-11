@@ -230,6 +230,7 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
                         fade_in: 0.0,
                         fade_out: 0.0,
                         rate: 1.0,
+                        pointer_event: false,
                     });
                 }
             }
@@ -1526,6 +1527,7 @@ fn resolve_audio(
         fade_in: tr.fade_in,
         fade_out: tr.fade_out,
         rate: tr.rate,
+        pointer_event: false,
     })
 }
 
@@ -2248,6 +2250,7 @@ impl<'a> ExpandCtx<'a> {
                             fade_in: 0.0,
                             fade_out: 0.0,
                             rate: 1.0,
+                            pointer_event: true,
                         });
                     }
                 }
@@ -2281,6 +2284,7 @@ impl<'a> ExpandCtx<'a> {
                             fade_in: 0.0,
                             fade_out: 0.0,
                             rate: 1.0,
+                            pointer_event: true,
                         });
                     }
                 }

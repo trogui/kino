@@ -65,7 +65,7 @@ enum Commands {
         duration: Option<f64>,
         #[arg(long)]
         has_asset: bool,
-        #[arg(long)]
+        #[arg(long, help = "The video has sound: the user asked for it, or the project has music, voice or recordings. Without it, spark gives no sound rules")]
         has_audio: bool,
         #[arg(long, default_value_t = 5)]
         max_cost: u8,

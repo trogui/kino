@@ -46,7 +46,9 @@ IDs align with `kino slop` (informational signals) and `kino-critic` review repo
 ## Sound (S) & Meta (X)
 - **S1 — Wallpaper Audio / Whoosh Spam:** Constant flat music bed or whoosh SFX on every movement with zero silence.
 - **S2 — Relentless Mickey-Mousing:** >80% of beats hit with a primary visual accent, erasing phrase phrasing.
-- **S3 — Default Sound Kit Cliché:** Unvaried `riser + boom/sub_hit + chime` autopilot across unrelated subjects, or identical un-sculpted presets repeated flatly instead of subject-native materials, stereo placement, pitch/timbre sculpting, or custom synthesis.
+- **S3 — Default Sound Kit Cliché:** Unvaried `riser + boom/sub_hit + chime` autopilot across unrelated subjects, or identical un-sculpted presets repeated flatly. Fix by removing the kit (silent is valid) or by keeping a few subject-native sounds; never by adding more exotic synthetic ones.
+- **S4 — Naked Procedural Soundboard:** Dense procedural SFX with no real `src` music/VO behind them: 6+ cues, a rapid burst of clicks, tonal toys (`marimba`, `kalimba`, `harp_pluck`), noise brushes (`cloth_brush`, `paper_rustle`), or a synthetic bed (`tape_hum`) over digital silence. The agent cannot hear it; the viewer hears a cheap toy. Fix: silent, real `src` audio, or at most 3 quiet structural accents (`kino check`: `naked_sfx_spam`).
+- **S5 — Loudness Pump on Sparse SFX:** `mix.loudness` of `-14`/`-16 LUFS` on a mix with only a few effects and no music/VO. The normalizer adds `+12..17 dB` and slams quiet foley into the limiter. Fix: omit `mix.loudness` or use `-20..-22` (`kino check`: `sparse_loudness_pump`).
 - **X1 — Project House Style:** Different briefs in `.kino/history.jsonl` clustering in the same palette/layout/rhythm fingerprint.
 - **X2 — Critique Sanding:** Iterative revisions stripping away the declared `RISK` until the piece becomes safe and average.
 
