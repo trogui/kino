@@ -104,6 +104,23 @@ pub fn scene_schema_topic(topic: Option<&str>) -> Result<Value> {
     if lower == "all" {
         return scene_schema();
     }
+    if let Some(op_raw) = lower.strip_prefix("gpu:") {
+        let op_trimmed = op_raw.trim();
+        if op_trimmed.is_empty() {
+            return Err(anyhow!(
+                "specify an op name after `gpu:`, e.g. `gpu:shader`, `gpu:particles`, or `gpu:bloom`"
+            ));
+        }
+        if let Some((canonical, alias)) = schema_guide::resolve_gpu_op(op_trimmed) {
+            return Ok(build_gpu_op_schema(canonical, alias));
+        }
+        if let Some(detail) = query_ultrafast_op_detail(op_trimmed) {
+            return Ok(build_gpu_op_schema_with_spec(op_trimmed, None, detail));
+        }
+        return Err(anyhow!(
+            "unknown GPU op `{op_trimmed}`. Query topic `gpu` for available ops."
+        ));
+    }
     if lower == "capture" {
         return Ok(serde_json::from_str(CAPTURE_SPEC_SCHEMA)?);
     }
@@ -279,17 +296,67 @@ pub fn scene_schema_topic(topic: Option<&str>) -> Result<Value> {
                 "nature": ["sky", "clouds", "stars", "fire", "smoke", "rain", "snowfall", "water"],
                 "illustrated": ["toon", "relight", "light_pool", "cast_shadow", "moon", "milky_way", "aurora", "torch", "embers", "ripples", "splashes", "lightning", "mist", "steam", "rig"],
                 "compositing_and_fx": ["glass_pane", "film_look", "displace", "tile", "color_matrix", "composite", "clip_camera", "lottie", "block"],
-                "tip": "Query topic `gpu:<op>` (e.g. `gpu:noise`) for exact ports, parameters, and defaults of any GPU op. Wire inputs by kino node id or `$backdrop`."
+                "tip": "Query topic `gpu:<op>` or bare `<op>` (e.g. `shader`, `particles`, `bloom`, `text_particles`, `raymarch`, `render3d`) for exact ports, parameters, and defaults of any GPU op. Wire inputs by kino node id or `$backdrop`."
             });
         }
         return Ok(res);
     }
 
+    if let Some((canonical, alias)) = schema_guide::resolve_gpu_op(&lower) {
+        return Ok(build_gpu_op_schema(canonical, alias));
+    }
+
     Err(anyhow!(
-        "unknown schema topic `{raw_topic}`. Topics: {}. Node types: {}.",
+        "unknown schema topic `{raw_topic}`. Topics: {}. Node types: {}. GPU ops: `gpu:<op>` or bare op name (e.g. `shader`, `particles`, `bloom`, `text_particles`, `raymarch`, `render3d`).",
         SCHEMA_TOPICS.join(", "),
         node_names.join(", ")
     ))
+}
+
+fn build_gpu_op_schema(op: &str, alias: Option<&str>) -> Value {
+    let spec = query_ultrafast_op_detail(op)
+        .unwrap_or_else(|| schema_guide::gpu_op_fallback_spec(op));
+    build_gpu_op_schema_with_spec(op, alias, spec)
+}
+
+fn build_gpu_op_schema_with_spec(op: &str, alias: Option<&str>, spec: String) -> Value {
+    let mut res = json!({
+        "topic": format!("gpu:{op}"),
+        "op": op,
+        "usage": "Use inside a `{\"type\": \"gpu\", \"op\": \"...\", \"params\": {...}, \"inputs\": {...}}` node. Wire another node's id or `\"$backdrop\"` to an input port. Animated params accept kino keyframes, `@markers`, and kino eases.",
+        "spec": spec,
+    });
+    if let Some(a) = alias {
+        res["alias_from"] = json!(a);
+    }
+    if let Some(notes) = schema_guide::gpu_op_note(op) {
+        res["kino_notes"] = json!(notes);
+    }
+    res
+}
+
+fn query_ultrafast_op_detail(op: &str) -> Option<String> {
+    let mut candidates: Vec<std::ffi::OsString> = Vec::new();
+    for env_key in ["KINO_ULTRAFAST_BIN", "ULTRAFAST_BIN"] {
+        if let Some(v) = std::env::var_os(env_key) {
+            if !v.is_empty() {
+                candidates.push(v);
+            }
+        }
+    }
+    candidates.push(std::ffi::OsString::from("ultrafast"));
+    candidates.push(std::ffi::OsString::from("uf"));
+    for bin in candidates {
+        if let Ok(output) = std::process::Command::new(bin).args(["ops", op]).output() {
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if !text.is_empty() {
+                    return Some(text);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn extract_node_variants(defs: &Map<String, Value>) -> Vec<(String, Value)> {
@@ -317,4 +384,59 @@ fn extract_node_variants(defs: &Map<String, Value>) -> Vec<(String, Value)> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bare_gpu_op_schema_aliases_resolve_without_colliding_with_topics() {
+        for (query, expected_op) in [
+            ("shader", "shader"),
+            ("particles", "particles"),
+            ("bloom", "bloom"),
+            ("text_particles", "swarm"),
+            ("raymarch", "raymarch"),
+            ("render3d", "render3d"),
+            ("gpu:shader", "shader"),
+            ("gpu:particles", "particles"),
+            ("gpu:text_particles", "swarm"),
+        ] {
+            let val = scene_schema_topic(Some(query)).unwrap_or_else(|e| panic!("topic `{query}` failed: {e}"));
+            assert_eq!(val["topic"].as_str(), Some(format!("gpu:{expected_op}").as_str()));
+            assert_eq!(val["op"].as_str(), Some(expected_op));
+            assert!(val["spec"].as_str().is_some_and(|s| !s.is_empty()));
+        }
+
+        let shader = scene_schema_topic(Some("shader")).unwrap();
+        let notes = shader["kino_notes"].as_str().unwrap();
+        assert!(notes.contains("bloom"));
+        assert!(notes.contains("grade"));
+        assert!(notes.contains("in0"));
+        assert!(notes.contains("gpu:particles"));
+        assert!(notes.contains("text_particles"));
+
+        let tp = scene_schema_topic(Some("text_particles")).unwrap();
+        assert_eq!(tp["alias_from"].as_str(), Some("text_particles"));
+
+        assert_eq!(scene_schema_topic(Some("camera")).unwrap()["topic"].as_str(), Some("camera"));
+        assert_eq!(scene_schema_topic(Some("audio")).unwrap()["topic"].as_str(), Some("audio"));
+        assert_eq!(scene_schema_topic(Some("video")).unwrap()["topic"].as_str(), Some("node:video"));
+        assert_eq!(scene_schema_topic(Some("image")).unwrap()["topic"].as_str(), Some("node:image"));
+        assert_eq!(scene_schema_topic(Some("text")).unwrap()["topic"].as_str(), Some("node:text"));
+
+        let img_fields = scene_schema_topic(Some("image")).unwrap();
+        let img_filter = img_fields["fields"]["filter"].as_str().unwrap();
+        assert!(img_filter.contains("linear|nearest"));
+        assert!(img_filter.contains("pixel art"));
+
+        let vid_fields = scene_schema_topic(Some("video")).unwrap();
+        let vid_filter = vid_fields["fields"]["filter"].as_str().unwrap();
+        assert!(vid_filter.contains("linear|nearest"));
+        assert!(vid_filter.contains("pixel art"));
+
+        assert!(scene_schema_topic(Some("does_not_exist")).is_err());
+        assert!(scene_schema_topic(Some("gpu:")).is_err());
+    }
 }
