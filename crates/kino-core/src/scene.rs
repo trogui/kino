@@ -355,6 +355,9 @@ pub struct Scene {
     #[serde(skip)]
     #[schemars(skip)]
     pub caption_sources: BTreeMap<String, String>,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub media_dimensions: BTreeMap<String, [u32; 2]>,
 }
 
 pub fn parse_scene(raw: &str) -> Result<Scene, SceneParseError> {
@@ -517,6 +520,147 @@ pub fn hydrate_caption_sources(scene: &mut Scene, base_dir: &Path) {
     scene.caption_sources = out;
 }
 
+pub fn probe_media_dimensions(path: &Path) -> Option<[u32; 2]> {
+    if let Some((w, h)) = probe_image_dimensions(path) {
+        if w > 0 && h > 0 {
+            return Some([w, h]);
+        }
+    }
+    let output = std::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=p=0:s=x",
+        ])
+        .arg(path)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text.lines().next()?.trim();
+    let (ws, hs) = line.split_once('x')?;
+    let w = ws.trim().parse::<u32>().ok()?;
+    let h = hs.trim().parse::<u32>().ok()?;
+    if w > 0 && h > 0 {
+        Some([w, h])
+    } else {
+        None
+    }
+}
+
+fn probe_image_dimensions(path: &Path) -> Option<(u32, u32)> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::with_capacity(4096);
+    file.take(65536).read_to_end(&mut bytes).ok()?;
+    if bytes.len() >= 24 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" && &bytes[12..16] == b"IHDR" {
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        return Some((w, h));
+    }
+    if bytes.len() >= 10 && (&bytes[0..6] == b"GIF87a" || &bytes[0..6] == b"GIF89a") {
+        let w = u16::from_le_bytes([bytes[6], bytes[7]]) as u32;
+        let h = u16::from_le_bytes([bytes[8], bytes[9]]) as u32;
+        return Some((w, h));
+    }
+    if bytes.len() >= 30 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        let chunk = &bytes[12..16];
+        if chunk == b"VP8X" {
+            let w = (u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0])) + 1;
+            let h = (u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0])) + 1;
+            return Some((w, h));
+        }
+        if chunk == b"VP8 " && bytes[23..26] == [0x9d, 0x01, 0x2a] {
+            let w = (u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3fff) as u32;
+            let h = (u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3fff) as u32;
+            return Some((w, h));
+        }
+        if chunk == b"VP8L" && bytes[20] == 0x2f {
+            let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
+            let w = (bits & 0x3fff) + 1;
+            let h = ((bits >> 14) & 0x3fff) + 1;
+            return Some((w, h));
+        }
+    }
+    if bytes.len() >= 12 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        let mut i = 2usize;
+        while i + 9 < bytes.len() {
+            if bytes[i] != 0xFF {
+                break;
+            }
+            let marker = bytes[i + 1];
+            i += 2;
+            if matches!(marker, 0xC0 | 0xC1 | 0xC2) {
+                let h = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]) as u32;
+                let w = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
+                return Some((w, h));
+            }
+            if i + 2 > bytes.len() {
+                break;
+            }
+            let seg_len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+            if seg_len < 2 {
+                break;
+            }
+            i += seg_len;
+        }
+    }
+    None
+}
+
+pub fn hydrate_media_dimensions(scene: &mut Scene, base_dir: &Path) {
+    fn collect_nodes(nodes: &[Node], base_dir: &Path, out: &mut BTreeMap<String, [u32; 2]>) {
+        for n in nodes {
+            if let Some(mask) = &n.mask {
+                collect_nodes(std::slice::from_ref(&mask.node), base_dir, out);
+            }
+            match &n.content {
+                NodeContent::Image {
+                    src,
+                    filter: Some(ImageFilter::Nearest),
+                    ..
+                }
+                | NodeContent::Video {
+                    src,
+                    filter: Some(ImageFilter::Nearest),
+                    ..
+                } => {
+                    if !out.contains_key(src) && !src.contains("{{") {
+                        let p = Path::new(src);
+                        let full = if p.is_absolute() {
+                            p.to_path_buf()
+                        } else {
+                            base_dir.join(p)
+                        };
+                        if let Some(dims) = probe_media_dimensions(&full) {
+                            out.insert(src.clone(), dims);
+                        }
+                    }
+                }
+                NodeContent::Group { children, .. }
+                | NodeContent::WindowFrame { children, .. } => {
+                    collect_nodes(children, base_dir, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = std::mem::take(&mut scene.media_dimensions);
+    collect_nodes(&scene.nodes, base_dir, &mut out);
+    for shot in &scene.shots {
+        collect_nodes(&shot.nodes, base_dir, &mut out);
+    }
+    collect_nodes(&scene.hud, base_dir, &mut out);
+    scene.media_dimensions = out;
+}
+
 pub fn load_scene_from_path(path: &Path) -> anyhow::Result<Scene> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("failed to read {}", path.display()))?;
@@ -529,6 +673,7 @@ pub fn load_scene_from_path(path: &Path) -> anyhow::Result<Scene> {
     hydrate_targets(&mut scene, base)?;
     hydrate_events(&mut scene, base)?;
     hydrate_caption_sources(&mut scene, base);
+    hydrate_media_dimensions(&mut scene, base);
     Ok(scene)
 }
 
@@ -1406,6 +1551,14 @@ pub enum ImageFit {
     Fill,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageFilter {
+    #[default]
+    Linear,
+    Nearest,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct GlyphAnimSpec {
     pub stagger: f64,
@@ -1620,11 +1773,15 @@ pub enum NodeContent {
         src: String,
         #[serde(default)]
         fit: ImageFit,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<ImageFilter>,
     },
     Video {
         src: String,
         #[serde(default)]
         fit: ImageFit,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<ImageFilter>,
         #[serde(default)]
         trim_in: f64,
         #[serde(default = "default_rate")]
@@ -2300,10 +2457,14 @@ pub enum ResolvedContent {
     Image {
         src: String,
         fit: ImageFit,
+        #[serde(default)]
+        filter: ImageFilter,
     },
     Video {
         src: String,
         fit: ImageFit,
+        #[serde(default)]
+        filter: ImageFilter,
         trim_in: f64,
         speed: f64,
         loop_video: bool,
@@ -2388,4 +2549,6 @@ pub struct ResolvedScene {
     pub click_times: Vec<f64>,
     #[serde(skip)]
     pub caption_sources: BTreeMap<String, String>,
+    #[serde(skip)]
+    pub media_dimensions: BTreeMap<String, [u32; 2]>,
 }

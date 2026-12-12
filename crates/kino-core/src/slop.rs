@@ -213,7 +213,7 @@ pub fn analyze_slop_with(
         );
     }
 
-    if fp.palette_oklab.len() <= 2 && stats.leaf_count >= 5 {
+    if !stats.has_visual_media && fp.palette_oklab.len() <= 2 && stats.leaf_count >= 5 {
         push_info(
             &mut findings,
             "V12",
@@ -228,7 +228,10 @@ pub fn analyze_slop_with(
         .iter()
         .map(|c| (c.l - bg.l).abs())
         .fold(0.0_f64, f64::max);
-    if max_l_diff < 0.35 && !fp.palette_oklab.is_empty() {
+    if max_l_diff < 0.35
+        && !fp.palette_oklab.is_empty()
+        && !(stats.has_visual_media && fp.palette_oklab.len() <= 1)
+    {
         push_info(
             &mut findings,
             "V13",
@@ -238,7 +241,9 @@ pub fn analyze_slop_with(
         );
     }
 
-    if stats.text_count >= 2 && fp.type_scale_ratio < 1.8 {
+    let minimal_media_labels = stats.has_visual_media && stats.max_text_size <= 36.0;
+
+    if stats.text_count >= 2 && fp.type_scale_ratio < 1.8 && !minimal_media_labels {
         push_info(
             &mut findings,
             "T2",
@@ -298,7 +303,11 @@ pub fn analyze_slop_with(
         );
     }
 
-    if stats.text_count >= 3 && stats.text_colors.len() == 1 && fp.type_scale_ratio < 2.2 {
+    if stats.text_count >= 3
+        && stats.text_colors.len() == 1
+        && fp.type_scale_ratio < 2.2
+        && !minimal_media_labels
+    {
         push_info(
             &mut findings,
             "T10",
@@ -356,7 +365,9 @@ pub fn analyze_slop_with(
         );
     }
 
-    if !rhythm.shader_driven && rhythm.longest_hold_s > scene.canvas.duration * 0.55 && scene.canvas.duration >= 4.0 {
+    let motion_in_media = rhythm.shader_driven || stats.has_motion_media;
+
+    if !motion_in_media && rhythm.longest_hold_s > scene.canvas.duration * 0.55 && scene.canvas.duration >= 4.0 {
         push_info(
             &mut findings,
             "R9",
@@ -427,7 +438,7 @@ pub fn analyze_slop_with(
         );
     }
 
-    if !rhythm.shader_driven {
+    if !motion_in_media {
         if let (Some(arc), Some(score)) = (&rhythm.arc_declared, rhythm.arc_match) {
             if score < 0.45 {
                 push_info(
@@ -458,6 +469,8 @@ pub fn analyze_slop_with(
                     || p.note.is_some()
                     || !p.chord.is_empty()
                     || p.freq.is_some()
+                    || p.brightness.is_some()
+                    || p.damping.is_some()
                     || p.material.is_some()
                     || p.space.is_some()
                     || p.pan.is_some()
@@ -499,11 +512,19 @@ struct FgItem<'a> {
     ancestors: Vec<(&'a ResolvedTransform, RectBox)>,
 }
 
+struct SkimSlot {
+    x: i64,
+    y: i64,
+    intervals: Vec<(f64, f64)>,
+}
+
 #[derive(Default)]
 struct SceneScan<'a> {
     translucent_dark_cards: usize,
     ambient_glow_ellipses: usize,
     has_light_surface: bool,
+    has_visual_media: bool,
+    has_motion_media: bool,
     fg_items: Vec<FgItem<'a>>,
     leaf_count: usize,
     blur_or_bloom_count: usize,
@@ -511,6 +532,8 @@ struct SceneScan<'a> {
     sharp_rects: usize,
     text_count: usize,
     centered_text_count: usize,
+    max_text_size: f64,
+    skim_slots: Vec<SkimSlot>,
     tiny_text_ids: Vec<String>,
     text_colors: HashSet<String>,
     entry_times: Vec<f64>,
@@ -654,15 +677,67 @@ fn scan_node<'a>(
                 stats.ambient_glow_ellipses += 1;
             }
         }
+        ResolvedContent::Video { .. } => {
+            stats.has_visual_media = true;
+            stats.has_motion_media = true;
+        }
+        ResolvedContent::Lottie { .. } => {
+            stats.has_motion_media = true;
+            if node_area >= canvas_area * 0.15 {
+                stats.has_visual_media = true;
+            }
+        }
+        ResolvedContent::Image { .. } | ResolvedContent::Svg { .. } => {
+            if node_area >= canvas_area * 0.15 {
+                stats.has_visual_media = true;
+            }
+        }
+        ResolvedContent::Gpu { op, .. } => {
+            if matches!(op.as_str(), "shader" | "raymarch" | "feedback" | "render3d") {
+                stats.has_visual_media = true;
+                stats.has_motion_media = true;
+            } else if matches!(op.as_str(), "noise" | "marble" | "starfield" | "gradient") {
+                stats.has_visual_media = true;
+            }
+        }
         ResolvedContent::Text {
             size,
             color,
             align,
+            skim,
             ..
         } => {
-            stats.text_count += 1;
-            if matches!(align, TextAlign::Center) {
-                stats.centered_text_count += 1;
+            stats.max_text_size = stats.max_text_size.max(*size);
+            let mut merged_skim = false;
+            if *skim {
+                if let Some(b) = raw_box {
+                    let x = b.x.round() as i64;
+                    let y = b.y.round() as i64;
+                    let abs_in = time_offset + node.time_in;
+                    let abs_out = time_offset + node.time_out;
+                    if let Some(slot) = stats.skim_slots.iter_mut().find(|s| {
+                        (s.x - x).abs() <= 2
+                            && (s.y - y).abs() <= 2
+                            && s.intervals
+                                .iter()
+                                .all(|&(a, b_end)| abs_out <= a + 0.05 || abs_in >= b_end - 0.05)
+                    }) {
+                        slot.intervals.push((abs_in, abs_out));
+                        merged_skim = true;
+                    } else {
+                        stats.skim_slots.push(SkimSlot {
+                            x,
+                            y,
+                            intervals: vec![(abs_in, abs_out)],
+                        });
+                    }
+                }
+            }
+            if !merged_skim {
+                stats.text_count += 1;
+                if matches!(align, TextAlign::Center) {
+                    stats.centered_text_count += 1;
+                }
             }
             if *size < 19.0 && !node.pointer.ends_with("/title") {
                 stats.tiny_text_ids.push(node.id.clone());
@@ -723,4 +798,139 @@ fn is_warm_vermilion(c: OklabColor) -> bool {
 
 fn is_acid_green(c: OklabColor) -> bool {
     c.l >= 0.78 && c.a <= -0.08 && c.b >= 0.12
+}
+
+#[cfg(test)]
+mod tests {
+    use super::analyze_slop;
+    use crate::{parse_scene, resolve_scene};
+
+    fn slop_codes(raw: &str) -> Vec<String> {
+        let scene = parse_scene(raw).unwrap();
+        let resolved = resolve_scene(&scene).unwrap();
+        analyze_slop(&resolved)
+            .findings
+            .into_iter()
+            .map(|d| d.code)
+            .collect()
+    }
+
+    #[test]
+    fn v12_and_v13_skip_rich_visual_media_but_catch_pure_2d_monochrome() {
+        let seq_scene = r##"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 8, "background": "#03050b" },
+          "nodes": [
+            { "id": "s1", "type": "video", "src": "p1.mp4", "in": 0, "out": 2, "box": { "x": 0, "y": 0, "width": 1920, "height": 1080 } },
+            { "id": "s2", "type": "video", "src": "p2.mp4", "in": 2, "out": 4, "box": { "x": 0, "y": 0, "width": 1920, "height": 1080 } },
+            { "id": "s3", "type": "video", "src": "p3.mp4", "in": 4, "out": 6, "box": { "x": 0, "y": 0, "width": 1920, "height": 1080 } },
+            { "id": "s4", "type": "video", "src": "p4.mp4", "in": 6, "out": 8, "box": { "x": 0, "y": 0, "width": 1920, "height": 1080 } },
+            { "id": "t1", "type": "text", "text": "ASTRA", "size": 140, "color": "#f5f6fa", "box": { "x": 120, "y": 460 } },
+            { "id": "t2", "type": "text", "text": "6.3", "size": 420, "color": "#f5f6fa", "in": 2, "out": 5, "box": { "x": 120, "y": 240 } }
+          ]
+        }"##;
+        let seq_codes = slop_codes(seq_scene);
+        assert!(!seq_codes.iter().any(|c| c == "V12"), "{seq_codes:?}");
+        assert!(!seq_codes.iter().any(|c| c == "R9"), "{seq_codes:?}");
+
+        let pure_shader = r##"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 6, "background": "#04070e" },
+          "nodes": [
+            { "id": "sh", "type": "gpu", "op": "shader", "params": { "code": "float4 shade(float2 p, float px) { return float4(1,0.5,0.2,1); }" } }
+          ]
+        }"##;
+        let shader_codes = slop_codes(pure_shader);
+        assert!(!shader_codes.iter().any(|c| c == "V12" || c == "V13"), "{shader_codes:?}");
+
+        let low_contrast_shader_text = r##"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 6, "background": "#04070e" },
+          "nodes": [
+            { "id": "sh", "type": "gpu", "op": "shader", "params": { "code": "float4 shade(float2 p, float px) { return float4(1,0.5,0.2,1); }" } },
+            { "id": "t", "type": "text", "text": "DIM", "size": 48, "color": "#141820", "box": { "x": 100, "y": 100 } }
+          ]
+        }"##;
+        assert!(slop_codes(low_contrast_shader_text).iter().any(|c| c == "V13"));
+
+        let pure_2d_monochrome = r##"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 6, "background": "#111111" },
+          "nodes": [
+            { "id": "icon", "type": "image", "src": "logo.png", "box": { "x": 40, "y": 40, "width": 32, "height": 32 } },
+            { "id": "r1", "type": "rect", "fill": "#ffffff", "box": { "x": 100, "y": 100, "width": 200, "height": 20 } },
+            { "id": "r2", "type": "rect", "fill": "#ffffff", "box": { "x": 100, "y": 200, "width": 200, "height": 20 } },
+            { "id": "r3", "type": "rect", "fill": "#ffffff", "box": { "x": 100, "y": 300, "width": 200, "height": 20 } },
+            { "id": "t1", "type": "text", "text": "Headline", "size": 96, "color": "#ffffff", "box": { "x": 100, "y": 420 } },
+            { "id": "t2", "type": "text", "text": "Caption", "size": 24, "color": "#ffffff", "box": { "x": 100, "y": 560 } }
+          ]
+        }"##;
+        assert!(slop_codes(pure_2d_monochrome).iter().any(|c| c == "V12"));
+    }
+
+    #[test]
+    fn minimal_media_labels_and_sequential_skim_readouts_avoid_t2_t10_false_positives() {
+        let resonance_like = r##"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 10, "background": "#04070e" },
+          "nodes": [
+            { "id": "wire", "type": "gpu", "op": "shader", "params": { "code": "float4 shade(float2 p, float px) { return float4(1,0.5,0.2,1); }" } },
+            { "id": "name", "type": "text", "font": "ultrafast:mono", "size": 26, "color": "#d4e4e6", "text": "RESONANCE", "box": { "x": 86, "y": 65 } },
+            { "id": "hz1", "type": "text", "font": "ultrafast:mono", "size": 26, "color": "#d4e4e6", "in": 0, "out": 2, "skim": true, "text": "110 Hz", "box": { "x": 1720, "y": 979 } },
+            { "id": "hz2", "type": "text", "font": "ultrafast:mono", "size": 26, "color": "#d4e4e6", "in": 2, "out": 4, "skim": true, "text": "220 Hz", "box": { "x": 1720, "y": 979 } },
+            { "id": "hz3", "type": "text", "font": "ultrafast:mono", "size": 26, "color": "#d4e4e6", "in": 4, "out": 6, "skim": true, "text": "330 Hz", "box": { "x": 1720, "y": 979 } },
+            { "id": "hz4", "type": "text", "font": "ultrafast:mono", "size": 26, "color": "#d4e4e6", "in": 6, "out": 8, "skim": true, "text": "440 Hz", "box": { "x": 1720, "y": 979 } },
+            { "id": "hz5", "type": "text", "font": "ultrafast:mono", "size": 26, "color": "#d4e4e6", "in": 8, "out": 10, "skim": true, "text": "110 Hz", "box": { "x": 1720, "y": 979 } }
+          ]
+        }"##;
+        let res_codes = slop_codes(resonance_like);
+        assert!(
+            !res_codes
+                .iter()
+                .any(|c| matches!(c.as_str(), "V12" | "V13" | "T2" | "T10")),
+            "{res_codes:?}"
+        );
+
+        let shader_flat_headline = r##"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 6, "background": "#04070e" },
+          "nodes": [
+            { "id": "wire", "type": "gpu", "op": "shader", "params": { "code": "float4 shade(float2 p, float px) { return float4(1,0.5,0.2,1); }" } },
+            { "id": "h", "type": "text", "size": 64, "color": "#ffffff", "text": "Headline", "box": { "x": 100, "y": 200 } },
+            { "id": "s", "type": "text", "size": 48, "color": "#ffffff", "text": "Subtitle", "box": { "x": 100, "y": 300 } }
+          ]
+        }"##;
+        assert!(slop_codes(shader_flat_headline).iter().any(|c| c == "T2"));
+
+        let pure_2d_flat = r##"{
+          "canvas": { "width": 1920, "height": 1080, "fps": 60, "duration": 6, "background": "#111111" },
+          "nodes": [
+            { "id": "a", "type": "text", "size": 26, "color": "#ffffff", "text": "ONE", "box": { "x": 100, "y": 100 } },
+            { "id": "b", "type": "text", "size": 26, "color": "#ffffff", "text": "TWO", "box": { "x": 100, "y": 200 } },
+            { "id": "c", "type": "text", "size": 26, "color": "#ffffff", "text": "THREE", "box": { "x": 100, "y": 300 } }
+          ]
+        }"##;
+        let flat_codes = slop_codes(pure_2d_flat);
+        assert!(flat_codes.iter().any(|c| c == "T2"), "{flat_codes:?}");
+        assert!(flat_codes.iter().any(|c| c == "T10"), "{flat_codes:?}");
+    }
+
+    #[test]
+    fn s3_catches_unsculpted_kit_but_allows_brightness_or_synth() {
+        let cliche = r##"{
+          "canvas": { "width": 1920, "height": 1080, "duration": 6 },
+          "nodes": [],
+          "audio": [
+            { "sfx": "riser", "in": 0.5 },
+            { "sfx": "boom", "in": 1.6 },
+            { "sfx": "chime", "in": 2.2 }
+          ]
+        }"##;
+        assert!(slop_codes(cliche).iter().any(|c| c == "S3"));
+
+        let sculpted_brightness = r##"{
+          "canvas": { "width": 1920, "height": 1080, "duration": 6 },
+          "nodes": [],
+          "audio": [
+            { "sfx": "riser", "in": 0.5, "brightness": 0.2 },
+            { "sfx": "boom", "in": 1.6 },
+            { "sfx": "chime", "in": 2.2 }
+          ]
+        }"##;
+        assert!(!slop_codes(sculpted_brightness).iter().any(|c| c == "S3"));
+    }
 }

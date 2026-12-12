@@ -528,6 +528,7 @@ const JUSTIFIES: &[&str] = &[
 ];
 const TEXT_ALIGNS: &[&str] = &["left", "center", "right"];
 const IMAGE_FITS: &[&str] = &["contain", "cover", "fill"];
+const IMAGE_FILTERS: &[&str] = &["linear", "nearest"];
 const POINTER_STYLES: &[&str] = &["arrow", "dot", "ring", "crosshair", "hand", "none"];
 const WINDOW_CHROMES: &[&str] = &["macos", "macos_mono", "windows", "minimal", "none"];
 const CAPTION_STYLES: &[&str] = &["karaoke", "pop", "reveal", "plain"];
@@ -1279,8 +1280,8 @@ impl<'a> Validator<'a> {
                 "scramble_chars",
                 "skim",
             ],
-            "image" => &["src", "fit"],
-            "video" => &["src", "fit", "trim_in", "speed", "loop", "time"],
+            "image" => &["src", "fit", "filter"],
+            "video" => &["src", "fit", "filter", "trim_in", "speed", "loop", "time"],
             "pointer" => &[
                 "style",
                 "size",
@@ -1619,6 +1620,9 @@ impl<'a> Validator<'a> {
                         self.validate_enum_str(fit, IMAGE_FITS, "image fit", &format!("{ptr}/fit"))?;
                     }
                 }
+                if kind == "image" {
+                    self.validate_optional_enum(obj, "filter", IMAGE_FILTERS, "image filter", ptr)?;
+                }
             }
             "video" => {
                 if !obj.get("src").map(Value::is_string).unwrap_or(false) {
@@ -1629,6 +1633,7 @@ impl<'a> Validator<'a> {
                         self.validate_enum_str(fit, IMAGE_FITS, "video fit", &format!("{ptr}/fit"))?;
                     }
                 }
+                self.validate_optional_enum(obj, "filter", IMAGE_FILTERS, "video filter", ptr)?;
                 if let Some(tv) = obj.get("time") {
                     if !tv.is_null() {
                         self.validate_anim_f64(tv, &format!("{ptr}/time"))?;

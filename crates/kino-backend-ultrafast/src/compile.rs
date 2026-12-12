@@ -2,9 +2,9 @@ use kino_core::check::parse_hex_rgb;
 use kino_core::curve::{Ease, NamedEase, ResolvedAnim, ResolvedKeyframe};
 use kino_core::layout::{compute_layout, project_25d_corners, strip_text_markup, LayoutMap, RectBox};
 use kino_core::scene::{
-    BlendMode, FillSpec, GradientKind, GradientSpec, ImageFit, MaskMode, ResolvedCamera,
-    ResolvedContent, ResolvedEffect, ResolvedNode, ResolvedScene, StrokeSpec, TextAlign,
-    TransitionKind,
+    BlendMode, FillSpec, GradientKind, GradientSpec, ImageFilter, ImageFit, MaskMode,
+    ResolvedCamera, ResolvedContent, ResolvedEffect, ResolvedNode, ResolvedScene, StrokeSpec,
+    TextAlign, TransitionKind,
 };
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -1197,47 +1197,74 @@ impl<'a> Compiler<'a> {
                     self.insert(id, json!({ "op": "text", "params": Value::Object(params) }))
                 }
             }
-            ResolvedContent::Image { src, fit } => {
-                let fit_str = match fit {
-                    ImageFit::Contain => "contain",
-                    ImageFit::Cover => "cover",
-                    ImageFit::Fill => "fill",
+            ResolvedContent::Image { src, fit, filter } => {
+                let native_dims = if *filter == ImageFilter::Nearest {
+                    self.media_dimensions(src)
+                } else {
+                    None
+                };
+                let use_native_none = self.can_use_native_nearest(rect, native_dims);
+                let (fit_str, media_rect) = if use_native_none {
+                    let [sw, sh] = native_dims.unwrap();
+                    ("none", [0.0, 0.0, sw as f64, sh as f64])
+                } else {
+                    let s = match fit {
+                        ImageFit::Contain => "contain",
+                        ImageFit::Cover => "cover",
+                        ImageFit::Fill => "fill",
+                    };
+                    (s, [rect.x, rect.y, rect.width, rect.height])
                 };
                 let id = self.fresh(&node.id);
-                self.insert(
+                let raw_id = self.insert(
                     id,
                     json!({
                         "op": "image",
                         "params": {
                             "src": src,
                             "fit": fit_str,
-                            "rect": [rect.x, rect.y, rect.width, rect.height],
+                            "rect": media_rect,
                             "space": "srgb",
                         }
                     }),
-                )
+                );
+                if *filter == ImageFilter::Nearest {
+                    self.wrap_nearest_shader(&node.id, raw_id, rect, *fit, native_dims)
+                } else {
+                    raw_id
+                }
             }
             ResolvedContent::Video {
                 src,
                 fit,
+                filter,
                 trim_in,
                 speed,
                 loop_video,
                 time,
             } => {
-                let fit_str = match fit {
-                    ImageFit::Contain => "contain",
-                    ImageFit::Cover => "cover",
-                    ImageFit::Fill => "fill",
+                let native_dims = if *filter == ImageFilter::Nearest {
+                    self.media_dimensions(src)
+                } else {
+                    None
+                };
+                let use_native_none = self.can_use_native_nearest(rect, native_dims);
+                let (fit_str, media_rect) = if use_native_none {
+                    let [sw, sh] = native_dims.unwrap();
+                    ("none", [0.0, 0.0, sw as f64, sh as f64])
+                } else {
+                    let s = match fit {
+                        ImageFit::Contain => "contain",
+                        ImageFit::Cover => "cover",
+                        ImageFit::Fill => "fill",
+                    };
+                    (s, [rect.x, rect.y, rect.width, rect.height])
                 };
                 let id = self.fresh(&node.id);
                 let mut params = Map::new();
                 params.insert("src".to_string(), json!(src));
                 params.insert("fit".to_string(), json!(fit_str));
-                params.insert(
-                    "rect".to_string(),
-                    json!([rect.x, rect.y, rect.width, rect.height]),
-                );
+                params.insert("rect".to_string(), json!(media_rect));
                 params.insert("space".to_string(), json!("srgb"));
                 if let Some(t_anim) = time {
                     params.insert("time".to_string(), anim_f64_to_uf(t_anim));
@@ -1247,7 +1274,13 @@ impl<'a> Compiler<'a> {
                     params.insert("speed".to_string(), json!(speed));
                     params.insert("loop".to_string(), json!(loop_video));
                 }
-                self.insert(id, json!({ "op": "video", "params": Value::Object(params) }))
+                let raw_id =
+                    self.insert(id, json!({ "op": "video", "params": Value::Object(params) }));
+                if *filter == ImageFilter::Nearest {
+                    self.wrap_nearest_shader(&node.id, raw_id, rect, *fit, native_dims)
+                } else {
+                    raw_id
+                }
             }
             ResolvedContent::Svg { src, .. } => {
                 let id = self.fresh(&node.id);
@@ -2401,6 +2434,97 @@ impl<'a> Compiler<'a> {
 
         let id = self.fresh(prefix);
         self.insert(id, json!({ "op": "gradient", "params": Value::Object(params) }))
+    }
+
+    fn media_dimensions(&self, src: &str) -> Option<[u32; 2]> {
+        if let Some(&dims) = self.scene.media_dimensions.get(src) {
+            return Some(dims);
+        }
+        let path = std::path::Path::new(src);
+        if path.is_file() {
+            return kino_core::scene::probe_media_dimensions(path);
+        }
+        None
+    }
+
+    fn can_use_native_nearest(&self, rect: RectBox, native_dims: Option<[u32; 2]>) -> bool {
+        let cw = self.scene.canvas.width as f64;
+        let ch = self.scene.canvas.height as f64;
+        rect.width > 0.0
+            && rect.height > 0.0
+            && native_dims.is_some_and(|[w, h]| {
+                w > 0 && h > 0 && (w as f64) <= cw && (h as f64) <= ch
+            })
+    }
+
+    fn wrap_nearest_shader(
+        &mut self,
+        node_id: &str,
+        raw_id: String,
+        rect: RectBox,
+        fit: ImageFit,
+        native_dims: Option<[u32; 2]>,
+    ) -> String {
+        let cw = self.scene.canvas.width.max(1) as f64;
+        let ch = self.scene.canvas.height.max(1) as f64;
+        let rx = rect.x;
+        let ry = rect.y;
+        let rw = rect.width;
+        let rh = rect.height;
+        if rw <= 0.0 || rh <= 0.0 {
+            return raw_id;
+        }
+        let code = if self.can_use_native_nearest(rect, native_dims) {
+            let [sw_u, sh_u] = native_dims.unwrap();
+            let sw = sw_u as f64;
+            let sh = sh_u as f64;
+            let (fx, fy, fw, fh, cx0, cy0, cx1, cy1) = match fit {
+                ImageFit::Fill => (rx, ry, rw, rh, rx, ry, rx + rw, ry + rh),
+                ImageFit::Contain => {
+                    let s = (rw / sw).min(rh / sh);
+                    let fw = sw * s;
+                    let fh = sh * s;
+                    let fx = rx + (rw - fw) * 0.5;
+                    let fy = ry + (rh - fh) * 0.5;
+                    (fx, fy, fw, fh, fx, fy, fx + fw, fy + fh)
+                }
+                ImageFit::Cover => {
+                    let s = (rw / sw).max(rh / sh);
+                    let fw = sw * s;
+                    let fh = sh * s;
+                    let fx = rx + (rw - fw) * 0.5;
+                    let fy = ry + (rh - fh) * 0.5;
+                    (fx, fy, fw, fh, rx, ry, rx + rw, ry + rh)
+                }
+            };
+            let sw_max = (sw - 1.0).max(0.0);
+            let sh_max = (sh - 1.0).max(0.0);
+            format!(
+                "float4 shade(float2 pos, float px) {{ if (pos.x < {cx0:.6} || pos.x >= {cx1:.6} || pos.y < {cy0:.6} || pos.y >= {cy1:.6}) return float4(0.0, 0.0, 0.0, 0.0); float2 uv = (pos - float2({fx:.6}, {fy:.6})) / float2({fw:.6}, {fh:.6}); float2 sp = clamp(floor(uv * float2({sw:.6}, {sh:.6})), float2(0.0, 0.0), float2({sw_max:.6}, {sh_max:.6})) + float2(0.5, 0.5); return input(0, sp); }}"
+            )
+        } else {
+            let rx1 = rx + rw;
+            let ry1 = ry + rh;
+            let min_x = rx.floor().max(0.0);
+            let min_y = ry.floor().max(0.0);
+            let max_x = (rx1.ceil() - 1.0).max(min_x).min((cw - 1.0).max(0.0));
+            let max_y = (ry1.ceil() - 1.0).max(min_y).min((ch - 1.0).max(0.0));
+            format!(
+                "float4 shade(float2 pos, float px) {{ if (pos.x < {rx:.6} || pos.x >= {rx1:.6} || pos.y < {ry:.6} || pos.y >= {ry1:.6}) return float4(0.0, 0.0, 0.0, 0.0); float2 sp = clamp(floor(pos), float2({min_x:.6}, {min_y:.6}), float2({max_x:.6}, {max_y:.6})) + float2(0.5, 0.5); return input(0, sp); }}"
+            )
+        };
+        let nn_id = self.fresh(&format!("{node_id}_nearest"));
+        self.insert(
+            nn_id,
+            json!({
+                "op": "shader",
+                "inputs": { "in0": raw_id },
+                "params": {
+                    "motion_blur": false,
+                    "code": code,
+                }
+            }),
+        )
     }
 
     fn composite_over(
@@ -3727,5 +3851,80 @@ mod tests {
         let (r3d_id, _) = nodes.iter().find(|(_, n)| n["op"] == "render3d").unwrap();
         let pin_node = nodes.values().find(|n| n["op"] == "pin3d").unwrap();
         assert_eq!(pin_node["inputs"]["scene"].as_str(), Some(r3d_id.as_str()));
+    }
+
+    #[test]
+    fn nearest_filter_lowers_image_and_video_through_nearest_shader_and_linear_is_unchanged() {
+        let raw_lin = r##"{
+            "canvas": { "width": 640, "height": 360, "fps": 60, "duration": 2.0 },
+            "nodes": [
+                { "id": "img_lin", "type": "image", "src": "missing.png", "box": { "x": 0, "y": 0, "width": 640, "height": 360 } },
+                { "id": "vid_lin", "type": "video", "src": "missing.mp4", "filter": "linear", "box": { "x": 0, "y": 0, "width": 640, "height": 360 } }
+            ]
+        }"##;
+        let uf_lin = compile_to_ultrafast(&resolve_scene(&parse_scene(raw_lin).unwrap()).unwrap());
+        let lin_nodes = uf_lin["nodes"].as_object().unwrap();
+        assert!(!lin_nodes.values().any(|n| n["op"] == "shader"));
+
+        let raw_nn = r##"{
+            "canvas": { "width": 640, "height": 360, "fps": 60, "duration": 2.0 },
+            "nodes": [
+                {
+                    "id": "img_nn",
+                    "type": "image",
+                    "src": "sprite.png",
+                    "filter": "nearest",
+                    "box": { "x": 40, "y": 20, "width": 320, "height": 180 },
+                    "transform": { "scale": 4 }
+                },
+                {
+                    "id": "vid_nn",
+                    "type": "video",
+                    "src": "retro.mp4",
+                    "filter": "nearest",
+                    "box": { "x": 0, "y": 0, "width": 640, "height": 360 }
+                }
+            ]
+        }"##;
+        let mut resolved = resolve_scene(&parse_scene(raw_nn).unwrap()).unwrap();
+        resolved.media_dimensions.insert("sprite.png".to_string(), [32, 18]);
+        let uf_nn = compile_to_ultrafast(&resolved);
+        let nn_nodes = uf_nn["nodes"].as_object().unwrap();
+
+        let (img_id, img_node) = nn_nodes
+            .iter()
+            .find(|(k, v)| k.starts_with("img_nn_") && v["op"] == "image")
+            .unwrap();
+        assert_eq!(img_node["params"]["fit"].as_str(), Some("none"));
+        assert_eq!(img_node["params"]["rect"], json!([0.0, 0.0, 32.0, 18.0]));
+
+        let (img_shader_id, img_shader) = nn_nodes
+            .iter()
+            .find(|(k, v)| k.starts_with("img_nn_nearest_") && v["op"] == "shader")
+            .unwrap();
+        assert_eq!(img_shader["inputs"]["in0"].as_str(), Some(img_id.as_str()));
+        assert_eq!(img_shader["params"]["motion_blur"], json!(false));
+        let img_code = img_shader["params"]["code"].as_str().unwrap();
+        assert!(img_code.contains("floor(") && img_code.contains("input(0, sp)"));
+        assert!(img_code.contains("32.000000") && img_code.contains("18.000000"));
+
+        let xf_node = nn_nodes
+            .values()
+            .find(|v| v["op"] == "transform" && v["inputs"]["source"].as_str() == Some(img_shader_id.as_str()))
+            .expect("transform should wrap nearest shader");
+        assert_eq!(xf_node["params"]["scale"], json!([4.0, 4.0]));
+
+        let (vid_id, vid_node) = nn_nodes
+            .iter()
+            .find(|(k, v)| k.starts_with("vid_nn_") && v["op"] == "video")
+            .unwrap();
+        assert_eq!(vid_node["params"]["fit"].as_str(), Some("contain"));
+        let vid_shader = nn_nodes
+            .iter()
+            .find(|(k, v)| k.starts_with("vid_nn_nearest_") && v["op"] == "shader")
+            .unwrap()
+            .1;
+        assert_eq!(vid_shader["inputs"]["in0"].as_str(), Some(vid_id.as_str()));
+        assert!(vid_shader["params"]["code"].as_str().unwrap().contains("floor(pos)"));
     }
 }

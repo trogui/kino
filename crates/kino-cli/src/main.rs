@@ -373,6 +373,24 @@ fn system_fonts(scene: &kino_core::ResolvedScene) -> Vec<(String, String, String
     out
 }
 
+fn ultrafast_check_failure_hint(err_msg: &str, scene_path: &Path) -> String {
+    let scene = scene_path.display();
+    if err_msg.contains("uf check failed (signal ")
+        || err_msg.contains("uf check failed (exit code 134)")
+        || err_msg.contains("uf check failed (exit code 139)")
+    {
+        format!(
+            "Ultrafast is installed but crashed while checking this scene. Run `kino compile {scene} -o /tmp/uf.json && ultrafast check /tmp/uf.json` to inspect the failing node or isolate recent scene changes."
+        )
+    } else if err_msg.contains("uf check failed") {
+        format!(
+            "Ultrafast rejected or failed to validate this compiled scene. Run `kino compile {scene} -o /tmp/uf.json && ultrafast check /tmp/uf.json` to inspect the raw backend error."
+        )
+    } else {
+        "Run `kino doctor` to verify the ultrafast backend binary and check write permissions for the scene directory.".into()
+    }
+}
+
 pub(crate) fn run_full_check(
     path: &Path,
     scene: &Scene,
@@ -411,16 +429,17 @@ pub(crate) fn run_full_check(
     let uf = match backend.check_compiled(&resolved, &parent_dir(path)) {
         Ok(uf) => uf,
         Err(err) => {
+            let err_msg = format!("{err:#}");
             report.errors += 1;
             report.ok = false;
             report.diagnostics.push(Diagnostic {
                 severity: Severity::Error,
                 code: "ultrafast_check_failed".into(),
-                message: format!("{err:#}"),
+                message: err_msg.clone(),
                 json_pointer: String::new(),
                 node_id: None,
                 time: None,
-                fix_hint: Some("Run `kino doctor` to check the backend installation.".into()),
+                fix_hint: Some(ultrafast_check_failure_hint(&err_msg, path)),
             });
             return report;
         }
@@ -1746,5 +1765,20 @@ mod tests {
         assert!(mcp::find_skill_text("critic").unwrap().contains("kino-critic"));
         assert!(mcp::find_skill_text("phases/3-produce").unwrap().contains("Pass 1"));
         assert!(mcp::find_skill_text("nonexistent").is_err());
+    }
+
+    #[test]
+    fn ultrafast_check_failure_hint_distinguishes_scene_crash_from_install_issue() {
+        let scene_path = Path::new("/tmp/demo.kino.json");
+        let crash_hint = ultrafast_check_failure_hint("uf check failed (signal 6): ", scene_path);
+        assert!(crash_hint.contains("kino compile /tmp/demo.kino.json"), "{crash_hint}");
+        assert!(!crash_hint.contains("kino doctor"), "{crash_hint}");
+
+        let reject_hint = ultrafast_check_failure_hint("uf check failed (exit code 1): bad", scene_path);
+        assert!(reject_hint.contains("ultrafast check /tmp/uf.json"), "{reject_hint}");
+        assert!(!reject_hint.contains("kino doctor"), "{reject_hint}");
+
+        let spawn_hint = ultrafast_check_failure_hint("failed to invoke uf check", scene_path);
+        assert!(spawn_hint.contains("kino doctor"), "{spawn_hint}");
     }
 }

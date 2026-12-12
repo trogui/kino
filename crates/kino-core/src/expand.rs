@@ -1,9 +1,9 @@
 use crate::curve::{Ease, NamedEase, ResolvedAnim, ResolvedKeyframe};
 use crate::scene::{
-    AudioTrack, BoxSpec, CameraFollowSpec, CameraSpec, CuesSpec, EffectSpec, GlyphAnimSpec, Node,
-    NodeContent, ResolvedAudioTrack, ResolvedCamera, ResolvedContent, ResolvedCues, ResolvedEffect,
-    ResolvedGlyphAnim, ResolvedMask, ResolvedNode, ResolvedScene, ResolvedShot, ResolvedTransform,
-    Scene, TargetRect, TextAlign, TransformSpec,
+    AudioTrack, BoxSpec, CameraFollowSpec, CameraSpec, CuesSpec, EffectSpec, GlyphAnimSpec,
+    ImageFilter, Node, NodeContent, ResolvedAudioTrack, ResolvedCamera, ResolvedContent,
+    ResolvedCues, ResolvedEffect, ResolvedGlyphAnim, ResolvedMask, ResolvedNode, ResolvedScene,
+    ResolvedShot, ResolvedTransform, Scene, TargetRect, TextAlign, TransformSpec,
 };
 use crate::sfx::{
     canonical_sfx_name, fnv1a_64, is_atmosphere_preset, mix64,
@@ -333,6 +333,7 @@ pub fn resolve_scene(scene: &Scene) -> Result<ResolvedScene, ExpandError> {
         requires_gpu: ctx.requires_gpu,
         click_times: ctx.click_times,
         caption_sources: scene.caption_sources.clone(),
+        media_dimensions: scene.media_dimensions.clone(),
     })
 }
 
@@ -2058,33 +2059,48 @@ impl<'a> ExpandCtx<'a> {
                     skim: *skim,
                 }
             }
-            NodeContent::Image { src, fit } => ResolvedContent::Image {
-                src: src.clone(),
-                fit: *fit,
-            },
+            NodeContent::Image { src, fit, filter } => {
+                let resolved_filter = filter.unwrap_or_default();
+                if resolved_filter == ImageFilter::Nearest {
+                    self.requires_gpu = true;
+                }
+                ResolvedContent::Image {
+                    src: src.clone(),
+                    fit: *fit,
+                    filter: resolved_filter,
+                }
+            }
             NodeContent::Video {
                 src,
                 fit,
+                filter,
                 trim_in,
                 speed,
                 loop_video,
                 time,
-            } => ResolvedContent::Video {
-                src: src.clone(),
-                fit: *fit,
-                trim_in: *trim_in,
-                speed: *speed,
-                loop_video: *loop_video,
-                time: match time {
-                    Some(a) => Some(a.resolve(local, time_offset).map_err(|err| {
-                        ExpandError::Time {
-                            pointer: format!("{pointer}/time"),
-                            err,
-                        }
-                    })?),
-                    None => None,
-                },
-            },
+            } => {
+                let resolved_filter = filter.unwrap_or_default();
+                if resolved_filter == ImageFilter::Nearest {
+                    self.requires_gpu = true;
+                }
+                ResolvedContent::Video {
+                    src: src.clone(),
+                    fit: *fit,
+                    filter: resolved_filter,
+                    trim_in: *trim_in,
+                    speed: *speed,
+                    loop_video: *loop_video,
+                    time: match time {
+                        Some(a) => Some(a.resolve(local, time_offset).map_err(|err| {
+                            ExpandError::Time {
+                                pointer: format!("{pointer}/time"),
+                                err,
+                            }
+                        })?),
+                        None => None,
+                    },
+                }
+            }
             NodeContent::Pointer {
                 style,
                 size,
@@ -2802,6 +2818,7 @@ impl<'a> ExpandCtx<'a> {
                         content: ResolvedContent::Image {
                             src: src.clone(),
                             fit: *fit,
+                            filter: ImageFilter::Linear,
                         },
                     });
                 }

@@ -48,7 +48,9 @@ const NOTES: &[(&str, &str)] = &[
     ("path.trim_start", "0..1 of the line"),
     ("path.trim_end", "0..1 of the line: animate 0 to 1 to draw it"),
     ("image.src", "path relative to the scene file"),
+    ("image.filter", "linear (default) or nearest (crisp pixel edges for pixel art, retro games, and terminal/UI close-ups; requires GPU)"),
     ("video.src", "path relative to the scene file"),
+    ("video.filter", "linear (default) or nearest (crisp pixel edges for pixel art, retro games, and terminal/UI close-ups; requires GPU)"),
     ("video.trim_in", "seconds skipped at the start of the file"),
     ("video.time", "keys of source seconds, for time remapping"),
     ("use.def", "name in top-level `defs`"),
@@ -71,8 +73,9 @@ const NOTES: &[(&str, &str)] = &[
     ("spotlight.target", "name from targets_file, or [x, y, width, height]; everything else is dimmed"),
     ("code.type_speed", "characters per second; 0 shows all"),
     ("code.highlight", "lines, such as \"2,5-7\""),
-    ("gpu.op", "an op of the ultrafast engine; query topic `gpu` for the list and `gpu:<op>` (e.g. `gpu:render3d`, `gpu:mesh`) for exact params and ports"),
+    ("gpu.op", "an op of the ultrafast engine; query topic `gpu` for the list and `gpu:<op>` or bare `<op>` (e.g. `shader`, `particles`, `bloom`, `render3d`) for exact params and ports"),
     ("gpu.params", "op parameters; animated values accept kino keyframes `[{\"t\": \"@marker\", \"v\": ..., \"ease\": \"heavy_settle\"}]` or `{\"keys\": [...]}` (markers and kino eases resolve automatically)"),
+    ("gpu.inputs", "wire kino node ids or `\"$backdrop\"` to op ports; e.g. `{\"source\": \"<shader_id>\"}` for `bloom`/`grade`, or `{\"in0\": \"<node_id>\"}` for a downstream `shader` (read via `input(0, pos)` in Slang)"),
     ("Canvas.duration", "seconds; with shots, cover the end of the last shot"),
     ("scene.vars", "any values; use {{name}} anywhere"),
     ("scene.markers", "named times, such as {\"hit\": 1.2, \"end\": \"@hit + 0.8s\"}"),
@@ -274,5 +277,58 @@ pub(crate) fn example(topic: &str) -> Option<Value> {
             "scene": parse(include_str!("guide/captions.kino.json")),
         })),
         _ => None,
+    }
+}
+
+const KNOWN_GPU_OPS: &[&str] = &[
+    "solid", "gradient", "shape", "checker", "noise", "image", "video", "path", "text", "shader",
+    "opacity", "over", "blend", "composite", "mask", "mix", "adjust", "levels", "color_matrix",
+    "lut", "invert", "tint", "threshold", "crop", "transform", "corner_pin", "wave", "twirl",
+    "tile", "displace", "blur", "scene2d", "camera2d", "sequence", "group", "snap", "touch",
+    "mesh", "light", "camera", "render3d", "pin3d", "swarm", "particles", "instances", "fluid",
+    "feedback", "sky", "clouds", "stars", "fire", "smoke", "rain", "snowfall", "water", "raymarch",
+    "transition", "block", "lottie", "code", "stack", "clip_camera", "captions", "svg", "audio",
+    "toon", "relight", "light_pool", "cast_shadow", "moon", "milky_way", "aurora", "torch",
+    "embers", "ripples", "splashes", "drip_curtain", "lightning", "spindrift", "breath", "frost",
+    "mist", "steam", "rig", "drop_shadow", "glow", "vignette", "stroke_outline", "bloom", "grain",
+    "aberration", "repeater", "chroma_key", "halftone", "glitch", "crt", "dot_matrix",
+    "glass_pane", "marble", "starfield", "grade", "lens_flare", "light_leak", "film_look",
+    "engrave",
+];
+
+const GPU_OP_ALIASES: &[(&str, &str)] = &[("text_particles", "swarm")];
+
+pub(crate) fn resolve_gpu_op(raw: &str) -> Option<(&'static str, Option<&'static str>)> {
+    if let Some(&(alias, target)) = GPU_OP_ALIASES.iter().find(|(a, _)| *a == raw) {
+        return Some((target, Some(alias)));
+    }
+    KNOWN_GPU_OPS.iter().copied().find(|op| *op == raw).map(|op| (op, None))
+}
+
+pub(crate) fn gpu_op_note(op: &str) -> Option<&'static str> {
+    match op {
+        "shader" => Some("Write `float4 shade(float2 pos, float px)` in Slang; `kino` injects `srgb()`/`srgb3()` and expands `srgb(\"#HEX\")`. Read wired inputs with `input(0, pos)`..`input(3, pos)` via `inputs: {\"in0\": \"<id>\"}` (or `\"$backdrop\"`). Chain a shader into a downstream shader via `inputs: {\"in0\": \"<shader_id>\"}` or into `gpu:bloom` / `gpu:grade` via `inputs: {\"source\": \"<shader_id>\"}` (or attach `effects: [{\"type\": \"bloom\"}, {\"type\": \"grade\"}]` directly on the shader). Recipe: [{\"id\": \"fx\", \"type\": \"gpu\", \"op\": \"shader\", \"hidden\": true, \"params\": {\"code\": \"float4 shade(float2 pos, float px) { return float4(srgb(\\\"#0F172A\\\"), 1.0); }\"}}, {\"id\": \"lit\", \"type\": \"gpu\", \"op\": \"bloom\", \"inputs\": {\"source\": \"fx\"}, \"params\": {\"threshold\": 0.6, \"intensity\": 0.5}}, {\"id\": \"post\", \"type\": \"gpu\", \"op\": \"shader\", \"inputs\": {\"in0\": \"lit\"}, \"params\": {\"code\": \"float4 shade(float2 pos, float px) { return input(0, pos); }\"}}]. For particle effects, prefer native `gpu:particles` (emitters/bursts) and `gpu:swarm` (alias `text_particles`, particles assembling into text or SVG paths) over hand-coding particles in Slang."),
+        "particles" => Some("Native deterministic GPU particle system (scrub anywhere). Key `rate` for bursts, use negative `emit_start` to pre-warm, or pass SVG path data to `emitter` to emit along shapes. For particles that assemble into text or logos, use `gpu:swarm` (alias `text_particles`)."),
+        "swarm" => Some("Native text and path particle system (alias `text_particles`): particles assemble into `text` or SVG path `d` as `progress` animates 0..1. Set `count`, `scatter`, `turbulence`, `particle_size`, `color`, and `blend: \"add\"`."),
+        "bloom" => Some("Wire a hidden node or Slang shader via `inputs: {\"source\": \"<shader_id>\"}` (or `\"$backdrop\"`), or attach `effects: [{\"type\": \"bloom\", \"threshold\": 0.6, \"intensity\": 0.5, \"radius\": 32}]` directly on the shader node."),
+        "grade" => Some("Wire a hidden node or Slang shader via `inputs: {\"source\": \"<shader_id>\"}` (or `\"$backdrop\"`) with `look` (0..4) and `amount` (0..1), or attach `effects: [{\"type\": \"grade\", \"look\": 1, \"amount\": 0.6}]` directly on the node."),
+        "mesh" => Some("`primitive: \"path\"` auto-centers each SVG path at (0,0,0) individually; offset multi-part marks by each path's SVG bbox center relative to the viewBox center divided by `units` (SVG Y-down -> 3D Y-up). Animated params accept kino keyframes, `@markers`, and kino named eases."),
+        "render3d" => Some("Default 3D path (fast GPU rasterization). Wire a procedural equirectangular `shader` or image to `inputs.environment` for realistic metallic specular reflections. `pin3d.inputs.scene` automatically resolves to the raw unwrapped `render3d` node even if `effects` or `opacity` are applied."),
+        "pin3d" => Some("Pins a `hidden: true` 2D kino node (`inputs.source`) to a 3D world point of a `render3d` node (`inputs.scene`). `kino check` validates typography and internal layout inside `pin3d` sources automatically."),
+        "raymarch" => Some("Reserve for sculptural SDF / glossy reflection hero shots. `raymarch` has NO `motion_blur` param and inherits `canvas.motion_blur` (~8x slower): omit `canvas.motion_blur` (or set `shutter: 0`). `kino` injects `srgb()`/`srgb3()` and expands `srgb(\"#HEX\")`. Common Slang signatures: `sdBox(float3 p, float3 b, float r)`, `fbm3(float3 p, int oct)`. `pin3d` does not attach to `raymarch`."),
+        _ => None,
+    }
+}
+
+pub(crate) fn gpu_op_fallback_spec(op: &str) -> String {
+    match op {
+        "shader" => "## shader(in0, in1, in2, in3)\nagent-written Slang: float4 shade(float2 pos, float px)\n- `code`: text - Slang source defining shade()\n- `resolution`: number = 1\n- `u`: number[] / `u0`..`u15`: number\n- `motion_blur`: bool = false".to_string(),
+        "particles" => "## particles(sprite)\ndeterministic particle system (closed form: scrub anywhere), drawn as sprites\n- `seed`, `rate`, `max`, `life`, `position`, `emitter_size`, `emitter`, `emitter_fill`, `direction`, `spread`, `speed`, `gravity`, `drag`, `size`, `color_start`, `color_end`, `shape`, `stretch`, `blend`, `emit_start`, `emit_end`".to_string(),
+        "swarm" => "## swarm\nparticles that assemble into text (or a path) and scatter: progress 0..1\n- `text`, `d`, `font`, `weight`, `size`, `position`, `align`, `count`, `progress`, `stagger`, `scatter`, `origin`, `turbulence`, `particle_size`, `color`, `color_scatter`, `shimmer`, `stretch`, `seed`, `blend`".to_string(),
+        "bloom" => "## bloom(source)\nlight bleeding from bright areas\n- `threshold`: number = 0.75\n- `intensity`: number = 0.6\n- `radius`: number = 32.0\n- `wide`: number = 0.3".to_string(),
+        "grade" => "## grade(source)\ncolor grade looks 0..4\n- `look`: number = 0.0\n- `amount`: number = 1.0".to_string(),
+        "render3d" => "## render3d(camera, environment, ...)\nGPU 3D scene rasterizer\n- `background`, `ambient`, `exposure`, `shadows`".to_string(),
+        "raymarch" => "## raymarch\nSDF raymarching shader\n- `scene`, `camera`, `target`, `fov`, `u0`..`u15`".to_string(),
+        other => format!("## {other}\nUltrafast GPU op `{other}`. Run `kino doctor --install` to inspect live params and defaults."),
     }
 }

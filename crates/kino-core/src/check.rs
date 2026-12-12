@@ -7,7 +7,7 @@ use crate::layout::{
 };
 use crate::rhythm::analyze_rhythm_with_layout;
 use crate::scene::{
-    FillSpec, ImageFit, ResolvedCamera, ResolvedContent, ResolvedEffect, ResolvedNode,
+    FillSpec, ImageFilter, ImageFit, ResolvedCamera, ResolvedContent, ResolvedEffect, ResolvedNode,
     ResolvedScene, ResolvedTransform, Scene, StrokeSpec,
 };
 use crate::slop::analyze_slop_with;
@@ -912,7 +912,7 @@ fn lint_node<'a>(
                 }
             }
         }
-        ResolvedContent::Image { src, fit } => {
+        ResolvedContent::Image { src, fit, filter } => {
             if let Some(dir) = base_dir {
                 let img_path = resolve_asset_path(dir, src);
                 if !has_placeholder(src) && !img_path.is_file() {
@@ -929,44 +929,46 @@ fn lint_node<'a>(
                         time: Some(node.time_in),
                         fix_hint: Some("Check the path relative to the scene file or generate/capture the asset first.".to_string()),
                     });
-                } else if let (Some(r), Some((nat_w, nat_h))) = (rect, read_image_dimensions(&img_path)) {
-                    let t0 = node.time_in.max(0.0);
-                    let t1 = node.time_out.min(stage_duration);
-                    let cam_z = stage_camera
-                        .and_then(|c| c.zoom.as_ref())
-                        .map(|z| max_anim_f64_window(z, t0, t1))
-                        .unwrap_or(1.0);
-                    let node_s = node
-                        .transform
-                        .as_ref()
-                        .and_then(|t| t.scale.as_ref())
-                        .map(|s| max_anim_vec2_window(s, t0, t1))
-                        .unwrap_or(1.0);
-                    let eff_scale = cam_z * parent_scale * node_s;
-                    let req_w = r.width * eff_scale;
-                    let req_h = r.height * eff_scale;
-                    let ratio_w = req_w / (nat_w.max(1) as f64);
-                    let ratio_h = req_h / (nat_h.max(1) as f64);
-                    let upscale = match fit {
-                        ImageFit::Contain => ratio_w.min(ratio_h),
-                        ImageFit::Cover | ImageFit::Fill => ratio_w.max(ratio_h),
-                    };
-                    if upscale > 1.15 {
-                        out.push(Diagnostic {
-                            severity: Severity::Warning,
-                            code: "image_upscale".to_string(),
-                            message: format!(
-                                "image `{}` ({nat_w}x{nat_h}) is upscaled {:.2}x at peak zoom ({:.0}x{:.0}px needed)",
-                                node.id, upscale, req_w, req_h
-                            ),
-                            json_pointer: format!("{}/src", node.pointer),
-                            node_id: Some(node.id.clone()),
-                            time: Some(node.time_in),
-                            fix_hint: Some(format!(
-                                "Capture `{src}` at higher DPI (deviceScaleFactor >= {:.0}) or reduce peak zoom.",
-                                upscale.ceil().max(2.0)
-                            )),
-                        });
+                } else if *filter != ImageFilter::Nearest {
+                    if let (Some(r), Some((nat_w, nat_h))) = (rect, read_image_dimensions(&img_path)) {
+                        let t0 = node.time_in.max(0.0);
+                        let t1 = node.time_out.min(stage_duration);
+                        let cam_z = stage_camera
+                            .and_then(|c| c.zoom.as_ref())
+                            .map(|z| max_anim_f64_window(z, t0, t1))
+                            .unwrap_or(1.0);
+                        let node_s = node
+                            .transform
+                            .as_ref()
+                            .and_then(|t| t.scale.as_ref())
+                            .map(|s| max_anim_vec2_window(s, t0, t1))
+                            .unwrap_or(1.0);
+                        let eff_scale = cam_z * parent_scale * node_s;
+                        let req_w = r.width * eff_scale;
+                        let req_h = r.height * eff_scale;
+                        let ratio_w = req_w / (nat_w.max(1) as f64);
+                        let ratio_h = req_h / (nat_h.max(1) as f64);
+                        let upscale = match fit {
+                            ImageFit::Contain => ratio_w.min(ratio_h),
+                            ImageFit::Cover | ImageFit::Fill => ratio_w.max(ratio_h),
+                        };
+                        if upscale > 1.15 {
+                            out.push(Diagnostic {
+                                severity: Severity::Warning,
+                                code: "image_upscale".to_string(),
+                                message: format!(
+                                    "image `{}` ({nat_w}x{nat_h}) is upscaled {:.2}x at peak zoom ({:.0}x{:.0}px needed)",
+                                    node.id, upscale, req_w, req_h
+                                ),
+                                json_pointer: format!("{}/src", node.pointer),
+                                node_id: Some(node.id.clone()),
+                                time: Some(node.time_in),
+                                fix_hint: Some(format!(
+                                    "Capture `{src}` at higher DPI (deviceScaleFactor >= {:.0}) or reduce peak zoom.",
+                                    upscale.ceil().max(2.0)
+                                )),
+                            });
+                        }
                     }
                 }
             }
@@ -2496,5 +2498,82 @@ mod synthetic_scale_tests {
             "unexpected keyframe_after_end: {:?}",
             report.diagnostics
         );
+    }
+
+    #[test]
+    fn nearest_filter_parses_validates_and_marks_requires_gpu() {
+        let raw_nearest_img = r##"{
+            "canvas": { "width": 1280, "height": 720, "fps": 60, "duration": 2.0 },
+            "nodes": [
+                {
+                    "id": "sprite",
+                    "type": "image",
+                    "src": "sprite.png",
+                    "filter": "nearest",
+                    "box": { "x": 0, "y": 0, "width": 640, "height": 360 }
+                }
+            ]
+        }"##;
+        let scene = parse_scene(raw_nearest_img).unwrap();
+        assert!(scene.unknown_fields.is_empty());
+        let resolved = resolve_scene(&scene).unwrap();
+        assert!(resolved.requires_gpu);
+        match &resolved.nodes[0].content {
+            ResolvedContent::Image { filter, .. } => assert_eq!(*filter, ImageFilter::Nearest),
+            other => panic!("expected image, got {other:?}"),
+        }
+        let report = check_scene(&scene);
+        assert!(report.requires_gpu);
+        assert!(report.ok);
+
+        let raw_nearest_vid = r##"{
+            "canvas": { "width": 1280, "height": 720, "fps": 60, "duration": 2.0 },
+            "nodes": [
+                {
+                    "id": "clip",
+                    "type": "video",
+                    "src": "pixel.mp4",
+                    "filter": "nearest",
+                    "box": { "x": 0, "y": 0, "width": 1280, "height": 720 }
+                }
+            ]
+        }"##;
+        let vid_scene = parse_scene(raw_nearest_vid).unwrap();
+        let vid_resolved = resolve_scene(&vid_scene).unwrap();
+        assert!(vid_resolved.requires_gpu);
+        match &vid_resolved.nodes[0].content {
+            ResolvedContent::Video { filter, .. } => assert_eq!(*filter, ImageFilter::Nearest),
+            other => panic!("expected video, got {other:?}"),
+        }
+        assert!(check_scene(&vid_scene).requires_gpu);
+
+        let raw_default = r##"{
+            "canvas": { "width": 1280, "height": 720, "fps": 60, "duration": 2.0 },
+            "nodes": [
+                {
+                    "id": "clip",
+                    "type": "video",
+                    "src": "normal.mp4",
+                    "box": { "x": 0, "y": 0, "width": 1280, "height": 720 }
+                }
+            ]
+        }"##;
+        let def_scene = parse_scene(raw_default).unwrap();
+        let def_resolved = resolve_scene(&def_scene).unwrap();
+        assert!(!def_resolved.requires_gpu);
+        assert!(!check_scene(&def_scene).requires_gpu);
+
+        let raw_invalid = r##"{
+            "canvas": { "width": 1280, "height": 720, "fps": 60, "duration": 2.0 },
+            "nodes": [
+                {
+                    "id": "bad",
+                    "type": "image",
+                    "src": "a.png",
+                    "filter": "bicubic"
+                }
+            ]
+        }"##;
+        assert!(parse_scene(raw_invalid).is_err());
     }
 }

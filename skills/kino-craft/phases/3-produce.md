@@ -1,19 +1,19 @@
 # Phase 3 — Pose-to-Pose Production
 
-Build the full timeline in two distinct passes — **Blocking** then **Splines** — the same discipline classical animators use to prevent uniform `ease-out` mush.
+Work directly in the **single production scene** validated in Phase 2 — do **not** create a separate throwaway `block.kino.json` or standalone blocking SVGs when one scene can progress cleanly from `@anchor` layout -> full timeline keyframes -> `kino_preview` review. Keep timing decisions separate from easing polish so curves never dissolve into uniform `ease-out` mush.
 
-## Pass 1 — Blocking (Timing Before Curves)
+## Pass 1 — Timing & Structure (Lightweight Blocking)
 
 1. **Set `vars`, `markers`, and `meta` first:**
    - Translate Phase 1 `MATERIAL` into OKLCH-balanced `vars` (`ground`, `support`, `ink`, `accent`). Remember the **70 / 25 / 5 budget** (area AND time: the accent is spent on 1–3 key events, not plastered everywhere).
    - Anchor `markers` to your `ARC` beats (or `kino beats track.wav` downbeats; lead audio transients by **1–2 frames@24 = 40–80 ms** at the *contact* frame, never behind).
    - Save `meta.treatment` and `meta.spark`.
-2. **Block every beat using `hold` (stepped):**
-   - Place key poses at exact `markers` with `hold` first.
+2. **Lock beats before smoothing:**
+   - For dense multi-shot timelines, step key poses at `markers` with `hold` first before adding curves. For a single short clip (`<= 20s`) already validated at `@anchor`, keyframe the full beat timeline directly in the same scene using intentional arrival curves from Pass 2.
    - Verify reading time for every `read`-role text: `T_hold >= L + chars/15 + 0.5s` (`L = 0.25s` if eye-trace continues, `0.5s` after a hard cut; minimum `0.83s`, single word `1.2s`).
    - Enforce **one primary focus per beat** (≤2 primary moving nodes at once; chain next arrival at 20–50% of previous travel).
    - First frame (`t = 0`) must already carry visual intent — never empty black fade-in.
-3. **Verify rhythm shape before smoothing:**
+3. **Verify rhythm shape early:**
    ```sh
    kino check scene.kino.json
    kino inspect scene.kino.json --rhythm

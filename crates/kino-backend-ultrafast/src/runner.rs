@@ -403,7 +403,7 @@ impl Backend for UltrafastBackend {
             }
         });
 
-        let build_cmd = |workers_override: Option<&str>| {
+        let build_cmd = |workers_override: Option<&str>, fresh: bool| {
             let mut cmd = Command::new(bin);
             cmd.arg("export")
                 .arg(&doc.path)
@@ -437,6 +437,9 @@ impl Backend for UltrafastBackend {
             if let Some(workers) = workers_override {
                 cmd.arg("--workers").arg(workers);
             }
+            if fresh {
+                cmd.arg("--fresh");
+            }
             if opts.keep_parts {
                 cmd.arg("--keep-parts");
             }
@@ -446,34 +449,9 @@ impl Backend for UltrafastBackend {
             cmd
         };
 
-        let mut output = build_cmd(opts.workers.as_deref())
-            .output()
-            .context("failed to invoke uf export")?;
-        let mut recovered_note = String::new();
-
-        if !output.status.success() && is_teardown_abort(&output.status) {
-            // The destination may still contain an earlier export. Only trust a successful retry.
-            output = build_cmd(Some("1"))
-                .output()
-                .context("failed to invoke uf export retry")?;
-            if output.status.success() {
-                recovered_note = " (recovered from teardown abort via retry)".to_string();
-            }
-        }
-
+        let (output, recovered_note) =
+            run_export_command(build_cmd, out, opts.workers.as_deref(), opts.keep_parts)?;
         let elapsed_ms = started.elapsed().as_millis() as u64;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let status_desc = format_exit_status(&output.status);
-            let detail = format!("{stderr}{stdout}");
-            let hint = if detail.trim().is_empty() {
-                " (ultrafast exited without a message; run `kino check` on this scene to check for missing fonts, assets, or shader errors)"
-            } else {
-                ""
-            };
-            return Err(anyhow!("uf export failed ({status_desc}): {detail}{hint}"));
-        }
 
         let stderr = String::from_utf8_lossy(&output.stderr);
         if let Some(err_msg) = extract_slang_stderr_error(&stderr, &sources) {
@@ -1050,6 +1028,148 @@ fn is_teardown_abort(status: &std::process::ExitStatus) -> bool {
     false
 }
 
+fn is_crash_signal(status: &std::process::ExitStatus) -> bool {
+    if matches!(
+        status.code(),
+        Some(132) | Some(133) | Some(134) | Some(135) | Some(136) | Some(138) | Some(139)
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if matches!(
+            status.signal(),
+            Some(4) | Some(5) | Some(6) | Some(7) | Some(8) | Some(10) | Some(11)
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn uses_multi_worker(workers: Option<&str>) -> bool {
+    match workers.map(str::trim) {
+        None | Some("") => true,
+        Some(w) if w.eq_ignore_ascii_case("auto") => true,
+        Some(w) => w.parse::<usize>().map(|n| n > 1).unwrap_or(true),
+    }
+}
+
+fn parts_dir_for_output(out: &Path) -> Option<PathBuf> {
+    out.file_name()?;
+    if out.is_dir() {
+        return None;
+    }
+    let parts = out.with_extension("parts");
+    if parts == out {
+        return None;
+    }
+    Some(parts)
+}
+
+fn remove_stale_parts_dir(out: &Path) {
+    if let Some(parts) = parts_dir_for_output(out) {
+        if parts.is_dir() {
+            let _ = std::fs::remove_dir_all(&parts);
+        }
+    }
+}
+
+fn output_mentions_incremental_parts(output: &std::process::Output) -> bool {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let has_marker = |s: &str| {
+        s.contains("from earlier") || s.contains(".parts") || s.contains("kept from earlier")
+    };
+    has_marker(&stderr) || has_marker(&stdout)
+}
+
+fn run_export_command<F>(
+    build_cmd: F,
+    out: &Path,
+    workers: Option<&str>,
+    keep_parts: bool,
+) -> Result<(std::process::Output, String)>
+where
+    F: Fn(Option<&str>, bool) -> Command,
+{
+    let had_parts_before = parts_dir_for_output(out).is_some_and(|p| p.exists());
+    let first_output = build_cmd(workers, false)
+        .output()
+        .context("failed to invoke uf export")?;
+
+    if first_output.status.success() {
+        return Ok((first_output, String::new()));
+    }
+
+    let has_parts_after = parts_dir_for_output(out).is_some_and(|p| p.exists());
+    let should_retry = is_crash_signal(&first_output.status)
+        && (uses_multi_worker(workers)
+            || had_parts_before
+            || has_parts_after
+            || keep_parts
+            || output_mentions_incremental_parts(&first_output)
+            || is_teardown_abort(&first_output.status));
+
+    if should_retry {
+        let first_status = format_exit_status(&first_output.status);
+        let first_detail = format!(
+            "{}{}",
+            String::from_utf8_lossy(&first_output.stderr),
+            String::from_utf8_lossy(&first_output.stdout)
+        );
+        if !keep_parts {
+            remove_stale_parts_dir(out);
+        }
+        let retry_output = build_cmd(Some("1"), true)
+            .output()
+            .context("failed to invoke uf export retry")?;
+        if retry_output.status.success() {
+            if !keep_parts {
+                remove_stale_parts_dir(out);
+            }
+            return Ok((
+                retry_output,
+                format!(" (recovered from {first_status} via --workers 1 --fresh retry)"),
+            ));
+        }
+        if !keep_parts {
+            remove_stale_parts_dir(out);
+        }
+        let retry_status = format_exit_status(&retry_output.status);
+        let retry_detail = format!(
+            "{}{}",
+            String::from_utf8_lossy(&retry_output.stderr),
+            String::from_utf8_lossy(&retry_output.stdout)
+        );
+        let combined_detail = if retry_detail.trim().is_empty() {
+            first_detail
+        } else {
+            retry_detail
+        };
+        let hint = if combined_detail.trim().is_empty() {
+            " (ultrafast exited without a message; run `kino check` on this scene to check for missing fonts, assets, or shader errors)"
+        } else {
+            ""
+        };
+        return Err(anyhow!(
+            "uf export failed ({retry_status}) after --workers 1 --fresh retry (initial failure: {first_status}): {combined_detail}{hint}"
+        ));
+    }
+
+    let stderr = String::from_utf8_lossy(&first_output.stderr);
+    let stdout = String::from_utf8_lossy(&first_output.stdout);
+    let status_desc = format_exit_status(&first_output.status);
+    let detail = format!("{stderr}{stdout}");
+    let hint = if detail.trim().is_empty() {
+        " (ultrafast exited without a message; run `kino check` on this scene to check for missing fonts, assets, or shader errors)"
+    } else {
+        ""
+    };
+    Err(anyhow!("uf export failed ({status_desc}): {detail}{hint}"))
+}
+
 pub(crate) fn is_valid_png(path: &Path) -> bool {
     let Ok(bytes) = std::fs::read(path) else {
         return false;
@@ -1126,6 +1246,20 @@ fn extract_slang_stderr_error(
     ))
 }
 
+fn parse_usable_check_report(output: &std::process::Output) -> Option<UfCheckReport> {
+    let report = serde_json::from_slice::<UfCheckReport>(&output.stdout).ok()?;
+    let completed_ok = report.ok && (output.status.success() || is_teardown_abort(&output.status));
+    let has_error_issues = report
+        .issues
+        .iter()
+        .any(|i| i.severity.eq_ignore_ascii_case("error"));
+    if completed_ok || has_error_issues {
+        Some(report)
+    } else {
+        None
+    }
+}
+
 fn check_document(bin: &Path, doc_path: &Path) -> Result<UfCheckReport> {
     let run = || {
         Command::new(bin)
@@ -1135,17 +1269,12 @@ fn check_document(bin: &Path, doc_path: &Path) -> Result<UfCheckReport> {
             .context("failed to invoke uf check")
     };
     let mut output = run()?;
+    if let Some(report) = parse_usable_check_report(&output) {
+        return Ok(report);
+    }
     if is_teardown_abort(&output.status) {
         output = run()?;
-    }
-    let report = serde_json::from_slice::<UfCheckReport>(&output.stdout);
-    if let Ok(report) = report {
-        if (output.status.success() && report.ok)
-            || report
-                .issues
-                .iter()
-                .any(|i| i.severity.eq_ignore_ascii_case("error"))
-        {
+        if let Some(report) = parse_usable_check_report(&output) {
             return Ok(report);
         }
     }
@@ -1398,5 +1527,334 @@ mod tests {
         )
         .unwrap();
         assert!(!scene_has_slang_gpu(&scene_2d));
+    }
+
+    #[test]
+    fn multi_worker_and_parts_dir_helpers_cover_expected_cases() {
+        assert!(uses_multi_worker(None));
+        assert!(uses_multi_worker(Some("")));
+        assert!(uses_multi_worker(Some("auto")));
+        assert!(uses_multi_worker(Some("AUTO")));
+        assert!(uses_multi_worker(Some("4")));
+        assert!(!uses_multi_worker(Some("1")));
+        assert!(!uses_multi_worker(Some(" 1 ")));
+
+        assert_eq!(
+            parts_dir_for_output(Path::new("/tmp/astra.mp4")).as_deref(),
+            Some(Path::new("/tmp/astra.parts"))
+        );
+        assert_eq!(
+            parts_dir_for_output(Path::new("/tmp/my.video.mov")).as_deref(),
+            Some(Path::new("/tmp/my.video.parts"))
+        );
+        assert!(parts_dir_for_output(Path::new("/tmp/out.parts")).is_none());
+    }
+
+    #[cfg(unix)]
+    fn write_test_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_document_recovers_valid_json_on_teardown_abort_without_masking_failures() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("kino_uf_check_test_{}_{}", std::process::id(), stamp));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = TempDirGuard { path: dir.clone() };
+        let doc = dir.join("doc.json");
+        std::fs::write(&doc, "{}").unwrap();
+
+        let abort_ok = write_test_script(
+            &dir,
+            "uf_abort_ok",
+            r#"printf '{"issues":[],"ok":true}\n'
+kill -ABRT $$"#,
+        );
+        let report = check_document(&abort_ok, &doc).unwrap();
+        assert!(report.ok);
+        assert!(report.issues.is_empty());
+
+        let abort_not_ok = write_test_script(
+            &dir,
+            "uf_abort_not_ok",
+            r#"printf '{"issues":[],"ok":false}\n'
+kill -ABRT $$"#,
+        );
+        let err = check_document(&abort_not_ok, &doc).unwrap_err().to_string();
+        assert!(err.contains("uf check failed (signal 6)"), "{err}");
+
+        let exit1_ok = write_test_script(
+            &dir,
+            "uf_exit1_ok",
+            r#"printf '{"issues":[],"ok":true}\n'
+exit 1"#,
+        );
+        let err = check_document(&exit1_ok, &doc).unwrap_err().to_string();
+        assert!(err.contains("uf check failed (exit code 1)"), "{err}");
+
+        let abort_with_error = write_test_script(
+            &dir,
+            "uf_abort_error",
+            r#"printf '{"issues":[{"severity":"error","message":"broken shader","node":"n1"}],"ok":false}\n'
+kill -ABRT $$"#,
+        );
+        let report = check_document(&abort_with_error, &doc).unwrap();
+        assert!(!report.ok);
+        assert_eq!(report.issues.len(), 1);
+        assert_eq!(report.issues[0].message, "broken shader");
+
+        let count_file = dir.join("check_count");
+        let abort_empty_then_ok = write_test_script(
+            &dir,
+            "uf_abort_empty_then_ok",
+            &format!(
+                r#"if [ ! -f "{0}" ]; then
+  echo 1 > "{0}"
+  kill -ABRT $$
+fi
+printf '{{"issues":[],"ok":true}}\n'
+exit 0"#,
+                count_file.display()
+            ),
+        );
+        let report = check_document(&abort_empty_then_ok, &doc).unwrap();
+        assert!(report.ok);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_crash_retries_with_single_worker_fresh_and_cleans_stale_parts() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("kino_uf_export_test_{}_{}", std::process::id(), stamp));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = TempDirGuard { path: dir.clone() };
+        let out = dir.join("astra.mp4");
+        let parts = dir.join("astra.parts");
+        let log = dir.join("args.log");
+
+        let fake_uf = write_test_script(
+            &dir,
+            "uf_export_recover",
+            &format!(
+                r#"echo "$*" >> "{log}"
+case " $* " in
+  *" --fresh "*)
+    if [ -d "{parts}" ]; then
+      echo "stale parts were not cleaned" >&2
+      exit 2
+    fi
+    printf "exported ok\n"
+    touch "{out}"
+    exit 0
+    ;;
+  *)
+    mkdir -p "{parts}"
+    touch "{parts}/part0000000.mp4"
+    echo "ultrafast: 559 of 840 frames are there already, from earlier" >&2
+    kill -ABRT $$
+    ;;
+esac"#,
+                log = log.display(),
+                parts = parts.display(),
+                out = out.display()
+            ),
+        );
+
+        let build_cmd = |workers_override: Option<&str>, fresh: bool| {
+            let mut cmd = Command::new(&fake_uf);
+            cmd.arg("export").arg("doc.json").arg(&out);
+            if let Some(w) = workers_override {
+                cmd.arg("--workers").arg(w);
+            }
+            if fresh {
+                cmd.arg("--fresh");
+            }
+            cmd
+        };
+
+        let (output, note) = run_export_command(build_cmd, &out, Some("auto"), false).unwrap();
+        assert!(output.status.success());
+        assert!(note.contains("--workers 1 --fresh"), "{note}");
+        assert!(!parts.exists());
+        assert!(out.exists());
+
+        let invocations = std::fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = invocations.lines().collect();
+        assert_eq!(lines.len(), 2, "{invocations}");
+        assert!(lines[0].contains("--workers auto"), "{}", lines[0]);
+        assert!(!lines[0].contains("--fresh"), "{}", lines[0]);
+        assert!(lines[1].contains("--workers 1"), "{}", lines[1]);
+        assert!(lines[1].contains("--fresh"), "{}", lines[1]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_retry_failure_cleans_parts_and_surfaces_both_failures() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("kino_uf_export_fail_{}_{}", std::process::id(), stamp));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = TempDirGuard { path: dir.clone() };
+        let out = dir.join("clip.mp4");
+        let parts = dir.join("clip.parts");
+
+        let fake_uf = write_test_script(
+            &dir,
+            "uf_export_always_crash",
+            &format!(
+                r#"mkdir -p "{parts}"
+touch "{parts}/part0000001.mp4"
+case " $* " in
+  *" --fresh "*)
+    echo "retry encoder error" >&2
+    exit 1
+    ;;
+  *)
+    kill -ABRT $$
+    ;;
+esac"#,
+                parts = parts.display()
+            ),
+        );
+
+        let build_cmd = |workers_override: Option<&str>, fresh: bool| {
+            let mut cmd = Command::new(&fake_uf);
+            cmd.arg("export").arg("doc.json").arg(&out);
+            if let Some(w) = workers_override {
+                cmd.arg("--workers").arg(w);
+            }
+            if fresh {
+                cmd.arg("--fresh");
+            }
+            cmd
+        };
+
+        let err = run_export_command(build_cmd, &out, None, false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("after --workers 1 --fresh retry"), "{err}");
+        assert!(err.contains("initial failure: signal 6"), "{err}");
+        assert!(err.contains("retry encoder error"), "{err}");
+        assert!(!parts.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_non_crash_exit_does_not_retry() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("kino_uf_export_noret_{}_{}", std::process::id(), stamp));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = TempDirGuard { path: dir.clone() };
+        let out = dir.join("clip.mp4");
+        let log = dir.join("calls.log");
+
+        let fake_uf = write_test_script(
+            &dir,
+            "uf_export_exit1",
+            &format!(
+                r#"echo "$*" >> "{log}"
+echo "invalid codec" >&2
+exit 1"#,
+                log = log.display()
+            ),
+        );
+
+        let build_cmd = |workers_override: Option<&str>, fresh: bool| {
+            let mut cmd = Command::new(&fake_uf);
+            cmd.arg("export").arg("doc.json").arg(&out);
+            if let Some(w) = workers_override {
+                cmd.arg("--workers").arg(w);
+            }
+            if fresh {
+                cmd.arg("--fresh");
+            }
+            cmd
+        };
+
+        let err = run_export_command(build_cmd, &out, Some("auto"), false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("invalid codec"), "{err}");
+        assert!(!err.contains("retry"), "{err}");
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.lines().count(), 1, "{calls}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_single_worker_with_keep_parts_retries_fresh_without_deleting_parts_dir() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("kino_uf_export_keep_{}_{}", std::process::id(), stamp));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = TempDirGuard { path: dir.clone() };
+        let out = dir.join("clip.mp4");
+        let parts = dir.join("clip.parts");
+        std::fs::create_dir_all(&parts).unwrap();
+        std::fs::write(parts.join("part0000000.mp4"), b"stale").unwrap();
+        let log = dir.join("calls.log");
+
+        let fake_uf = write_test_script(
+            &dir,
+            "uf_export_keep",
+            &format!(
+                r#"echo "$*" >> "{log}"
+case " $* " in
+  *" --fresh "*)
+    if [ ! -d "{parts}" ]; then
+      echo "keep_parts should not pre-delete parts dir" >&2
+      exit 2
+    fi
+    printf "exported fresh\n"
+    exit 0
+    ;;
+  *)
+    kill -ABRT $$
+    ;;
+esac"#,
+                log = log.display(),
+                parts = parts.display()
+            ),
+        );
+
+        let build_cmd = |workers_override: Option<&str>, fresh: bool| {
+            let mut cmd = Command::new(&fake_uf);
+            cmd.arg("export").arg("doc.json").arg(&out);
+            if let Some(w) = workers_override {
+                cmd.arg("--workers").arg(w);
+            }
+            if fresh {
+                cmd.arg("--fresh");
+            }
+            cmd.arg("--keep-parts");
+            cmd
+        };
+
+        let (output, note) = run_export_command(build_cmd, &out, Some("1"), true).unwrap();
+        assert!(output.status.success());
+        assert!(note.contains("--workers 1 --fresh"), "{note}");
+        assert!(parts.exists());
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.lines().count(), 2, "{calls}");
     }
 }
